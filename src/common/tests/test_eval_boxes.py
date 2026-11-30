@@ -93,3 +93,25 @@ def test_tally_reports_yaw_error_and_gt_groups():
     assert groups["car:parked"].summary()["hits"] == 1
     with pytest.raises(ValueError, match="go together"):
         tally_frame({}, preds, gts, 1.0, gt_groups=["a", "b"])
+
+
+def test_prediction_inside_an_ignore_region_is_ignored_not_scored():
+    region = Box3D(cx=20, cy=0, cz=1, w=10, l=10, h=3, heading=0.5)
+    gts = [Scored(region, region=True), Scored(_box(0, 0), cls="car")]
+    preds = [Scored(_box(23, 2), score=0.9), Scored(_box(0.2, 0), score=0.5)]
+    m = match_frame(preds, gts, max_dist_m=1.0)
+    assert m.ignored_preds == (0,)
+    assert m.pairs == ((1, 1),)
+    assert m.false_positives == ()
+    assert m.misses == ()
+
+
+def test_a_region_is_never_matched_by_distance():
+    region = Box3D(cx=0, cy=0, cz=1, w=1, l=1, h=3, heading=0.0)
+    m = match_frame([Scored(_box(0.9, 0))], [Scored(region, region=True)], 1.0)
+    assert m.false_positives == (0,) and m.ignored_preds == ()
+
+
+def test_a_region_has_no_class():
+    with pytest.raises(ValueError, match="no class"):
+        Scored(_box(0, 0), cls="car", region=True)

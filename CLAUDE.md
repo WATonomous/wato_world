@@ -55,7 +55,8 @@ reference.
 Measurements behind defaults are in `docs/*_measurements.md`; which recordings
 are usable is `docs/drive_bag_survey.md`. Scoring against ground truth: import
 it into `gt_boxes` (`src/ingest/scripts/`: nuScenes annotations from a converted
-bag, or boxes drawn in SUSTechPOINTS), then run a stage's `scripts/eval_*.py`,
+bag, or boxes drawn in SUSTechPOINTS; or labels from
+`./watod run ingest annotate`), then run a stage's `scripts/eval_*.py`,
 which share `wato_common.eval`; the nuScenes scene is
 `NuScenes_v1_0_mini_scene_0061_0_mcap`, and the same scene ingested as two
 chunks, `NuScenes_v1_0_mini_scene_0061_2chunk`, scores a chunk seam
@@ -115,7 +116,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, reduce, viz, ego-mask, compare, embed
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -341,6 +342,32 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   and depth drawn per camera image (`/wato_world/{masks,depth}/<cam>`, JPEG
   `CompressedImage`), stamped with the source image's header stamp, log time
   and `frame_id`. `src/ingest/README.md`.
+- **`annotate` (ingest) is the ground-truth labeller**: a browser tool laid
+  out after SUSTechPOINTS (`wato_ingest.annotate`; `watod run` publishes its
+  port on the host's loopback). It opens one chunk with the refined labels as
+  drafts to accept, fix or reject, and detector boxes / fused proposals no
+  label covers as possible misses; only the frames the chunk owns are
+  editable. Its label store is `<bag>/labelling/annotator/<chunk>/labels.json`
+  (world frame), which refuses a chunk whose frames changed. Export
+  (`export-labels`) writes done frames as source `annotator`: each done frame
+  is a labelled instant (`gt_instants.parquet`, so an empty one still scores
+  false positives), with visibility, unsure (ignored in scoring) and ignore
+  regions (predictions centred inside aren't scored), all in `gt_boxes`.
+  Accepting a draft unchanged makes the pipeline's box its own ground truth.
+  With a login — `--teleport-jwks` (Teleport app access: its signed JWT is
+  verified, the user is the GitHub login, reviewers hold the `eve-reviewer`
+  role, no admins) or `--user-header` (a login proxy's header, trusted as
+  sent; the port must be reachable only through the proxy; roles in
+  `--users`) — several people label one chunk: each
+  object has an owner, annotators change only theirs or unclaimed ones
+  (changing one claims it) and no box in a done frame, only reviewers /
+  admins (`--users`) mark frames done, the server enforces it (store v2,
+  `owner` / `by`, every change in `edits.jsonl`) and pages poll each other's
+  changes; the page's export is then off. Object ids come from the server.
+  The team's instance runs on WATcloud's cluster (namespace `eve`, Teleport
+  app `wato-annotate`) from `deploy/annotator/` (manifests, chunk upload,
+  label backups to the gitignored `data/annotator_backups/`, release steps);
+  while it serves a chunk, its store is the one people edit.
 
 ## CI / ghcr
 

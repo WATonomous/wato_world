@@ -11,6 +11,7 @@ dependencies = [
     "pyarrow>=15",
     "numpy>=1.26",
     "pillow>=10",
+    "pyjwt[crypto]>=2.8",
 ]
 
 [project.scripts]
@@ -22,6 +23,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The annotator's browser app.
+wato_ingest = ["annotate/static/*.html", "annotate/static/*.css", "annotate/static/js/*.js"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:launch_testing -p no:launch_ros"
