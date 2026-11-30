@@ -5,7 +5,9 @@ score take the nearest unmatched ground-truth box whose BEV centre lies within
 the distance threshold. It is class-agnostic (several sources are class-less);
 class agreement is reported on the matches. Ground truth outside the taxonomy
 (cls None: barriers, cones, ...) is "ignore": a prediction matched to it is
-neither a hit nor a false positive, and it is never a miss.
+neither a hit nor a false positive, and it is never a miss. An ignore region
+(KITTI's DontCare; Scored.region) is not matched by distance: a prediction
+whose BEV centre lies inside one is ignored before matching.
 """
 
 from __future__ import annotations
@@ -33,12 +35,25 @@ class Scored:
     score: float = 1.0
     cls: Optional[str] = None
     range_m: float = 0.0
+    # Ground truth only: an ignore region, not an object (cls must be None).
+    region: bool = False
+
+    def __post_init__(self):
+        if self.region and self.cls is not None:
+            raise ValueError("an ignore region has no class")
+
+
+def inside_bev(x: float, y: float, box: Box3D) -> bool:
+    """Whether (x, y) lies inside the box's footprint (heading-aligned)."""
+    c, s = math.cos(box.heading), math.sin(box.heading)
+    dx, dy = x - box.cx, y - box.cy
+    return abs(c * dx + s * dy) <= box.l / 2 and abs(-s * dx + c * dy) <= box.w / 2
 
 
 @dataclass(frozen=True)
 class FrameMatch:
     pairs: tuple[tuple[int, int], ...]  # (pred idx, gt idx), cared-for GT only
-    ignored_preds: tuple[int, ...]  # matched to ignore-GT
+    ignored_preds: tuple[int, ...]  # matched to ignore-GT, or in an ignore region
     false_positives: tuple[int, ...]
     misses: tuple[int, ...]  # cared-for GT idx left unmatched
 
@@ -47,11 +62,16 @@ def match_frame(
     preds: Sequence[Scored], gts: Sequence[Scored], max_dist_m: float
 ) -> FrameMatch:
     order = sorted(range(len(preds)), key=lambda i: (-preds[i].score, i))
-    taken = np.zeros(len(gts), bool)
+    regions = [g.box for g in gts if g.region]
+    # Regions are never matched by distance.
+    taken = np.array([g.region for g in gts], bool)
     g_xy = np.array([[g.box.cx, g.box.cy] for g in gts]).reshape(-1, 2)
     pairs, ignored, fps = [], [], []
     for i in order:
-        if len(gts) == 0:
+        if any(inside_bev(preds[i].box.cx, preds[i].box.cy, r) for r in regions):
+            ignored.append(i)
+            continue
+        if taken.all():
             fps.append(i)
             continue
         d = np.hypot(g_xy[:, 0] - preds[i].box.cx, g_xy[:, 1] - preds[i].box.cy)

@@ -324,6 +324,16 @@ def gt_boxes_path(bag_id: str) -> str:
     return _join(bag_root(bag_id), "gt_boxes.parquet")
 
 
+def gt_instants_path(bag_id: str) -> str:
+    return _join(bag_root(bag_id), "gt_instants.parquet")
+
+
+def labelling_dir(bag_id: str) -> str:
+    """Hand-labelling workspaces (SUSTechPOINTS scenes, the annotator's label
+    stores); their imports become gt_boxes."""
+    return _join(bag_root(bag_id), "labelling")
+
+
 # ---------------------------------------------------------------------------
 # URI ↔ local path helpers. rosbag2_py, numpy, PIL and pyarrow's local writer
 # all need concrete paths.

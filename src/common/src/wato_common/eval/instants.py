@@ -6,7 +6,11 @@ bands), and the ground-truth boxes as Scored. Neighbouring chunks share 6 s,
 so a script passes each chunk its owned window (wato_common.chunk_spans) and
 scores every instant once, in the chunk that labels it. A box with no non-ground LiDAR
 point in the frame becomes ignore-GT (cls None), as the nuScenes benchmark
-drops such boxes; so does one outside the taxonomy.
+drops such boxes; so does one outside the taxonomy, one its labeller marked
+unsure, and one centred inside an ignore region. An ignore region becomes a
+Scored region (wato_common.eval.boxes). An instant a source labelled with no
+boxes (gt_boxes' labelled instants) is scored too: everything there is a
+false positive.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import numpy as np
 from wato_common.artifacts import gt_boxes
 from wato_common.artifacts.gt_boxes import GtBox
 from wato_common.artifacts.lidar_sweeps import Frame, ProcessedSweeps
-from wato_common.eval.boxes import Scored
+from wato_common.eval.boxes import Scored, inside_bev
 from wato_common.pose_lookup import PoseLookup
 from wato_common.schemas import Box3D
 from wato_common.tracking import points_in_box
@@ -39,9 +43,14 @@ class LabelledInstant:
 
 
 def gt_by_time(bag_id: str) -> dict[int, list[GtBox]]:
+    """Every labelled instant's boxes, by time; [] at an instant labelled
+    empty."""
     out: dict[int, list[GtBox]] = defaultdict(list)
     if gt_boxes.exists(bag_id):
-        for b in gt_boxes.read(bag_id):
+        boxes, instants = gt_boxes.read_all(bag_id)
+        for i in instants:
+            out[i.timestamp_ns]
+        for b in boxes:
             out[b.timestamp_ns].append(b)
     return out
 
@@ -88,16 +97,31 @@ def labelled_instants(
             continue
         ego = pose.world_T_ego[:2, 3]
         pts = _frame_points(sweeps, frames[k])
-        gts = []
-        for b in boxes:
-            box = box_of(b)
-            seen = pts.shape[0] > 0 and bool(points_in_box(pts, box).any())
-            gts.append(
-                Scored(
-                    box,
-                    cls=b.cls if seen else None,
-                    range_m=math.hypot(b.cx - ego[0], b.cy - ego[1]),
-                )
-            )
+        gts = scored_gts(boxes, ego, pts)
         out.append(LabelledInstant(frames[k], ego, tuple(gts), tuple(boxes)))
+    return out
+
+
+def scored_gts(
+    boxes: list[GtBox], ego_xy: np.ndarray, nonground_xyz: np.ndarray
+) -> list[Scored]:
+    """One instant's ground truth as Scored, in the boxes' order (module
+    docstring: which become ignore-GT, and regions)."""
+    regions = [box_of(b) for b in boxes if b.ignore_region]
+    out = []
+    for b in boxes:
+        box = box_of(b)
+        range_m = math.hypot(b.cx - ego_xy[0], b.cy - ego_xy[1])
+        if b.ignore_region:
+            out.append(Scored(box, cls=None, range_m=range_m, region=True))
+            continue
+        seen = nonground_xyz.shape[0] > 0 and bool(
+            points_in_box(nonground_xyz, box).any()
+        )
+        cared = (
+            seen
+            and not b.unsure
+            and not any(inside_bev(b.cx, b.cy, r) for r in regions)
+        )
+        out.append(Scored(box, cls=b.cls if cared else None, range_m=range_m))
     return out

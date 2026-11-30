@@ -12,6 +12,8 @@ watod run ingest /data/bags/<bag> --config /ws/src/ingest/config/ingest.wato.yam
 watod run ingest /data/bags/<bag> --chunk 0003          # one chunk
 watod run ingest validate-bag /data/bags/<bag>.mcap --config <profile> --static-topic /tf_static
 watod run ingest trim-bag /data/bags/<bag>.mcap --static-topic /tf_static
+watod run ingest annotate --bag <bag_id> --chunk 0005 --canonical-lidar lidar_cc   # label ground truth
+watod run ingest export-labels --bag <bag_id>
 watod test ingest
 ```
 
@@ -291,10 +293,143 @@ tables derived from decoded artifacts in `artifacts/`.
 
 ## Ground truth (evaluation only)
 
-Scripts under `scripts/` import labels into `gt_boxes.parquet`
-(`wato_common.artifacts.gt_boxes`), which only evaluation reads. Each object's
-parked / moving state is judged from its boxes over time
-(`wato_common.eval.motion`).
+The annotator (below) and the scripts under `scripts/` write labels into
+`gt_boxes.parquet` (`wato_common.artifacts.gt_boxes`), which only evaluation
+reads. Each object's parked / moving state is judged from its boxes over time
+(`wato_common.eval.motion`) unless its labeller set it.
+
+### The annotator: `annotate`
+
+A browser tool for labelling one chunk's 3D boxes, laid out after
+SUSTechPOINTS: the frame's LiDAR in 3D, top / side / rear views of the
+selected box to edit it, the eight camera images with every box projected, an
+object list, an inspector and a timeline. It reads the chunk's artifacts in
+place (no export step) and starts from the pipeline's labels:
+
+- **Drafts.** On first open, `refined_labels.parquet`'s rows that the chunk
+  owns become draft boxes, one object per track (`--no-drafts` starts blank).
+  Accept them, fix them (which makes them edited), or reject them as false
+  detections, per frame or for the whole track; fix ID switches by moving
+  frames to another object, splitting or merging.
+- **Possible misses.** Detector boxes (`detections_3d`, above a score slider)
+  and fused proposals that no label in the frame covers are drawn in purple:
+  adopt them as new objects or dismiss them. Any other object is drawn by
+  pressing `N` and clicking one of its points: the connected returns there
+  are boxed, grown to the class size away from the ego where only the near
+  face was seen.
+- **Through time.** One size per object for its whole life (as nuScenes
+  labels). `P` carries a box to the next frame at its velocity (held down, it
+  stops at a frame where the carried box holds under 3 LiDAR returns: the
+  object has left or is hidden); `H` boxes the selected object in the frame
+  on show; `I` interpolates between reviewed boxes, never past the last one.
+  “Delete later / earlier boxes” ends or starts an object at the frame on
+  show (the pipeline's own boxes there become rejected, the rest go).
+- **Extra fields** (exported to gt_boxes): visibility (nuScenes' four bins),
+  unsure (evaluation ignores the box), ignore regions (class
+  `ignore_region`: predictions centred inside one aren't scored; copy a static
+  one over a frame range), a parked / moving override, and a note per box.
+- **Done frames.** A frame marked done is completely labelled; its remaining
+  drafts must be accepted first. Only done frames are exported, each as a
+  labelled instant (`gt_instants.parquet`), so a done frame with no boxes
+  still counts every prediction there as a false positive.
+
+```bash
+watod run ingest annotate --bag <bag_id> --chunk 0005 --canonical-lidar lidar_cc [--port 8770]
+# then open http://localhost:8770 (VS Code / ssh -L forwards the port)
+```
+
+`watod run` publishes the port on the host's loopback only. Press `?` in the
+page for the shortcuts and the workflow. The page loads three.js (pinned) from
+jsdelivr, so the browser needs internet access; the server doesn't.
+
+The page is built for a browser at the far end of an SSH tunnel: a frame is
+one request of ~0.13 MB (gzipped JSON and points packed to 1 cm, 8 bytes
+each), camera thumbnails are 320 px JPEGs scaled by the server, and the full
+image of the camera on show loads once you stay on a frame. The next three
+frames are fetched ahead, and loads for frames you have moved past are
+cancelled, so holding `.` doesn't queue images ahead of where you stop.
+
+Only frames the chunk owns (`wato_common.chunk_spans`) can be edited; the
+shared span's other half is labelled in the neighbouring chunk, so labelling
+neighbours never labels an instant twice, but an object crossing the seam is
+two objects (one per chunk). Frames are the canonical LiDAR's: every WATO
+`lidar_cc` sweep, 20 Hz.
+
+Labels are saved as you edit to
+`<bag>/labelling/annotator/<chunk>/labels.json` (`wato_ingest.annotate.store`
+documents the layout; positions in the world frame), with a copy under
+`backups/` on every start and every 10 minutes, and every applied change
+appended to `edits.jsonl` (who, what, the store's change count `rev`). A
+store records its chunk's frames: after re-ingesting or rerunning
+lidar_preprocessing the server refuses it rather than mis-attach boxes. One
+server per chunk: two servers on one chunk overwrite each other's saves.
+Stores from before ownership (v1) open with every object unclaimed.
+
+The page's Export button, or `export-labels --bag <bag_id>`, writes every
+chunk's done frames to gt_boxes as source `annotator`, replacing its earlier
+export and keeping other sources' rows. Accepting a draft unchanged makes it
+ground truth equal to the pipeline's own box, which then scores perfectly
+against it: check each draft against the points and images before accepting.
+
+#### Labelling a chunk together
+
+Behind a login proxy several people label one chunk at once, each owning
+objects:
+
+```bash
+python3 -m wato_ingest annotate --bag <bag_id> --chunk 0005 --canonical-lidar lidar_cc \
+    --host 0.0.0.0 --user-header X-Forwarded-Email --users users.yaml
+```
+
+- **Who.** Each request's user is the proxy's header (oauth2-proxy's
+  `X-Forwarded-Email`); a request without it gets 401. The header is trusted
+  as sent, so the port must be reachable only through the proxy. `users.yaml`
+  lists `admins:` and `reviewers:` (emails); everyone else is an annotator.
+- **Ownership.** Every object (its size, class and every box) has an owner.
+  Claim an object, or change an unclaimed one, and only you (and reviewers)
+  change it; Release gives it back, and an admin gives any object to anyone.
+  The server refuses anything else (403) and the page reloads its labels.
+- **Review.** Only reviewers mark frames done or reopen them, and a done
+  frame's boxes are locked for annotators until a reviewer reopens it (its
+  objects' size and class are not). Reviewers change any object without
+  claiming it.
+- **Live.** Each page polls the server's changes every 2 s; edits it hasn't
+  saved yet stay as they are. Object ids are handed out by the server in
+  blocks of 32 per page, so two people never create the same id (ids a page
+  doesn't use are skipped).
+- **Export** is off in the page; run `export-labels` on the host.
+
+**Behind Teleport** (WATcloud's cluster) the user comes from Teleport app
+access's signed JWT instead of a trusted header:
+
+```bash
+python3 -m wato_ingest annotate --bag <bag_id> --chunk 0005 --canonical-lidar lidar_cc \
+    --host 0.0.0.0 \
+    --teleport-jwks https://watonomous.teleport.sh/.well-known/jwks.json \
+    --teleport-issuer watonomous.teleport.sh \
+    --teleport-audience http://<service>.<namespace>.svc.cluster.local:<port>
+```
+
+- Each request's `Teleport-Jwt-Assertion` is verified (RS256, the key picked
+  by the token's `kid` from the JWKS, refetched for a new `kid`; `exp`, `iss`
+  and `aud` required); anything else gets 401, so a forged header is refused
+  even from inside the cluster.
+- The user is the token's `username` (a GitHub login through the GitHub
+  connector), lowercased. Reviewers hold `--reviewer-role` (default
+  `eve-reviewer`) among its `roles`, so who reviews is a GitHub team, not a
+  file; there are no admins (nobody reassigns objects; reviewers change any
+  object).
+- `aud` is the app URI Teleport built for the app (for a discovered
+  Kubernetes Service, its cluster DNS name and port). A wrong
+  `--teleport-audience` or `--teleport-issuer` is logged with the token's own
+  value.
+- It doesn't combine with `--user-header` / `--users`.
+
+Without a login there is one local user who may do everything, as before.
+The team's deployment (WATcloud's cluster behind Teleport: manifests, data
+upload, label backups, releasing an app change) is `deploy/annotator/`.
+
+### Importers
 
 - `import_nuscenes_gt.py <bag.mcap> --bag <bag_id>`: a converted nuScenes bag
   carries every sample's boxes on `/markers/annotations` (CUBE markers in

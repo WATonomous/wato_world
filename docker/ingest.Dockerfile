@@ -68,6 +68,7 @@ ENV PYTHONPATH=/opt/ros/jazzy/lib/python3.12/site-packages:${PYTHONPATH}
 #
 # Direct intent (the lock file additionally carries the transitive closure):
 #     pyarrow numpy scipy pydantic fsspec click pyyaml pillow tqdm
+#     pyjwt[crypto]  (annotate's Teleport login verifies RS256 JWTs)
 #
 # --no-deps installs exactly the locked set and never re-resolves, so the image
 # contents are a pure function of this repo's contents.

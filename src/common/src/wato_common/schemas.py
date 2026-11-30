@@ -1113,7 +1113,8 @@ class GtBoxRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     bag_id: str
-    source: str  # who labelled it: "nuscenes_markers" | "sustechpoints"
+    # who labelled it: "nuscenes_markers" | "sustechpoints" | "annotator"
+    source: str
     timestamp_ns: int
     instance_id: str
     cx: float
@@ -1130,6 +1131,17 @@ class GtBoxRow(BaseModel):
     source_class: str  # the labeller's own category, e.g. "vehicle.car"
     # "moving" | "parked" over the object's whole life; None when unknown.
     motion_state: Optional[str]
+    # nuScenes' visibility bin over all cameras: 1 (0-40 % of the object
+    # visible), 2 (40-60), 3 (60-80), 4 (80-100); None when not labelled.
+    visibility: Optional[int] = None
+    # A region left out of scoring (KITTI's DontCare), not an object: a
+    # prediction centred inside it is neither a hit nor a false positive, and
+    # a ground-truth object centred inside it is never a miss. cls is None.
+    # None when the source records no regions.
+    ignore_region: Optional[bool] = None
+    # The labeller doubted the box; evaluation ignores it like an
+    # out-of-taxonomy object. None when the source doesn't record doubt.
+    unsure: Optional[bool] = None
 
 
 GT_BOX_SCHEMA = pa.schema(
@@ -1148,5 +1160,32 @@ GT_BOX_SCHEMA = pa.schema(
         pa.field("cls", pa.string()),
         pa.field("source_class", pa.string()),
         pa.field("motion_state", pa.string()),
+        pa.field("visibility", pa.int32()),
+        pa.field("ignore_region", pa.bool_()),
+        pa.field("unsure", pa.bool_()),
+    ]
+)
+
+
+class GtInstantRow(BaseModel):
+    """One row per instant a source labelled completely, in gt_instants.parquet.
+
+    Every object there has a box, so an instant with no boxes is a labelled
+    empty scene: a prediction at it is a false positive. gt_boxes.parquet
+    alone can't say so (it has no row there).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    bag_id: str
+    source: str
+    timestamp_ns: int
+
+
+GT_INSTANT_SCHEMA = pa.schema(
+    [
+        pa.field("bag_id", pa.string()),
+        pa.field("source", pa.string()),
+        pa.field("timestamp_ns", pa.int64()),
     ]
 )

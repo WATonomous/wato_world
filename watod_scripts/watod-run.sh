@@ -22,7 +22,7 @@ shift 1
 # treating it as the bag path.
 SUBCMD="run"
 case "${1:-}" in
-    viz|reduce|validate-bag|trim-bag|debug-bag|ego-mask|compare|embed) SUBCMD="$1"; shift 1 ;;
+    viz|reduce|validate-bag|trim-bag|debug-bag|ego-mask|compare|embed|annotate|export-labels) SUBCMD="$1"; shift 1 ;;
 esac
 
 # Accept both positional and flag-style bag argument:
@@ -74,8 +74,26 @@ COMPOSE_FILES=(${COMPOSE_FILES_STR})
 
 ARGS=("${SUBCMD}" --bag "${BAG}" "${EXTRA_ARGS[@]}")
 
+# `ingest annotate` serves a web page: listen on every interface inside the
+# container and publish the port on the host's loopback only (open it through
+# an SSH / VS Code port forward), never on the host's network. Labelling
+# together (--user-header) trusts a login header, so it is served only behind
+# its login proxy, by the hosting setup, not here.
+RUN_OPTS=(--rm)
+if [[ "${SUBCMD}" == "annotate" ]]; then
+    PORT=8770
+    for ((i = 0; i < ${#EXTRA_ARGS[@]}; i++)); do
+        case "${EXTRA_ARGS[i]}" in
+            --port) PORT="${EXTRA_ARGS[i + 1]:-${PORT}}" ;;
+            --port=*) PORT="${EXTRA_ARGS[i]#--port=}" ;;
+        esac
+    done
+    RUN_OPTS+=(--publish "127.0.0.1:${PORT}:${PORT}")
+    ARGS+=(--host 0.0.0.0)
+fi
+
 exec docker compose \
     --env-file "${WATO_WORLD_DIR}/modules/.env" \
     "${COMPOSE_FILES[@]}" \
     --profile "${TARGET}" \
-    run --rm "${SERVICE}" python3 -m "${PKG}" "${ARGS[@]}"
+    run "${RUN_OPTS[@]}" "${SERVICE}" python3 -m "${PKG}" "${ARGS[@]}"

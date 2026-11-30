@@ -1,0 +1,167 @@
+# wato_world's annotator on WATcloud's cluster, namespace eve, behind Teleport.
+#
+#   browser --https://watonomous.teleport.sh (GitHub (WATonomous) login)-->
+#     Teleport app access (signs Teleport-Jwt-Assertion)
+#     --> Service eve-annotator:8770 --> the annotator (verifies the JWT)
+#
+# Teleport discovers the Service (label team: eve, appProtocol http) and shows
+# it to eve-labellers / eve-labelling-reviewers as "wato-annotate". Nothing
+# else reaches it, and the annotator refuses any request without a JWT signed
+# by the cluster's key (401). Reviewers are the token's eve-reviewer role.
+#
+# The token's aud is the app URI Teleport builds from the Service:
+# http://<service>.<namespace>.svc.cluster.local:<port>. If the annotator's
+# log says "Teleport JWT refused: Invalid audience (token ... aud [...])",
+# put that aud in --teleport-audience.
+#
+# Quota (namespace eve): 2 CPU / 4Gi requested, 4 CPU / 8Gi limits, 100Gi of
+# volumes. Chunk 0005 measured: ready in 3 s, 0.52 GB peak RSS serving every
+# frame. The init container's requests count too (Kubernetes takes the larger
+# of init and app), so it asks for little.
+#
+# One replica, Recreate: two servers on one label store overwrite each
+# other's saves. Every change is saved at once (atomic replace), so a
+# restart loses nothing.
+#
+# Apply: kubectl -n eve apply -f deploy/annotator/annotator.yaml (README.md here).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: eve-annotator-data
+  namespace: eve
+  labels:
+    app: eve-annotator
+    team: eve
+spec:
+  storageClassName: csi-cephfs-sc
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      # Chunk 0005's inputs are 2.2 GB (upload-chunk.sh); the rest is room
+      # for another chunk and the store's backups.
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eve-annotator
+  namespace: eve
+  labels:
+    app: eve-annotator
+    team: eve
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: eve-annotator
+  template:
+    metadata:
+      labels:
+        app: eve-annotator
+        team: eve
+    spec:
+      # Unprivileged (PodSecurity "restricted"): the host's artifact-tree
+      # owner, 1000, so the uploaded files and the store stay one owner;
+      # fsGroup makes the fresh volume writable for it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Holds the pod until upload-chunk.sh has streamed the chunk into the
+        # volume (into this container) and touched .ready. On later restarts
+        # .ready is there and it passes at once.
+        - name: wait-for-data
+          image: ghcr.io/watonomous/wato_world/ingest:annotate-20261130@sha256:b0526611ce0be39efd67ffea3747aab2e06c8eb1e8db42b16482b3ce58f65526
+          command:
+            - bash
+            - -c
+            - |
+              until [ -f /data/artifacts/.ready ]; do
+                echo "waiting for upload-chunk.sh (no /data/artifacts/.ready)"
+                sleep 10
+              done
+          securityContext: &unprivileged
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: data
+              mountPath: /data/artifacts
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+      containers:
+        - name: annotator
+          image: ghcr.io/watonomous/wato_world/ingest:annotate-20261130@sha256:b0526611ce0be39efd67ffea3747aab2e06c8eb1e8db42b16482b3ce58f65526
+          args:
+            - python3
+            - -m
+            - wato_ingest
+            - annotate
+            - --bag=sensors_2026_07_07_23_01_24_2_with_eidos_mcap
+            - --chunk=0005
+            - --canonical-lidar=lidar_cc
+            - --host=0.0.0.0
+            - --port=8770
+            - --teleport-jwks=https://watonomous.teleport.sh/.well-known/jwks.json
+            - --teleport-issuer=watonomous.teleport.sh
+            - --teleport-audience=http://eve-annotator.eve.svc.cluster.local:8770
+            - --reviewer-role=eve-reviewer
+          securityContext: *unprivileged
+          env:
+            - name: HOME
+              value: /tmp
+            # frame_index stores file:///data/artifacts/... paths.
+            - name: ARTIFACT_ROOT_URI
+              value: file:///data/artifacts
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8770
+          # Every route needs a login, so probe the socket, not a page.
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          volumeMounts:
+            - name: data
+              mountPath: /data/artifacts
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {cpu: "1", memory: 2Gi}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: eve-annotator-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eve-annotator
+  namespace: eve
+  labels:
+    app: eve-annotator
+    team: eve
+  annotations:
+    teleport.dev/name: wato-annotate
+spec:
+  type: ClusterIP
+  selector:
+    app: eve-annotator
+  ports:
+    - name: http
+      port: 8770
+      targetPort: http
+      appProtocol: http
