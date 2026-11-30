@@ -14,6 +14,11 @@ Debugging:
                       optionally masks and depth as per-camera images, for
                       Foxglove / RViz.
 
+Ground truth:
+  annotate            Label one chunk's 3D boxes in the browser, starting
+                      from the refined labels as drafts.
+  export-labels       Write every chunk's annotator labels into gt_boxes.
+
 Debug and rerun commands:
   inspect-bag         Read topics and duration without writing artifacts.
   register            Write bag-level metadata.
@@ -319,6 +324,132 @@ def debug_bag_cmd(
         click.echo(f"debug-bag: {e}", err=True)
         sys.exit(1)
     click.echo(json.dumps(dataclasses.asdict(result), indent=2))
+
+
+# ---------------------------------------------------------------------------
+@main.command("annotate")
+@click.option("--bag", "bag_id", required=True, help="Bag id in the artifact tree.")
+@click.option("--chunk", "chunk_id", required=True, help="Chunk to label.")
+@click.option(
+    "--canonical-lidar",
+    default=None,
+    help="lidar_preprocessing's frame_sync.canonical_lidar (lidar_cc on WATO); "
+    "needed when the chunk has several LiDARs.",
+)
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Address to listen on (watod run binds 0.0.0.0 inside the container "
+    "and publishes the port on the host's 127.0.0.1 only).",
+)
+@click.option("--port", default=8770, show_default=True, type=int)
+@click.option(
+    "--drafts/--no-drafts",
+    default=True,
+    show_default=True,
+    help="Start a new label store from the bag's refined_labels as drafts; "
+    "an existing store is reopened as it is.",
+)
+@click.option(
+    "--user-header",
+    default=None,
+    help="Take each request's user from this header (X-Forwarded-Email behind "
+    "oauth2-proxy), so several people label the chunk, each owning objects; "
+    "the page's Export is then off. Only where nothing but the login proxy "
+    "reaches the port: the header is trusted as sent. Without it: one local "
+    "user who may do everything.",
+)
+@click.option(
+    "--users",
+    "users",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="With --user-header: YAML `admins: [emails]`, `reviewers: [emails]` "
+    "(they mark frames done; admins also reassign objects); everyone else is "
+    "an annotator.",
+)
+@click.option(
+    "--teleport-jwks",
+    default=None,
+    help="Behind Teleport app access: verify each request's "
+    "Teleport-Jwt-Assertion against this JWKS "
+    "(https://<proxy>/.well-known/jwks.json) and take the user from it; "
+    "requests without a valid one get 401. Needs --teleport-issuer and "
+    "--teleport-audience; replaces --user-header / --users.",
+)
+@click.option(
+    "--teleport-issuer",
+    default=None,
+    help="The token's iss: the Teleport cluster name (e.g. watonomous.teleport.sh).",
+)
+@click.option(
+    "--teleport-audience",
+    default=None,
+    help="The token's aud: the Teleport app's URI, for a Kubernetes-discovered "
+    "Service http://<service>.<namespace>.svc.cluster.local:<port>. A mismatch "
+    "is logged with the token's own aud.",
+)
+@click.option(
+    "--reviewer-role",
+    default="eve-reviewer",
+    show_default=True,
+    help="With --teleport-jwks: the Teleport role whose holders review "
+    "(mark frames done, change any object).",
+)
+def annotate_cmd(
+    bag_id: str,
+    chunk_id: str,
+    canonical_lidar: str | None,
+    host: str,
+    port: int,
+    drafts: bool,
+    user_header: str | None,
+    users: str | None,
+    teleport_jwks: str | None,
+    teleport_issuer: str | None,
+    teleport_audience: str | None,
+    reviewer_role: str,
+) -> None:
+    """Label ground-truth boxes for one chunk in the browser.
+
+    Starts from the pipeline's refined labels as drafts; labels are saved as
+    you go under <bag>/labelling/annotator/<chunk>/ and reach gt_boxes with
+    the page's Export button or `export-labels`.
+    """
+    from wato_ingest.annotate import login, server, store
+
+    teleport = (teleport_jwks, teleport_issuer, teleport_audience)
+    if any(teleport) and not all(teleport):
+        raise click.UsageError(
+            "--teleport-jwks, --teleport-issuer and --teleport-audience go together"
+        )
+    try:
+        app_login = login.make_login(
+            user_header, users, teleport if all(teleport) else None, reviewer_role
+        )
+    except ValueError as e:
+        raise click.UsageError(str(e))
+    try:
+        server.serve(bag_id, chunk_id, canonical_lidar, host, port, drafts, app_login)
+    except (store.StoreError, ValueError) as e:
+        click.echo(f"annotate: {e}", err=True)
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+@main.command("export-labels")
+@click.option("--bag", "bag_id", required=True, help="Bag id in the artifact tree.")
+def export_labels_cmd(bag_id: str) -> None:
+    """Write every chunk's annotator labels into the bag's gt_boxes."""
+    from wato_ingest.annotate import export, store
+
+    try:
+        summary = export.export_bag(bag_id)
+    except store.StoreError as e:
+        click.echo(f"export-labels: {e}", err=True)
+        sys.exit(1)
+    click.echo(json.dumps(summary, indent=2))
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WATO Annotator</title>
+<link rel="stylesheet" href="static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%224%22 width=%2212%22 height=%228%22 fill=%22none%22 stroke=%22%234f8cff%22 stroke-width=%222%22/%3E%3C/svg%3E">
+<!-- three.js, pinned; the annotator's only outside code. -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">WATO annotator</div>
+    <div id="scene-name" class="muted"></div>
+    <div class="frame-nav">
+      <button id="btn-first" title="First owned frame (Home)">⏮</button>
+      <button id="btn-prev" title="Previous frame (,)">◀</button>
+      <input id="frame-input" type="number" min="0" title="Frame number">
+      <span id="frame-count" class="muted"></span>
+      <button id="btn-next" title="Next frame (.)">▶</button>
+      <button id="btn-last" title="Last owned frame (End)">⏭</button>
+      <button id="btn-play" title="Play / pause (Space)">Play</button>
+      <span id="frame-time" class="muted"></span>
+      <span id="frame-state" class="chip"></span>
+    </div>
+    <div class="spacer"></div>
+    <span id="progress" class="muted"></span>
+    <span id="user-chip" class="chip" hidden></span>
+    <span id="save-status" class="chip"></span>
+    <button id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="btn-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    <button id="btn-settings" title="Display settings">View ▾</button>
+    <button id="btn-export" class="primary" title="Write every chunk's done frames to gt_boxes">Export</button>
+    <button id="btn-help" title="Shortcuts and workflow (?)">?</button>
+  </header>
+
+  <main id="workspace">
+    <aside id="subviews">
+      <div class="subview">
+        <div class="sv-title">Top <span class="muted">(drag edges, corners, ⟳ knob)</span></div>
+        <canvas id="sv-top"></canvas>
+      </div>
+      <div class="subview">
+        <div class="sv-title">Side <span class="muted">(front →)</span></div>
+        <canvas id="sv-side"></canvas>
+      </div>
+      <div class="subview">
+        <div class="sv-title">Rear <span class="muted">(from behind)</span></div>
+        <canvas id="sv-rear"></canvas>
+      </div>
+    </aside>
+
+    <section id="center">
+      <div id="main-view">
+        <div id="labels-layer"></div>
+        <div id="mode-banner" hidden></div>
+        <div id="view-buttons">
+          <button id="btn-view" title="3D / bird's-eye (V)">BEV</button>
+          <button id="btn-focus" title="Centre on the selected box (O)">Focus</button>
+          <button id="btn-new" title="New box: click a point (N)">+ New box</button>
+        </div>
+        <div id="loading" hidden>loading…</div>
+      </div>
+      <div id="camera-panel">
+        <div id="camera-main-wrap">
+          <canvas id="camera-main"></canvas>
+          <div id="camera-main-title"></div>
+          <div id="camera-main-tools">
+            <button id="btn-cam-auto" title="Pick the camera that sees the selected box">Auto</button>
+            <button id="btn-cam-lidar" title="LiDAR points on the image (L)">LiDAR</button>
+            <button id="btn-cam-reset" title="Reset zoom (double-click)">Fit</button>
+          </div>
+        </div>
+        <div id="camera-strip"></div>
+      </div>
+    </section>
+
+    <aside id="sidebar">
+      <div id="object-panel">
+        <div id="object-tabs"></div>
+        <div id="object-list"></div>
+      </div>
+      <div id="inspector"></div>
+    </aside>
+  </main>
+
+  <footer id="timeline-wrap">
+    <canvas id="timeline"></canvas>
+    <div id="timeline-info" class="muted"></div>
+  </footer>
+</div>
+
+<div id="settings-pop" class="popover" hidden></div>
+<div id="context-menu" class="menu" hidden></div>
+<div id="modal-back" hidden><div id="modal"></div></div>
+<div id="toast"></div>
+<script type="module" src="static/js/main.js"></script>
+</body>
+</html>
