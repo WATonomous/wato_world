@@ -130,7 +130,9 @@ class Sam3Detector:
         with torch.autocast(
             "cuda", dtype=torch.bfloat16, enabled=self._device.startswith("cuda")
         ):
-            state = self._processor.set_image(Image.fromarray(np.ascontiguousarray(image_rgb)))
+            state = self._processor.set_image(
+                Image.fromarray(np.ascontiguousarray(image_rgb))
+            )
             for cls in wanted:
                 phrase = self._prompts[cls]
                 out = self._processor.set_text_prompt(prompt=phrase, state=state)

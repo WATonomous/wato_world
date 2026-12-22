@@ -35,7 +35,9 @@ class _FakeProcessor:
         self.prompts.append(prompt)
         rows = self._boxes.get(prompt, [])
         return {
-            "boxes": torch.tensor([r[0] for r in rows], dtype=torch.float32).reshape(-1, 4),
+            "boxes": torch.tensor([r[0] for r in rows], dtype=torch.float32).reshape(
+                -1, 4
+            ),
             "scores": torch.tensor([r[1] for r in rows], dtype=torch.float32),
         }
 

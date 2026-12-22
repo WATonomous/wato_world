@@ -12,7 +12,9 @@ from wato_perception_2d.models.ensemble import EnsembleDetector, fuse_detections
 
 
 def _d(box, cls="car", score=0.5, phrase=""):
-    return Detection(box_xyxy=tuple(float(v) for v in box), cls=cls, score=score, phrase=phrase)
+    return Detection(
+        box_xyxy=tuple(float(v) for v in box), cls=cls, score=score, phrase=phrase
+    )
 
 
 CAR_A = _d((0, 0, 100, 100), score=0.8, phrase="car")
@@ -25,7 +27,8 @@ def test_unanimous_keeps_only_boxes_every_member_found():
     assert len(out) == 1
     # WBF: score-weighted mean corners, mean score (2 of 2 models).
     np.testing.assert_allclose(
-        out[0].box_xyxy, ((0 * 0.8 + 10 * 0.4) / 1.2, 0, (100 * 0.8 + 110 * 0.4) / 1.2, 100)
+        out[0].box_xyxy,
+        ((0 * 0.8 + 10 * 0.4) / 1.2, 0, (100 * 0.8 + 110 * 0.4) / 1.2, 100),
     )
     assert out[0].score == pytest.approx(0.6)
     assert out[0].cls == "car" and out[0].phrase == "car"
@@ -63,7 +66,9 @@ def test_box_joins_the_best_overlapping_cluster():
     right = _d((60, 0, 160, 100), score=0.85)  # IoU with left 0.25: its own cluster
     between = _d((40, 0, 140, 100), score=0.5)  # IoU 0.43 left, 0.67 right
     out = fuse_detections([[left, right], [between]], iou_threshold=0.3)
-    assert len(out) == 1 and out[0].box_xyxy[0] == pytest.approx((60 * 0.85 + 40 * 0.5) / 1.35)
+    assert len(out) == 1 and out[0].box_xyxy[0] == pytest.approx(
+        (60 * 0.85 + 40 * 0.5) / 1.35
+    )
 
 
 def test_no_members_no_boxes():
@@ -121,7 +126,12 @@ def test_config_rejects_one_member_and_a_repeated_member():
             {"detection": {"backend": "ensemble", "ensemble": {"members": ["yolo"]}}}
         )
     cfg = ComponentConfig.model_validate(
-        {"detection": {"backend": "ensemble", "ensemble": {"members": ["yolo", "yolo"]}}}
+        {
+            "detection": {
+                "backend": "ensemble",
+                "ensemble": {"members": ["yolo", "yolo"]},
+            }
+        }
     )
     with pytest.raises(ValueError, match="twice"):
         build_detector(cfg, [("car", "car")])

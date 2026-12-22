@@ -22,7 +22,10 @@ def test_wato_config_is_the_default_plus_the_ego_mask_and_sam3():
     wato = load_config(str(CONFIG_DIR / "perception_2d.wato.yaml")).model_dump()
     assert not base["ego_mask"]["polygons"]
     assert wato["ego_mask"]["polygons"]
-    assert (base["detection"]["backend"], wato["detection"]["backend"]) == ("yolo", "sam3")
+    assert (base["detection"]["backend"], wato["detection"]["backend"]) == (
+        "yolo",
+        "sam3",
+    )
     del base["ego_mask"], wato["ego_mask"]
     del base["detection"]["backend"], wato["detection"]["backend"]
     assert wato == base

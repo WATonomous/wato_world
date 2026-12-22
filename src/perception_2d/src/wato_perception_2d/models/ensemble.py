@@ -46,7 +46,9 @@ VOTES = ("affirmative", "consensus", "unanimous")
 
 
 class _Member(Protocol):
-    def detect(self, image_rgb: np.ndarray, concepts: list[Concept]) -> list[Detection]: ...
+    def detect(
+        self, image_rgb: np.ndarray, concepts: list[Concept]
+    ) -> list[Detection]: ...
 
 
 def _fused(cluster: list[tuple[int, Detection]], n_models: int) -> Detection:
@@ -125,9 +127,7 @@ def fuse_detections(
         else:
             clusters[best].append((m, det))
             fused[best] = _fused(clusters[best], n_models)
-    kept = [
-        f for c, f in zip(clusters, fused) if len({m for m, _ in c}) >= need
-    ]
+    kept = [f for c, f in zip(clusters, fused) if len({m for m, _ in c}) >= need]
     kept.sort(key=lambda d: d.score, reverse=True)
     return kept
 
