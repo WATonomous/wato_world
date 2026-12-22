@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 
+from wato_common.artifacts import detector_box
 from wato_common.artifacts.detections_3d import Detection3D
 from wato_common.artifacts.lidar_sweeps import Frame
 from wato_common.schemas import Box3D
@@ -38,8 +39,9 @@ def kept(d: Detection3D, cfg: FusionDetectorConfig) -> bool:
 
 def pipeline_box(d: Detection3D) -> Box3D:
     """The detection in the proposals' box convention: l the longer BEV side,
-    heading undirected in (-pi/2, pi/2] (wato_common.tracking.boxes). The
-    directed heading stays in detections_3d."""
+    heading undirected in (-pi/2, pi/2] (wato_common.tracking.boxes). What
+    that loses, the direction and the velocity, the row carries in its
+    detector box."""
     length, width, heading = d.l, d.w, d.heading
     if width > length:
         length, width, heading = width, length, heading + math.pi / 2.0
@@ -78,6 +80,7 @@ def proposals(
                     score=d.score,
                     provenance=PROVENANCE,
                     lidar_point_count=int(members.sum()),
+                    detector=detector_box.from_detection(d, PROVENANCE),
                 ),
                 members,
             )

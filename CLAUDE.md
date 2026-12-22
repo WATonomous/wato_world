@@ -234,8 +234,10 @@ doesn't load; the trim-bag end-to-end test skips).
   so proposal_generation's config restates it (`frames.canonical_lidar`,
   `lidar_cc` in `.wato.yaml`) and `ProcessedSweeps.frames` raises
   `CanonicalLidarError` on a mismatch.
-  A matched `fusion_detector` contributes provenance while preserving the
-  motion/lifted geometry, class, score and support. Unmatched detections add
+  A matched `fusion_detector` leaves the motion/lifted geometry, class, score
+  and support as they are; its own box, directed heading, velocity and score
+  ride beside them (`det_*` columns, `wato_common.artifacts.detector_box`) on
+  the fused row and the track's row. Unmatched detections add
   objects only at score ≥ 0.6 with ≥ 5 non-ground points. Tracking prioritizes
   independent boxes during duplicate suppression and association; matched
   detector scores never promote their strength. Detector + lift is one

@@ -182,6 +182,10 @@ Bag-level, through `wato_common.artifacts.tracks`:
   the track's first chunk. A linked track has rows from each of its chunks, so
   an instant of a shared span can have two rows, one per chunk; `owned` marks
   the one its chunk labels (`tracks.per_instant` keeps one per instant).
+  The proposal's detector box, score, velocity and source come with it
+  (`det_*`, `TrackFrame.detector`): evidence for a consumer, unused by
+  tracking itself. A `tracks.parquet` written before them reads with none, and
+  `tracks.records_detector` says so; re-run tracking to add them.
 - `track_summaries.parquet`: one `TrackSummaryRow` per track, judged over one
   frame per instant: motion state, class, and the evidence behind them
   (instants, strong and confident frames, two-source and lidar_mos shares,

@@ -100,8 +100,9 @@ Motion clusters and camera-lifted instances are produced before reading
 BEVFusion proposals. Detection priors do not feed motion classification,
 depth, mask tracking, lifting or lifted support refinement.
 
-- Matched detections add source provenance. The existing object's box,
-  class, score, point count and camera support remain unchanged.
+- Matched detections add source provenance, and their own box, directed
+  heading, velocity and score beside the object's (`det_*` columns). The
+  object's box, class, score, point count and camera support remain unchanged.
 - Matched detector scores do not make weak independent evidence strong.
   Detector and camera lifting are never counted as two independent sources.
 - Unmatched detections add recall only at score ≥ 0.6 and with at least five

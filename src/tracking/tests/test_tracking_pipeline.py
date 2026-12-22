@@ -10,13 +10,23 @@ and instance ids, as upstream writes them).
 
 from __future__ import annotations
 
+import dataclasses
+
+import numpy as np
+import pyarrow as pa
 import pytest
 
-from wato_common.artifact_store import chunks_index_path
-from wato_common.artifacts import proposals, tracks
+from wato_common.artifact_store import chunks_index_path, proposals_path
+from wato_common.artifacts import (
+    ArtifactFormatError,
+    detections_3d,
+    proposals,
+    tracks,
+)
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.proposals import Proposal
-from wato_common.io.parquet_io import write_table
-from wato_common.schemas import CHUNK_SCHEMA
+from wato_common.io.parquet_io import read_rows, write_table
+from wato_common.schemas import CHUNK_SCHEMA, PROPOSAL_SCHEMA, DetectorColumns
 from wato_tracking import detections, summary
 from wato_tracking.config import ComponentConfig, MotionConfig, StrongConfig
 from wato_tracking.pipeline import run
@@ -427,3 +437,119 @@ def test_the_confirmation_table_is_a_listed_output():
     with open(local_path(f"{chunk_root(BAG, '0000')}/manifest_tracking.json")) as fh:
         manifest = _json.load(fh)
     assert "track_confirmation" in manifest["outputs"]
+
+
+def _det_box(sweep, cx, cy):
+    return DetectorBox(
+        source="fusion_detector",
+        id=f"det-{sweep:06d}-0",
+        cx=cx,
+        cy=cy,
+        cz=0.8,
+        w=1.9,
+        l=4.7,
+        h=1.7,
+        heading=3.1,
+        vx=10.0,
+        vy=0.0,
+        cls="car",
+        score=0.4,
+    )
+
+
+def _join_detector(carry: bool):
+    """The staged chunk with a detector box joined to the mover in every
+    frame, carried on its rows or only named by them."""
+    rows, boxes = [], []
+    for p in proposals.read(BAG, "0000"):
+        if p.proposal_id == f"fused-{p.sweep_id:06d}-1":
+            b = _det_box(p.sweep_id, p.cx + 0.2, p.cy)
+            boxes.append(b)
+            rows.append(
+                _p(
+                    b.id,
+                    p.sweep_id,
+                    b.cx,
+                    b.cy,
+                    b.source,
+                    detector=b if carry else None,
+                )
+            )
+            p = dataclasses.replace(
+                p,
+                member_proposal_ids=(*p.member_proposal_ids, b.id),
+                detector=b if carry else None,
+            )
+        rows.append(p)
+    proposals.write(BAG, "0000", rows)
+    return boxes
+
+
+def test_the_detector_box_reaches_the_track_and_changes_nothing_else():
+    _stage()
+    run(ComponentConfig(), bag_id=BAG)
+    without = tracks.read(BAG)
+    boxes = _join_detector(carry=True)
+    run(ComponentConfig(), bag_id=BAG, force=True)
+    frames, summaries = tracks.read(BAG)
+    assert ([dataclasses.replace(f, detector=None) for f in frames], summaries) == (
+        without
+    )
+    carried = [f.detector for f in frames if f.detector is not None]
+    assert sorted(carried, key=lambda b: b.id) == boxes
+
+
+def _as_written_before(boxes, cx_shift=0.0):
+    """Drop the det_* columns, and write the detections the rows name."""
+    uri = proposals_path(BAG, "0000")
+    old = pa.schema(
+        [f for f in PROPOSAL_SCHEMA if f.name not in DetectorColumns.model_fields]
+    )
+    write_table(read_rows(uri), old, uri)
+    model = dict(x=0.0, y=9.0, z=0.8, w=1.9, l=4.7, h=1.7, rot=0.0, vx=0.0, vy=0.0)
+    dets = [
+        detections_3d.Detection3D(
+            detection_id=b.id,
+            sweep_id=k,
+            frame_id=k,
+            reference_timestamp_ns=_t(k),
+            class_id=0,
+            **{
+                f: getattr(b, f)
+                for f in ("cy", "cz", "w", "l", "h", "heading", "vx", "vy")
+            },
+            cx=b.cx + cx_shift,
+            cls=b.cls,
+            score=b.score,
+            **{f"model_{f}": v for f, v in model.items()},
+        )
+        for k, b in enumerate(boxes)
+    ]
+    frames = [
+        detections_3d.DetectorFrame(
+            sweep_id=k,
+            frame_id=k,
+            reference_timestamp_ns=_t(k),
+            status=detections_3d.OK,
+            input_sweep_ids=(k,),
+            world_T_model=np.eye(4),
+        )
+        for k in range(len(boxes))
+    ]
+    detections_3d.write(BAG, "0000", frames, dets)
+
+
+def test_proposals_from_before_the_detector_box_was_carried_recover_it():
+    _stage()
+    boxes = _join_detector(carry=False)
+    _as_written_before(boxes)
+    run(ComponentConfig(), bag_id=BAG)
+    carried = [f.detector for f in tracks.read(BAG)[0] if f.detector is not None]
+    assert sorted(carried, key=lambda b: b.id) == boxes
+
+
+def test_old_proposals_whose_detections_changed_since_name_the_rerun():
+    _stage()
+    _as_written_before(_join_detector(carry=False), cx_shift=0.5)
+    with pytest.raises(ArtifactFormatError, match="re-run proposal_generation"):
+        run(ComponentConfig(), bag_id=BAG)
