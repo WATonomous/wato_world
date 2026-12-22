@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from wato_common.artifacts.gt_boxes import GtBox
 from wato_common.artifacts.proposals import Proposal
 from wato_common.artifacts.refined_labels import RefinedBox
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
@@ -163,6 +164,34 @@ def test_refined_labels_draw_an_arrow_only_for_a_directed_heading():
     )
     assert a.layer == debug_bag.REFINED and a.text == "0000-1 car 0.70\nmoving slf"
     assert a.directed and not b.directed
+
+
+def _gt(instance_id, t_ms, cls="car", region=False, **kw):
+    return GtBox(
+        source="annotator",
+        timestamp_ns=t_ms * MS,
+        instance_id=instance_id,
+        cls=None if region else cls,
+        source_class="ignore" if region else cls,
+        motion_state=None if region else "parked",
+        ignore_region=region,
+        **(dict(BOX) | kw),
+    )
+
+
+def test_ground_truth_is_drawn_at_the_frame_with_its_time():
+    a, region = debug_bag.gt_items(
+        [
+            _gt("0005-1", 100, visibility=4, unsure=True),
+            _gt("0005-2", 100, region=True),
+            _gt("0005-3", 150),  # no frame at 150 ms
+        ],
+        {100 * MS: 7},
+    )
+    assert a.layer == "gt_boxes/annotator" and a.sweep_id == 7
+    assert a.text == "0005-1 car\nparked vis=4 unsure"
+    assert a.directed and a.rgb == debug_bag.CLASS_RGB["car"]
+    assert not region.directed and region.rgb == debug_bag.UNCLASSED_RGB
 
 
 def test_chunk_frames_keep_the_window_and_clear_frames_without_a_pose():
