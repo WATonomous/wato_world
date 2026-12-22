@@ -77,5 +77,7 @@ lidar_preprocessing:
     box_fill: true
 
   save_voxel_occupancy: true
-  save_voxel_diagnostics: true
+  # voxel_diag.npz (viz's p_occ colour mode, Step B debugging): ~45 s and
+  # ~250 MB a WATO chunk, read by nothing downstream. Turn on to debug Step B.
+  save_voxel_diagnostics: false
   save_per_frame_voxel_occupancy: false

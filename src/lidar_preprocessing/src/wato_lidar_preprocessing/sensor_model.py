@@ -137,7 +137,8 @@ class SensorModel:
         """Horizontal step between firings: 360° × firing_cycle / rotation period.
 
         Velodyne quotes resolution as a range over spin rates because it is
-        derived, not fixed — e.g. VLP-32C 55.296 µs at 20 Hz → 0.40°.
+        derived, not fixed — e.g. VLP-32C 55.296 µs at 20 Hz → 0.40°, VLS-128
+        at 10 Hz → 0.20°.
         """
         return 360.0 * self.firing_cycle_us / (self.sweep_duration_ms * 1000.0)
 
@@ -205,7 +206,8 @@ class SensorModel:
 
 # One entry per physical scanner. Mixed rigs map lidar_id → profile in YAML.
 _PROFILES: dict[str, SensorModel] = {
-    # WATO rig centre scanner. Datasheet: 32 channels, +15°/-25°, ±3 cm,
+    # WATO rig centre scanner until 2026-11-24 (then the VLS-128 below).
+    # Datasheet: 32 channels, +15°/-25°, ±3 cm,
     # ~3 mrad, 5-20 Hz. Spec range is 200 m but returns past ~120 m are too
     # sparse to carve with, so the usable guard is 120 m.
     "vlp32c": SensorModel(
@@ -220,6 +222,41 @@ _PROFILES: dict[str, SensorModel] = {
         intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,  # VLP-32C manual: 32 channels in 55.296 µs
+    ),
+    # WATO rig centre scanner from 2026-11-24 (wato_monorepo velodyne_lidar_config.yaml
+    # `model: VLS128`, 600 rpm): Velodyne VLS-128 / Alpha Prime, datasheet
+    # 63-9679 Rev-1: 128 channels, +15°/-25° with a 0.11° minimum, non-linear
+    # vertical step (91 of the 128 channels lie within ±5°), ±3 cm typical, range
+    # up to 245 m, 5-20 Hz, 0.1°-0.4° azimuth (0.2° at 10 Hz), 903 nm,
+    # ~2.4 M points/s. Three values are not on that sheet:
+    #   beam_divergence_rad: the sheet gives none; the VLP profiles' 3 mrad is
+    #     kept (the same Velodyne 903 nm family), so Step B's range credibility
+    #     is the one the rig had.
+    #   max_range_m: the usable guard of the VLP-32C it replaces, not the 245 m
+    #     spec. Every consumer ends well inside it (Patchwork++ 90 m, BEVFusion
+    #     ±54 m, lifting); only 1.8 % of returns lie beyond 120 m, and the carve
+    #     cost grows with the guard on a cloud four times as dense.
+    #   firing_cycle_us: measured on pano_lidar_cc_20261124_124947_2, 103.81 ms
+    #     between clouds / 1878 firings per cloud = 55.28 µs (the sheet's 0.2°
+    #     at 10 Hz is 55.6 µs); 55.296 µs is the same to 0.03 %.
+    # Measured too: 600 rpm exactly (3601 °/s, a 99.97 ms rotation) and spin
+    # direction clockwise (azimuth falls along firing order). The driver
+    # publishes each cloud as 1878 firings, 373° / 103.6 ms, slightly more than
+    # a rotation, with real per-point `time` in [-0.103, 0] s about the header
+    # stamp (`timestamp_first_packet: false`), so deskew uses those and never
+    # the azimuth synthesis. docs/lidar_preprocessing_measurements.md.
+    "vls128": SensorModel(
+        name="vls128",
+        beams=128,
+        fov_up_deg=15.0,
+        fov_down_deg=-25.0,
+        range_sigma_m=0.03,
+        beam_divergence_rad=0.003,
+        max_range_m=120.0,
+        sweep_duration_ms=100.0,  # 600 rpm, the rate the sheet characterizes
+        intensity_scale=255.0,
+        rotation_dir="cw",
+        firing_cycle_us=55.296,
     ),
     # WATO rig corner scanners. Datasheet: 16 channels, ±15°, ±3 cm, ~3 mrad,
     # 100 m range.

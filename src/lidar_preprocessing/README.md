@@ -64,7 +64,8 @@ Before anything else, non-finite returns and, with `remove_close_m` > 0, the
 returns inside the square |x| < r, |y| < r of the sensor frame are dropped
 together, so every per-sweep file indexes the same points. That square is the
 nuScenes devkit's `remove_close`: the vehicle's roof, mount and body, never
-another object, yet non-ground (Patchwork++ ignores returns under 1 m). The
+another object, yet non-ground (Patchwork++ ignores returns inside its
+`min_range`, 1 m on the 32-ring rigs). The
 nuScenes profile uses 1.0 m (~8k of ~34.7k LIDAR_TOP returns per sweep); the
 WATO profile keeps them for now (~90–100 roof-rack returns per `lidar_cc`
 sweep). Changing it changes every world sweep: rerun from this stage.
@@ -105,7 +106,11 @@ crossover, and skips two kinds of voxel:
 Rays past `max_range_m` skip the carve but still count their hit. Ground rays
 carve but add no hit. Every constant comes from the sensor profile
 (`sensor_model.py`). Log-odds sum unclamped, so the verdict is the chunk's total
-evidence whatever the sweep order. Then, for voxels with ≥ `min_observations`
+evidence whatever the sweep order. The traversal runs on every CPU, shared
+among the worker processes (`--workers`): each thread owns the voxels whose
+key hashes to it and walks every ray, so a voxel's updates keep the
+single-threaded order and the grid is that kernel's bit for bit
+(`ray_traversal/_sharded_kernel.py`; a test compares them). Then, for voxels with ≥ `min_observations`
 traversals and at least one hit:
 
 ```
@@ -136,7 +141,7 @@ every point the filter drops. Tuning is in the
 
 Unions the per-sweep Patchwork++ masks, keeping only ground within
 Patchwork++'s first zone of its sweep's sensor (`(7 min_range + max_range) /
-8`, 12.1 m at the shipped ranges), drops ground points in voxels Step B called
+8`: 12.1 m at the 32-ring rigs' ranges, 12.4 m on the VLS-128's), drops ground points in voxels Step B called
 dynamic (low-riding movers), and rasterises a median-Z height grid with
 nearest-filled holes and finite-difference normals. Past its first zone
 Patchwork++ runs no height or vertical-plane check: one ring's line along a
@@ -189,7 +194,9 @@ clusters; attach bits only join one. A missing source leaves its bit clear. Grou
 `min_height_above_ground_m` are never flagged; BOX_FILL restores wheels and feet
 on clusters with `motion_score > 1`, `track_life ≥ 3`,
 `frac_persistent < 0.5` and a track that isn't wall-shaped (median length ≤ 4 ×
-median width). Clusters are per `frame_sync` frame, tracked with
+median width). A member is persistent when its voxel holds members across
+`persistence_max_s` (1 s) of sweeps at the chunk's sweep rate, as the dynamic
+filter counts. Clusters are per `frame_sync` frame, tracked with
 `wato_common.tracking`. Feature meanings: `schemas.MotionClusterRow`. A chunk
 re-runs when `motion_clusters.parquet` is older than any input, or with
 `--force`.
@@ -230,15 +237,23 @@ cross-component files, `wato_lidar_preprocessing.io` for the rest.
 `config/lidar_preprocessing.yaml` (nuScenes, default) and
 `config/lidar_preprocessing.wato.yaml` (WATO rig: `vlp32c` centre and `vlp16`
 corners via `sensor_model.per_lidar`, `frame_sync.canonical_lidar: lidar_cc`,
-`header_stamp_at: sweep_end`). Every field is documented in
+`header_stamp_at: sweep_end`) and `config/lidar_preprocessing.wato_vls128.yaml`
+(the same with `vls128` as `lidar_cc` and the Patchwork authors' 128-beam
+Patchwork++ values: recordings from 2026-11-24 on; a test fails on any other
+difference). Every field is documented in
 [`config.py`](src/wato_lidar_preprocessing/config.py).
 
 **The config states no physics.** Beam count, FoV, spin rate and direction,
 range accuracy, divergence, usable range, intensity scale and every log-odds
 constant come from the scanner profile in `sensor_model.py` (`vlp32c`, `vlp16`,
-`hdl32e`), which also records why its few hand-picked probabilities have the
+`hdl32e`, `vls128`), which also records why its few hand-picked probabilities have the
 values they do. The YAML picks scanners and the genuinely free choices: voxel
-size, evidence count, which steps run, the dynamic filter.
+size, evidence count, which steps run, the dynamic filter, and the rig's
+Patchwork++ parameters. The 32-ring profiles use the car's
+(`wato_monorepo` `perception/patchwork` `params.yaml`); their
+`uprightness_thr` 0.101 lets walls and building faces past 12 m through as
+ground. Durations are stated in seconds and turned into sweep counts at the
+chunk's measured sweep rate.
 
 `WATO_LIDAR_CACHE_BYTES` (default 4 GB) caps classify's in-memory sweep cache;
 a larger chunk is read from disk twice instead.
@@ -269,6 +284,16 @@ is CPU only. Tests need numba and pypatchworkpp, so run them in the container.
 
 ## Known limitations
 
+- **VLS-128: only the sensor is measured.** Its profile, the driver's timing and
+  deskew (real per-point `time`, used as it is) are checked against a
+  recording ([measurements](../../docs/lidar_preprocessing_measurements.md),
+  "VLS-128"). Patchwork++ takes the Patchwork authors' 128-beam values,
+  measured only by proxies ("VLS-128 ground": no ground truth). Step B's voxel
+  size and dynamic filter, IWU and Step F run with the VLP-32C rig's values,
+  unmeasured on 128 rings. A cloud
+  has 9× a VLP-32C cloud's finite points at half the rate, about 4.5× the
+  points per second, so expect the per-point steps and their artifacts to grow
+  with it (not timed).
 - **VLP-32C seam points**: ~0.5 % of `lidar_cc` points are timed one rotation
   late ([measurements](../../docs/lidar_preprocessing_measurements.md)).
 - **One mid-sweep origin per sweep.** Ray traversal and IWU treat a sweep as cast

@@ -81,7 +81,13 @@ class FrameSyncParams(BaseModel):
 class PatchworkParams(BaseModel):
     """Patchwork++ ground-segmentation parameters.
 
-    Defaults mirror wato_monorepo perception/patchwork/patchwork/config/params.yaml.
+    Defaults mirror wato_monorepo perception/patchwork/patchwork/config/params.yaml,
+    except sensor_height, which the car's node reads from TF (base_footprint
+    to the LiDAR) and a profile states. Patchwork++ re-learns it from its
+    first zone's ground after the first scan (A-GLE), so only that scan uses
+    it. A profile for another scanner takes the Patchwork authors' values for
+    it (lidar_preprocessing.wato_vls128.yaml: their 128-beam config;
+    docs/lidar_preprocessing_measurements.md, "VLS-128").
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -97,6 +103,9 @@ class PatchworkParams(BaseModel):
     max_range: float = 90.0
     min_range: float = 1.0
     uprightness_thr: float = 0.101
+    # Zone-0 seeds skip points below this many sensor heights (Patchwork++
+    # v1.0.4's default; Patchwork's own configs use -1.1).
+    adaptive_seed_selection_margin: float = -1.2
     enable_RNR: bool = False
     verbose: bool = False
     ground_cell_size_m: float = 0.25
@@ -124,6 +133,7 @@ class PatchworkParams(BaseModel):
             "max_range": self.max_range,
             "min_range": self.min_range,
             "uprightness_thr": self.uprightness_thr,
+            "adaptive_seed_selection_margin": self.adaptive_seed_selection_margin,
             "enable_RNR": self.enable_RNR,
             "verbose": self.verbose,
         }
@@ -212,9 +222,11 @@ class MotionProposalParams(BaseModel):
     # Chen box fill: points inside a moving cluster's box get BOX_FILL.
     box_fill: bool = True
     # frac_persistent: a cluster member is persistent when its voxel holds
-    # members across >= this many sweeps. A sweep COUNT, tuned with
-    # BOX_FILL's frac_persistent gate; scale with sensor rate. 0 disables.
-    persistence_max_sweeps: int = 20
+    # members across this much sweep time, tuned with BOX_FILL's
+    # frac_persistent gate (20 sweeps on the 20 Hz rigs). Converted to a
+    # sweep count with the chunk's sweep rate, as dynamic_filter's
+    # persistence_max_s is: 20 sweeps there, 10 on a 10 Hz VLS-128. 0 disables.
+    persistence_max_s: float = Field(default=1.0, ge=0.0)
     persistence_voxel_m: float = 0.5
 
     @field_validator("min_height_above_ground_m")

@@ -37,6 +37,11 @@ re-ingests; sensor changes require regenerating every downstream stage
 | `ingest.wato_6cam.yaml` | same | same | WATO recordings without `camera_pano_ee` / `camera_pano_ww` (May 30 ring-road tests 2–3, `ring_road_corrected`). Must otherwise match `ingest.wato.yaml`; a test checks it. |
 | `ingest.wato_no_lidar_nw.yaml` | same | same | Compatibility alias of `ingest.wato.yaml`; both select only `lidar_cc`. |
 
+Recordings from 2026-11-24 (`lidar_cc` a VLS-128 at ~9.6 Hz, cameras 20 Hz) use
+`ingest.wato.yaml` unchanged: its topics are the same, `max_cam_offset_ms` still
+admits the nearest camera (at most ~26 ms from a sweep at 20 Hz), and ingest
+keeps the per-point `time` field the VLS-128 now fills in.
+
 ## Outputs
 
 Under `data/artifacts/raw/<bag_id>/`:

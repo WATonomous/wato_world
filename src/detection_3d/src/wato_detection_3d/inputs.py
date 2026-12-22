@@ -193,32 +193,45 @@ class CameraInputs:
     timestamps_ns: tuple[int, ...]
 
 
+def load_band_image(
+    frame: CameraFrame, calib: Calibration, cfg: ComponentConfig
+) -> tuple[np.ndarray, np.ndarray]:
+    """A frame's image as the model takes it: the (900, 1600, 3) uint8 RGB
+    band and its 3x3 intrinsics (band_for / apply_band). Depends only on the
+    image and its camera's calibration, so a frame's images can be loaded
+    concurrently and an image paired with several frames loaded once."""
+    cam = calib.camera(frame.cam_id)
+    if cam.distortion and any(abs(d) > 0.0 for d in cam.distortion):
+        raise ValueError(
+            f"camera {frame.cam_id}: the model takes pinhole images; this one "
+            f"declares {cam.distortion_model} distortion"
+        )
+    with Image.open(frame.image_path) as im:
+        im.load()
+        cam.model_for_image((im.width, im.height))
+        band = band_for(im.width, im.height, float(cam.K[1, 2]), cfg.image)
+        return apply_band(im, cam.K, band)
+
+
 def camera_inputs(
     frames: Sequence[CameraFrame],
     calib: Calibration,
     model_T_world: np.ndarray,
     cfg: ComponentConfig,
+    banded: Optional[Sequence[tuple[np.ndarray, np.ndarray]]] = None,
 ) -> CameraInputs:
     """All configured cameras' images and matrices, in cfg.cameras order. Every
-    frame must carry its pose at the image's time (world_T_ego)."""
+    frame must carry its pose at the image's time (world_T_ego). banded:
+    load_band_image of each frame, when the caller loaded them already."""
     images, c2l, intr, l2i = [], [], [], []
     aug = img_aug_matrix()
-    for f in frames:
+    for k, f in enumerate(frames):
         cam = calib.camera(f.cam_id)
-        if cam.distortion and any(abs(d) > 0.0 for d in cam.distortion):
-            raise ValueError(
-                f"camera {f.cam_id}: the model takes pinhole images; this one "
-                f"declares {cam.distortion_model} distortion"
-            )
         if cam.ego_T_cam is None:
             raise ValueError(f"camera {f.cam_id}: no ego_T_cam")
         if f.world_T_ego is None:
             raise ValueError(f"camera {f.cam_id} frame {f.camera_seq}: no pose")
-        with Image.open(f.image_path) as im:
-            im.load()
-            cam.model_for_image((im.width, im.height))
-            band = band_for(im.width, im.height, float(cam.K[1, 2]), cfg.image)
-            rgb, K = apply_band(im, cam.K, band)
+        rgb, K = banded[k] if banded is not None else load_band_image(f, calib, cfg)
         model_T_cam = model_T_world @ f.world_T_ego @ cam.ego_T_cam
         K4 = np.eye(4)
         K4[:3, :3] = K
