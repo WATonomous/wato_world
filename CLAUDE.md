@@ -201,7 +201,10 @@ doesn't load; the trim-bag end-to-end test skips).
   bottoms, Step F's height floor) holds Patchwork++ ground within its first
   zone (12.1 m) of each sweep's sensor, other cells filled from the nearest:
   further out Patchwork++ labels truck sides and walls ground. The per-sweep
-  `ground_mask` still includes them.
+  `ground_mask` still includes them. A filled cell's height can come from tens
+  of metres away: label_refinement reads the grid `with_measured` and seats a
+  box on it only where a ground return lies under the box, else keeps the
+  track's own bottoms; proposal_generation still reads the filled grid.
 - **Lifted instances are chunk-local merged masklets.** `tracking` (the owner
   of cross-camera identity) runs after semantic_lifting, so lifting merges one
   object's per-camera masklets itself from the LiDAR points they both claim;

@@ -44,8 +44,8 @@ with no confident frame (confirmation off) uses every frame.
   detector-only row) adds nothing. The pool is deduplicated on a 5 cm grid,
   and the largest group chained within 0.5 m is the car. One box is fit to it
   by Zhang et al.'s L-shape closeness criterion (`parked.fit`, as
-  proposal_generation's `box_fit`), lowered to the ground, and used on every
-  frame. With fewer than 30 points it
+  proposal_generation's `box_fit`), lowered to the ground if some was measured
+  under it, and used on every frame. With fewer than 30 points it
   is refined like a moving track. Every confident frame's box is trusted: the
   boxes too big for their class, which pooled a whole wall into one parked car
   on the VLS-128 drive, are dropped before tracking (proposal_generation's
@@ -84,6 +84,15 @@ with no confident frame (confirmation off) uses every frame.
     centres; `residual_smoothness` is the RMS distance it moved the confident
     frames' centres. A mover's points
     are not stacked: 3DAL found aligning them by noisy boxes hurt.
+  - A box's bottom is the ground grid's height where a ground return was
+    measured under its footprint (`GroundGrid.measured_under`). Elsewhere it
+    is the track's own bottom, smoothed over the confident frames as the
+    centres are. Step C keeps ground within 12.1 m of a sensor and fills the
+    rest of the grid from the nearest measured cell, so a far box used to be
+    seated on a height from tens of metres away
+    ([measurements](../../docs/label_refinement_measurements.md), "Box
+    bottoms"). Measured is not always right: where the recording's poses step
+    vertically, ground measured before the step is off for a box after it.
 
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.

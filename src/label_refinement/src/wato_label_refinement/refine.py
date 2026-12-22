@@ -5,7 +5,8 @@ different side, and it doesn't move, so each frame's points of the car inside
 its box (the returns its lifted instance claims: config parked.points), all
 frames together, are one cloud. Its largest dense group is the car; one box
 is fit to it by Zhang et al.'s L-shape closeness criterion (parked.fit) and
-lowered to the ground, and every frame gets it.
+lowered to the ground where some was measured under it, and every frame gets
+it.
 
 **Moving** (and unknown): one size for the whole track, a high percentile over
 its densest frames (far frames see one face, so their boxes are small; LISO,
@@ -17,7 +18,9 @@ some frames (VESPA) takes its heading, and its front, from its velocity there,
 and its other frames hold or interpolate that heading (track_heading); only a
 track that never does takes its boxes' own heading. Centres are smoothed by a
 local linear fit (Offline-Poly's sliding window). Moving points are not
-stacked: 3DAL found aligning a mover's points by its noisy boxes hurt.
+stacked: 3DAL found aligning a mover's points by its noisy boxes hurt. A box's
+bottom is the ground's height where a ground return was measured under it, else
+the track's own (_bottoms).
 
 With the opt-in size gate (config size_gate), both take a track's shape
 only from frames whose box passes OpenBox's too-large gate for the track's
@@ -30,7 +33,7 @@ default.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Sequence
 
 import numpy as np
@@ -93,6 +96,10 @@ def refine_parked(
     box = fit_bev_box(group, cfg.fit)
     if cfg.size_gate.too_big(box, cls):
         return None
+    # Over a hole the grid holds the nearest measured cell's height, however
+    # far that is: the points' own bottom is the better evidence.
+    if ground is not None and not ground.measured_under(bev_corners(box)):
+        return box
     return to_ground(box, ground)
 
 
@@ -190,6 +197,29 @@ def anchored_centre(
     return centre + au.offset(length) * u_axis + av.offset(width) * v_axis
 
 
+def _bottoms(
+    t: np.ndarray,
+    placed: Sequence[Box3D],
+    own: np.ndarray,
+    trusted: np.ndarray,
+    grounds: Sequence[Optional[GroundGrid]],
+    window_s: float,
+) -> np.ndarray:
+    """(N,) each frame's box bottom, all arguments in time order.
+
+    Where a ground return was measured under the placed box, the ground grid's
+    height at its centre. Elsewhere the grid only repeats its nearest measured
+    cell, tens of metres away for a far object, so the box keeps the track's
+    own bottom: the observed boxes' (own) at the trusted frames, smoothed as
+    their centres are, linear in time between them and held past the ends."""
+    path, _, _ = local_linear(t[trusted], own[trusted, None], window_s)
+    out = np.interp(t, t[trusted], path[:, 0])
+    for j, (box, ground) in enumerate(zip(placed, grounds)):
+        if ground is not None and ground.measured_under(bev_corners(box)):
+            out[j] = ground.height_at(np.array([[box.cx, box.cy]]))[0]
+    return out
+
+
 def refine_moving(
     t_ns: np.ndarray,
     boxes: list[Box3D],
@@ -203,7 +233,7 @@ def refine_moving(
     """Boxes for a moving (or unknown) track, one per frame in input order.
 
     ego_xy: (N, 2) ego position at each frame's time; grounds: each frame's
-    ground grid (its chunk's), None to keep the boxes' median bottom; cls
+    ground grid (its chunk's, read with_measured) or None; cls
     picks the size percentile and whether the box is corner-anchored or keeps
     its observed centre (cfg.centred_classes); trusted (N,) bool, the frames
     whose boxes may give the track its geometry (all when None or none is):
@@ -283,34 +313,30 @@ def refine_moving(
         else None
     )
 
-    bottoms = np.array([boxes[i].cz - boxes[i].h / 2 for i in order])
-    out: list[Optional[Box3D]] = [None] * n
-    flags = [False] * n
-    for j, i in enumerate(order):
-        cx, cy = smooth[j]
-        ground = grounds[i]
-        bottom = (
-            float(ground.height_at(np.array([[cx, cy]]))[0])
-            if ground is not None
-            else float(np.median(bottoms))
-        )
-        out[i] = Box3D(
+    placed = [
+        Box3D(
             cx=float(cx),
             cy=float(cy),
-            cz=bottom + height / 2,
+            cz=0.0,
             w=width,
             l=length,
             h=height,
-            heading=float(heading[j])
-            if directed
-            else wrap_heading_half_pi(float(heading[j])),
+            heading=float(h) if directed else wrap_heading_half_pi(float(h)),
         )
-        flags[i] = directed
+        for (cx, cy), h in zip(smooth, heading)
+    ]
+    own = np.array([boxes[i].cz - boxes[i].h / 2 for i in order])
+    bottoms = _bottoms(
+        t, placed, own, good, [grounds[i] for i in order], cfg.smooth_window_s
+    )
+    out: list[Optional[Box3D]] = [None] * n
+    for j, i in enumerate(order):
+        out[i] = replace(placed[j], cz=float(bottoms[j]) + height / 2)
     velocity = np.zeros((n, 2))
     velocity[order] = vel
     return Refined(
         boxes=out,
-        heading_directed=flags,
+        heading_directed=[directed] * n,
         residual_smoothness=residual,
         velocity=velocity,
     )
