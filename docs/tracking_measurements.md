@@ -132,9 +132,54 @@ association, 33 / 41 and 22 / 25). Objects whose track has < 7 frames are
 - Its 2 m pedestrian threshold misses walkers on fragments: 0.6 m in 0.4 s.
 - The speed rule alone misses objects that crept (a car at a light, 1.26 m in
   19 s, 0.06 m/s), which the ground truth calls moving.
-- The shipped rule ties for best on 66 objects and is the most even across the
-  two scenes. Remaining errors on scene-0061: 6 parked objects read as moving,
-  3 movers as parked.
+- The 1 m rule (shipped until 2026-11-23) tied for best on 66 objects and
+  was the most even across the two scenes. Remaining errors on scene-0061: 6
+  parked objects read as moving, 3 movers as parked.
+
+### Further than its own size (Chen; shipped 2026-11-23)
+
+The fixed distances above are tests for a detector's amodal boxes (3DAL's
+and MS3D's boxes come from one). These boxes are fit to the visible points,
+and a parked vehicle's box centre drifts with its visible faces: the four
+parked vehicles the 1 m rule called moving on scene-0061 drifted 1.5-8.9 m,
+and their velocity headings set label_refinement's heading wrong
+(`docs/label_refinement_measurements.md`). The drift stays on the object, so
+Chen et al.'s test (§III-D, Step F's: net displacement > the largest box side
+the track showed) is what the boxes support. Same proposals, tracking at HEAD
+against the change, shipped association and confirmation:
+
+| | scene-0061 | scene-1100 | both | vehicles |
+|---|---|---|---|---|
+| net ≥ 1 m, or ≥ 0.5 m at ≥ 0.5 m/s | 32 / 42 | 24 / 25 | 56 / 67 | 20 / 24 |
+| **net > largest box side** | 37 / 42 | 21 / 25 | 58 / 67 | 22 / 24 |
+
+- Fixed: all 8 parked objects read as moving on scene-0061 (trucks
+  `0000-27`, `0000-59`, cars `0000-81`, `0000-100`, a bicycle, three
+  pedestrians).
+- New errors, all movers that went less than their own size: pedestrians
+  (0.85-1.81 m), truck `0000-70` (1.58 m in 5.2 s) and scene-1100's car
+  `0000-5` (1.6 m in 19 s, which the 1 m rule also took from drift). Box
+  centres can't tell a creep shorter than the object from visibility drift.
+- What else was tried, on the same objects: registering each track's points
+  (ICP-Flow's histogram initialisation and ICP, 2D + yaw, as UNION measures
+  motion) chained every 0.4 s drifted (a parked car with 640 points a frame
+  read 1.12 m), its per-step speeds voted by majority dropped intermittent
+  movers (20 / 25 on scene-1100), and registering the first second against
+  the last failed ICP-Flow's quality checks on exactly the parked vehicles
+  whose views changed, so they fell back to box centres. No frame of any of
+  these objects had a `lidar_mos` proposal (`frac_lidar_mos` 0), so Step F's
+  point evidence couldn't decide either.
+- Pedestrians' state feeds nothing downstream (label_refinement aggregates
+  vehicles only; confirmation counts them the same either way); 3DAL calls
+  every pedestrian moving.
+- Parked vehicles need 3 confident instants, not 7, so more are kept:
+  68 → 73 tracks on scene-0061 (frame precision 0.787 → 0.779, recall
+  0.330 → 0.331), 208 → 221 on May 30, 555 → 595 on July 7.
+- WATO, no ground truth: kept vehicle tracks moving / parked went 80 / 41 →
+  14 / 120 on May 30 and 358 / 100 → 279 / 219 on July 7. May 30's were the
+  tracks whose smoothed centre path was 3.1× their net displacement (back and
+  forth); July 7's mostly 2 s tracks drifting ~2 m, as a parked car passed at
+  speed shows.
 
 ## Defaults on all three bags
 
@@ -359,6 +404,25 @@ duplicate tracks) does not exist. The four sequential switches appearance
 or a shared masklet could join have gaps of 1.3-2.9 s and 1.6-3.4 m, outside
 the re-link's 1 s horizon or its 2 m gate.
 
+### With confirmation (2026-11-22)
+
+The re-link mode re-scored on the tracker with MS3D++ confirmation and
+lifted-instance verification on (the defaults since 2026-11-17), same
+proposals, isolated roots (`data/artifacts/eval_runs/2026-11-22_speedups/`):
+
+| | scene-0061 off | re-link | scene-1100 off | re-link |
+|---|---|---|---|---|
+| re-link fusions | 5 | 12 | 2 | 3 |
+| IDSW | 19 | 18 | 8 | 8 |
+| IDF1 | 0.432 | 0.433 | 0.667 | 0.666 |
+| AssRe / AssPr | 0.503 / 0.922 | 0.503 / 0.920 | 0.786 / 0.977 | 0.786 / 0.977 |
+| HOTA (DetA) | 0.382 (0.301) | 0.382 (0.301) | 0.651 (0.546) | 0.651 (0.545) |
+
+Still within noise of off: of the seven extra fusions on scene-0061 one
+removes a switch. `eval_tracks.py` calls 14 of its 18 remaining switches
+(7 of scene-1100's 8) early terminations; the section above is why
+appearance doesn't join them. Off by default stands.
+
 ## Confirmation (nuScenes, 2026-11-17)
 
 MS3D++ retroactive labelling (`confirmation`, counts 7 / parked 3 / other 1,
@@ -437,3 +501,70 @@ Overlays (`eval_runs/2026-11-17_gate_a/overlays/`, judged by eye, no GT):
   % of it falls inside the mask, so mask-to-LiDAR alignment is not the
   cause. On nuScenes, confirmation keeps 51 of 53 true non-vehicle tracks
   and drops 7 of 12 false ones.
+
+## Symptom profile baseline (2026-11-25)
+
+Tracks as of 2026-11-23, scored by the symptom profile
+(`wato_common.eval.symptoms`, `GLOSSARY.md`; per-bag output in
+`data/artifacts/eval_runs/2026-11-25_symptom_profile/`), 2 m matching. Its
+IDSW events and their cause are the ones `eval_tracks.py`'s switch causes
+describe.
+
+| | 0061 | 1100 | May 30 | July 7 |
+|---|---|---|---|---|
+| IDSW (early termination / wrong association) | 20 (16 / 4) | 8 (7 / 1) | – | – |
+| false positives: Bkg / Loc / Dupe | 68 / 32 / 2 | 26 / 45 / 3 | – | – |
+| frames with overlapping boxes (GT 27.0%, 0%) | 11.1% | 5.1% | 10.4% | 2.3% |
+| centre second difference p90 (m / frame) | 1.16 | 1.10 | 1.13 | 1.23 |
+| heading change p90 (° / frame, modulo 180°) | 42.1 | 63.5 | 54.9 | 41.6 |
+
+Tracks store each frame's box as proposed (the visible-face fit), not the
+filtered state, so their jitter is the proposals'; refined labels remove it
+(`docs/label_refinement_measurements.md`, "Symptom profile baseline").
+
+## Class gate (2026-11-27)
+
+Association used to ignore class: a box could continue any track its
+geometry fitted. On the 2026-11-24 VLS-128 drive, 87 of 492 tracks mixed
+boxes of two known classes (35 car + pedestrian, 34 car + truck). In one of
+them, a pedestrian's track beside a parked truck took the truck's lifted
+box for 61 frames. Its class voted pedestrian, and it was refined at
+7.0 × 3.4 × 4.2 m.
+
+`association.class_consistent` (on) never matches a box to a track of
+another known class, the per-class association of AB3DMOT and SimpleTrack
+(one tracker per class) and of CenterPoint (a pair of different classes is
+infeasible). A class-less box (lidar_mos only) may continue any track, and
+a class-less track takes the first class it is given. The re-link already
+kept known classes apart.
+
+Same proposals (`2026-11-25_size_gate/ext` on nuScenes, the real tree's on
+Nov 24), the shipped label_refinement
+(`data/artifacts/eval_runs/2026-11-26_class_gate/`, `base` vs `cls`):
+
+| | 0061 off | 0061 on | 1100 off | 1100 on |
+|---|---:|---:|---:|---:|
+| HOTA / DetA / AssA | 0.366 / 0.281 / 0.475 | 0.359 / 0.274 / 0.471 | 0.643 / 0.542 / 0.763 | 0.650 / 0.543 / 0.777 |
+| IDF1 | 0.410 | 0.402 | 0.684 | 0.690 |
+| IDSW / Frag | 18 / 54 | 16 / 51 | 6 / 42 | 6 / 42 |
+| objects in one track | 0.675 | 0.725 | 0.760 | 0.800 |
+| tracks true / false | 43 / 20 | 43 / 20 | 28 / 5 | 28 / 5 |
+| refined recall / precision | 0.345 / 0.830 | 0.338 / 0.823 | 0.598 / 0.883 | 0.598 / 0.885 |
+| tracks mixing known classes | 11 | 0 | 5 | 0 |
+
+- **0061's loss is one pedestrian.** It had two tracks at once, from two
+  lifted boxes on it from 9.45 s. Without the gate, a car box pulled the
+  second track off the person after 9 frames. With it, the second track
+  stays on the person and takes the one LiDAR-verified frame, at the end.
+  The first track's 99 frames before then are unconfirmed and dropped
+  (12 → 4 hits on that object). Every other object's hits are within one.
+- **The objects stay in one track more often** on both scenes, and 0061
+  has two fewer identity switches.
+
+On Nov 24 (no ground truth), 492 → 501 tracks and 1 track mixing classes
+(rows of another class 1,060 → 38). That track is a vehicle called car in
+chunk 0000 and truck in the next two, joined by the cross-chunk link, which
+doesn't compare classes. The truck and the pedestrian beside it are now two
+tracks. The pedestrian (188 frames) has no LiDAR-verified frame of its own,
+so confirmation drops it: the old track's 32 confident frames were all
+the truck's.

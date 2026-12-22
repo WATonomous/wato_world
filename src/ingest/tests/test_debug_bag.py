@@ -45,6 +45,7 @@ def _track_frame(track_id, t_ms, sweep_id, chunk_id="0000"):
         cls="car",
         score=0.8,
         owned=True,
+        confident=True,
         **BOX,
     )
 

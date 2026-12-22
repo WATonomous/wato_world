@@ -44,6 +44,7 @@ def test_accepted_slf_positions_match_evaluated_positions_for_the_whole_track(
             "car",
             1,
             True,
+            True,
         )
         for k in range(7)
     ]
@@ -145,6 +146,7 @@ def test_accepted_fit_writes_its_corrected_headings():
             "car",
             1,
             True,
+            True,
         )
         for k in range(2)
     ]
@@ -172,3 +174,37 @@ def test_accepted_fit_writes_its_corrected_headings():
     bad = slf.Fit(**{**fit.__dict__, "headings": np.array([0.0])})
     with pytest.raises(ValueError, match="heading"):
         pipeline.apply_slf(cfg, frames, summary, phase3, bad)
+
+
+@pytest.mark.parametrize("max_ratio, accepted", [(1.5, False), (None, True)])
+def test_a_fit_too_big_for_its_class_keeps_phase3(max_ratio, accepted):
+    """slf.size_gate: a bus fit stretched to the 20 m cap (a storefront's mask)
+    keeps Phase 3's box; with the gate off it is written."""
+    from wato_common.geometry.objects import ClassSizeGate
+    from wato_common.schemas import Box3D
+
+    cfg = ComponentConfig()
+    cfg.slf.size_gate = ClassSizeGate(max_ratio=max_ratio)
+    frames = [
+        TrackFrame(
+            "t", "0000", 0, 0, "p0", 0, 0, 2.5, 0.85, 8.2, 5.0, 0, "bus", 1, True, True
+        )
+    ]
+    summary = TrackSummary("t", 1, 0, 0, "parked", "bus", 1, 1, 0, 0, 1, 0.1, 30)
+    box = Box3D(cx=0, cy=0, cz=2.5, w=0.85, l=8.2, h=5.0, heading=0.0)
+    phase3 = pipeline.Phase3(
+        [box], [False], None, PERCENTILE, np.zeros((1, 2)), np.zeros((1, 2))
+    )
+    fit = slf.Fit(
+        size=np.array([20.0, 2.0, 5.0]),  # 20 m > 1.5 x the bus mean 11.19 m
+        offset=np.zeros(2),
+        centres=np.array([[0.0, 0.0, 2.5]]),
+        headings=np.array([0.0]),
+        residual_silhouette=0.37,
+        residual_lidar=0.1,
+        start_residual_silhouette=0.6,
+        start_residual_lidar=0.3,
+    )
+    output, outcome = pipeline.apply_slf(cfg, frames, summary, phase3, fit)
+    assert outcome.accepted is accepted
+    assert output.boxes[0].l == (20.0 if accepted else 8.2)

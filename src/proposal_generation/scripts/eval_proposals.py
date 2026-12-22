@@ -20,7 +20,15 @@ the motion-proposal review used — Step F clusters per frame, gated lidar_mos
 rows and tracks, wall-shaped and small tracks, camera-classed share by range,
 camera-confirmed pedestrian tracks, and the lidar_mos ↔ lifted pair rate.
 
-Chunks overlap, so an instant two chunks both label counts in both.
+**Symptoms** (always): each provenance's symptom profile
+(wato_common.eval.symptoms) at --class-distance-m — heading modulo 2π, false
+positives in TIDE's categories, jitter against the ground truth, overlapping
+boxes beside the ground truth's own; the half needing no ground truth on
+every frame. Proposals carry no identity, so it has no identity section and
+no track jitter.
+
+Each instant is scored once, in the chunk that owns it
+(wato_common.chunk_spans), as in the other eval scripts.
 """
 
 from __future__ import annotations
@@ -37,27 +45,17 @@ import numpy as np
 from wato_common.artifact_store import bag_root, chunks_index_path, local_path
 from wato_common.artifacts import motion_proposals, proposals
 from wato_common.artifacts.lidar_sweeps import Frame, ProcessedSweeps
-from wato_common.chunk_spans import owned_windows
-from wato_common.eval.boxes import (
-    DISTANCE_THRESHOLDS_M,
-    Scored,
-    band_of,
-    tally_frame,
-)
-from wato_common.eval.instants import LabelledInstant, gt_by_time, labelled_instants
+from wato_common.eval import symptoms
+from wato_common.eval.boxes import DISTANCE_THRESHOLDS_M, band_of, tally_frame
+from wato_common.eval.instants import gt_by_time
 from wato_common.io.parquet_io import read_rows
 from wato_common.pose_lookup import PoseLookup
-from wato_common.schemas import Box3D
 
 # A track whose median box is longer than this many widths is wall-shaped
 # (LISO's length/width limit).
 WALL_ASPECT = 4.0
 # A track whose median footprint is below this is small (LISO's floor, m²).
 SMALL_FOOTPRINT_M2 = 0.35
-
-
-def _box(p) -> Box3D:
-    return Box3D(cx=p.cx, cy=p.cy, cz=p.cz, w=p.w, l=p.l, h=p.h, heading=p.heading)
 
 
 def _ego_xy(poses: PoseLookup, t_ns: int) -> Optional[np.ndarray]:
@@ -131,43 +129,38 @@ def proxy(
 # --------------------------------------------------------------------------- #
 
 
-def score_chunk(
-    rows: list[proposals.Proposal],
-    instants: list[LabelledInstant],
-    class_distance_m: float,
-    tallies: dict,
-    class_tallies: dict,
-) -> None:
-    """Add the chunk's labelled instants to the tallies."""
-    by_frame: dict[int, list[proposals.Proposal]] = defaultdict(list)
-    for p in rows:
-        by_frame[p.sweep_id].append(p)
-    # Lifted rows LiDAR verification passed, scored on their own as well
-    # (only when the chunk was run with lifted.verification).
-    verified = any(p.lidar_verified is not None for p in rows)
+def provenance_groups(rows: list[proposals.Proposal]) -> dict:
+    """Each provenance's membership test, plus the lifted rows LiDAR
+    verification passed (only when the chunk was run with
+    lifted.verification)."""
     groups = {
         prov: (lambda p, prov=prov: p.provenance == prov)
         for prov in proposals.PROVENANCES
     }
-    if verified:
+    if any(p.lidar_verified is not None for p in rows):
         groups["lifted_verified"] = lambda p: p.provenance == "lifted" and bool(
             p.lidar_verified
         )
-    for inst in instants:
-        frame_rows = by_frame.get(inst.frame.reference_sweep_id, [])
-        for prov, member in groups.items():
-            preds = [
-                Scored(
-                    _box(p), score=p.score, cls=p.cls, range_m=inst.range_of(p.cx, p.cy)
-                )
-                for p in frame_rows
-                if member(p)
-            ]
+    return groups
+
+
+def score_frames(
+    frames: dict[str, list[symptoms.Frame]],
+    class_distance_m: float,
+    tallies: dict,
+    class_tallies: dict,
+) -> None:
+    """Add each provenance's labelled frames to the tallies."""
+    for prov, frs in frames.items():
+        for fr in frs:
+            if fr.truth is None:
+                continue
+            preds = [p.scored() for p in fr.preds]
             for d in DISTANCE_THRESHOLDS_M:
                 tally_frame(
                     tallies[prov].setdefault(f"{d:g}m", {}),
                     preds,
-                    list(inst.gts),
+                    list(fr.truth.boxes),
                     d,
                     by_class=class_tallies[prov] if d == class_distance_m else None,
                 )
@@ -187,7 +180,6 @@ def main() -> None:
     args = ap.parse_args()
 
     index = read_rows(chunks_index_path(args.bag_id))
-    windows = owned_windows(index)
     chunks = [r["chunk_id"] for r in index]
     if args.chunk:
         chunks = [c for c in chunks if c == args.chunk]
@@ -198,27 +190,42 @@ def main() -> None:
     class_tallies: dict = defaultdict(dict)
     offsets: list[float] = []
     n_instants = 0
+    by_provenance: dict[str, list[symptoms.Frame]] = defaultdict(list)
     for cid in chunks:
         rows = proposals.read(args.bag_id, cid)
         frames = ProcessedSweeps.load(args.bag_id, cid).frames(args.canonical_lidar)
         poses = PoseLookup.load(args.bag_id, cid)
         clusters = motion_proposals.read_clusters(args.bag_id, cid)
         out["chunks"][cid] = proxy(rows, clusters, frames, poses)
-        instants = labelled_instants(
+        chunk_frames = symptoms.build_frames(
             args.bag_id,
-            cid,
+            {
+                prov: symptoms.proposal_preds(cid, rows, member)
+                for prov, member in provenance_groups(rows).items()
+            },
             args.canonical_lidar,
-            gt,
-            int(args.max_offset_ms * 1e6),
-            window=windows[cid],
+            args.max_offset_ms,
+            chunks=[cid],
         )
+        instants = [
+            fr.origin[1]
+            for fr in next(iter(chunk_frames.values()))
+            if fr.truth is not None
+        ]
         n_instants += len(instants)
         offsets += [
             (i.frame.reference_timestamp_ns - i.boxes[0].timestamp_ns) * 1e-6
             for i in instants
             if i.boxes
         ]
-        score_chunk(rows, instants, args.class_distance_m, tallies, class_tallies)
+        score_frames(chunk_frames, args.class_distance_m, tallies, class_tallies)
+        for prov, frs in chunk_frames.items():
+            by_provenance[prov] += frs
+    out["symptoms"] = {
+        prov: symptoms.profile(sorted(frs, key=lambda f: f.t_ns), args.class_distance_m)
+        for prov, frs in by_provenance.items()
+        if any(f.preds for f in frs)
+    }
 
     if gt:
         out["gt"] = dict(
@@ -245,6 +252,10 @@ def main() -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, default=float)
     _print(out)
+    for prov, p in out["symptoms"].items():
+        print()
+        for line in symptoms.format_profile(p, prov):
+            print(line)
     print(f"\nwrote {path}")
 
 

@@ -917,7 +917,12 @@ class TrackRow(BaseModel):
     shared span's midpoint (wato_common.chunk_spans), so a track has at most
     one owned row per instant. The box is the proposal's, as measured;
     label_refinement refines it. cls is the track's class (TrackSummaryRow),
-    on every row. List columns are JSON-encoded.
+    on every row. confident: LiDAR evidence backs this frame's box (what
+    tracking's confirmation counts: a lidar_mos member, a LiDAR-verified
+    lifted member, or a detector-only box scored to start a track); a lift
+    without it may be boxed on whatever its mask's frustum hit first, so
+    label_refinement takes a track's geometry from its confident frames.
+    List columns are JSON-encoded.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -938,6 +943,7 @@ class TrackRow(BaseModel):
     cls: Optional[str]  # as ProposalRow.cls: perception_2d's class, or None
     score: float
     owned: bool
+    confident: bool
     supporting_cam_ids: str = "[]"  # JSON list[str]
     supporting_masklet_ids: str = "[]"  # JSON list[str]
     dino_feature_path: Optional[str] = None
@@ -961,6 +967,7 @@ TRACK_SCHEMA = pa.schema(
         pa.field("cls", pa.string()),
         pa.field("score", pa.float64()),
         pa.field("owned", pa.bool_()),
+        pa.field("confident", pa.bool_()),
         pa.field("supporting_cam_ids", pa.string()),
         pa.field("supporting_masklet_ids", pa.string()),
         pa.field("dino_feature_path", pa.string()),

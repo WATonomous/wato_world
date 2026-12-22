@@ -196,17 +196,115 @@ def _ordered_dbscan(xyz, radius, min_samples):
 
 @pytest.mark.parametrize("seed", range(5))
 def test_dbscan_matches_ordered_expansion(seed):
-    """Connected components of the core graph give ordered DBSCAN's labels,
-    numbering and border ties included."""
-    from scipy.spatial import cKDTree
-
-    from wato_proposal_generation.scan_refinement import _dbscan
+    """Every radius from one neighbour pass gives ordered DBSCAN's labels,
+    numbering and border ties included, in the given radius order."""
+    from wato_proposal_generation.scan_refinement import build_bank
 
     rng = np.random.default_rng(seed)
     blobs = [rng.normal(c, 0.3, (60, 3)) for c in rng.uniform(-4, 4, (6, 3))]
     xyz = np.concatenate(blobs + [rng.uniform(-6, 6, (80, 3))])
+    # World-frame magnitudes: grid cells are taken from the bounding box.
+    xyz = xyz[rng.permutation(len(xyz))] + np.array([-312.4, 1187.9, 4.1])
+    radii = (0.4, 1.2, 0.25, 0.7)
+    bank = build_bank(xyz, radii, 5)
+    assert [s.radius_m for s in bank] == list(radii)
+    for scale in bank:
+        expected = _ordered_dbscan(xyz, scale.radius_m, 5)
+        np.testing.assert_array_equal(scale.labels, expected)
+        np.testing.assert_array_equal(scale.sizes, np.bincount(expected[expected >= 0]))
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_dbscan_counts_neighbours_at_exactly_the_radius(seed):
+    """Points on an exact lattice of the radius: neighbours at distance r
+    count (a closed ball, cKDTree's test), across grid-cell boundaries."""
+    from wato_proposal_generation.scan_refinement import build_bank
+
+    rng = np.random.default_rng(seed)
+    r = 0.5
+    grid = np.stack(np.meshgrid(*[np.arange(4)] * 3, indexing="ij"), -1)
+    xyz = grid.reshape(-1, 3) * r + rng.uniform(-50, 50, 3).round(1)
     xyz = xyz[rng.permutation(len(xyz))]
-    tree = cKDTree(xyz)
-    for radius in (0.25, 0.4, 0.7, 1.2):
-        expected = _ordered_dbscan(xyz, radius, 5)
-        np.testing.assert_array_equal(_dbscan(xyz, tree, radius, 5), expected)
+    for scale in build_bank(xyz, (r, r * 0.999), 5):
+        expected = _ordered_dbscan(xyz, scale.radius_m, 5)
+        np.testing.assert_array_equal(scale.labels, expected)
+
+
+def test_dbscan_rejects_non_finite_points():
+    from wato_proposal_generation.scan_refinement import build_bank
+
+    xyz = np.zeros((6, 3))
+    xyz[2, 1] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        build_bank(xyz, (0.5,), 5)
+
+
+def test_bank_threads_follow_the_chunks_running(monkeypatch):
+    """With --workers, each bank splits the cores among the chunks running
+    then, so a chunk left running alone gets them all."""
+    import multiprocessing
+    import os
+
+    import numba
+
+    from wato_proposal_generation import _dbscan_kernel
+
+    def threads_for(n_running):
+        cores = (os.cpu_count() or 1) // n_running
+        return max(1, min(cores, numba.config.NUMBA_NUM_THREADS))
+
+    xyz = np.random.default_rng(0).uniform(0, 2, (50, 3))
+    running = multiprocessing.Value("i", 0)
+    monkeypatch.setattr(_dbscan_kernel, "_running", None)
+    _dbscan_kernel.share_cores(running)
+    try:
+        with _dbscan_kernel.running_chunk():
+            with _dbscan_kernel.running_chunk():  # another worker's chunk
+                assert running.value == 2
+                two = _dbscan_kernel.multiscale_dbscan(xyz, (0.3, 0.6), 3)
+                assert numba.get_num_threads() == threads_for(2)
+            one = _dbscan_kernel.multiscale_dbscan(xyz, (0.3, 0.6), 3)
+            assert numba.get_num_threads() == threads_for(1)
+        assert running.value == 0
+        np.testing.assert_array_equal(one, two)
+    finally:
+        numba.set_num_threads(numba.config.NUMBA_NUM_THREADS)
+
+
+# restrict: a bank built on the frame's rows followed by other scans' points,
+# judged on the frame's rows (CPD multi-frame clustering).
+
+
+def test_restrict_keeps_the_frame_rows_and_counts_sizes_over_them():
+    from wato_proposal_generation.scan_refinement import Scale, best_match, restrict
+
+    # Frame rows 0-2, neighbour rows 3-6. Cluster 0 spans frame rows 0, 1 and
+    # neighbour rows 3, 4; cluster 1 only neighbour rows; row 2 is noise.
+    labels = np.array([0, 0, -1, 0, 0, 1, 1])
+    (s,) = restrict([Scale(0.5, labels, np.bincount(labels[labels >= 0]))], 3)
+    assert s.radius_m == 0.5
+    assert s.labels.tolist() == [0, 0, -1]
+    assert s.sizes.tolist() == [2, 0]  # ids kept; cluster 1 has no frame row
+    assert best_match(np.array([0, 1]), s) == (1.0, 0)
+    assert best_match(np.array([0]), s) == (0.5, 0)
+    assert labels.tolist() == [0, 0, -1, 0, 0, 1, 1]  # input untouched
+
+
+def test_restrict_of_a_bank_on_the_frame_alone_is_that_bank():
+    from wato_proposal_generation.scan_refinement import build_bank, restrict
+
+    rng = np.random.default_rng(3)
+    xyz = np.concatenate(
+        [rng.normal(c, 0.2, size=(40, 3)) for c in ((0, 0, 1), (5, 0, 1))]
+    )
+    bank = build_bank(xyz, (1.2488, 0.4353), 5)
+    for a, b in zip(bank, restrict(bank, len(xyz))):
+        assert np.array_equal(a.labels, b.labels)
+        assert np.array_equal(a.sizes, b.sizes)
+
+
+def test_restrict_rejects_a_bank_shorter_than_the_frame():
+    from wato_proposal_generation.scan_refinement import Scale, restrict
+
+    with pytest.raises(ValueError):
+        restrict([Scale(0.5, np.zeros(2, np.int64), np.array([2]))], 3)

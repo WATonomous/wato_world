@@ -402,3 +402,162 @@ run.
 
 Better boxes and fewer ID switches on 0061; on 1100 equal but for one
 sparse car, which loses. `largest_group` stays the default.
+
+## Size gate (OpenBox's too-large gate, 2026-11-25)
+
+**Why.** On the 2026-11-24 VLS-128 drive, a camera mask's support bled onto the wall or car row behind it. `largest_group` chained those returns at 2 m into 10–40 m "car" / "truck" / "bus" lifted boxes; 6,364 of 71,147 lifted rows exceeded the gate below. Nothing bounded a box's size, so they went through:
+- They entered tracks.
+- They read as parked, because the motion test allows a drift up to the largest side of any box in the track.
+- They set label_refinement's parked pool and size percentile.
+
+**Which method.**
+- **CPD (CVPR 2024, `hailanyi/CPD` 5bbf0d0)** was checked first and not used:
+  - Its CSS size term compares l, w, h *divided by their sum* to a class template (`KL_entropy_score`). It is scale-invariant: a 37 × 18 × 10 m "truck" scores like a car.
+  - Its absolute limits (`get_box_cls` → `drop_cls`, `Dis_Large` past 3 m tall, 3 m wide or 12 m long) cover Waymo's Vehicle / Pedestrian / Cyclist only. They would drop the nuScenes buses here (12.1 × 3.5 × 4.5 m) and every truck over 3 m tall.
+- **OpenBox (NeurIPS 2025, `oliver0922/OpenBox` 987df20)** is the gate shipped. It lifts SAM masks onto LiDAR as this pipeline does. It drops an instance's box in a frame when any dimension of its fit exceeds `too_big_ratio` 1.5 × the class's mean size (`boxgen/openbox_boxgen/single_frame.py`, `deformable.py`).
+  - Its means are the nuScenes means CenterPoint's anchors and SLF's prior use (`wato_common.geometry.objects.CLASS_MEAN_SIZE_M`).
+  - Here (`ClassSizeGate`) it applies, before the box is lowered to the ground, to every box fit to points under a camera class: lifted (before it owns points), camera-classed Step F boxes, and lidar_mos + lifted pairs (a failing pair is not paired). It does not apply to detector boxes.
+
+**Against ground truth**, the nuScenes scenes, same upstream artifacts, `largest_group` (`data/artifacts/eval_runs/2026-11-25_size_gate/`). "gate" is proposal_generation's gate with label_refinement's left off, as shipped.
+
+| | 0061 base | 0061 gate | 1100 base | 1100 gate |
+|---|---:|---:|---:|---:|
+| lifted recall / precision @2 m | 0.337 / 0.705 | 0.305 / 0.690 | 0.621 / 0.810 | 0.562 / 0.848 |
+| lifted false positives bkg / loc / dupe | 98 / 46 / 9 | 95 / 46 / 8 | 31 / 49 / 10 | 6 / 47 / 9 |
+| fused pedestrian recall | 0.258 | 0.222 | 0.636 | 0.543 |
+| tracks true / false | 48 / 17 | 42 / 21 | 29 / 6 | 29 / 5 |
+| HOTA / MOTA | 0.381 / 0.219 | 0.351 / 0.189 | 0.651 / 0.478 | 0.611 / 0.452 |
+| refined recall / precision | 0.355 / 0.823 | 0.333 / 0.817 | 0.616 / 0.852 | 0.559 / 0.880 |
+| refined car recall / IoU | 0.662 / 0.383 | 0.631 / 0.528 | 0.704 / 0.373 | 0.704 / 0.363 |
+| refined truck recall / IoU | 0.735 / 0.464 | 0.743 / 0.481 | – | – |
+| refined pedestrian recall / IoU | 0.235 / 0.294 | 0.212 / 0.302 | 0.630 / 0.221 | 0.537 / 0.248 |
+| refined tracks oversized (longest) | 17 / 73 (9.7 m) | 10 / 74 (10.1 m) | 5 / 37 (6.5 m) | 0 / 36 (6.5 m) |
+
+**The recall it costs is mostly pedestrians, and those boxes were wrong.** The gated pedestrian lifts that hit a GT centre within 2 m (35 on 0061, 36 on 1100) are 1.45–2.4 m long (median), 0.25–0.4 m wide and 11–17 points. That is a person plus a streak of bleed; GT pedestrians are at most 1.08 m long (p99). OpenBox removes such streaks before it gates a person: largest HDBSCAN cluster, then statistical outlier removal (`deformable.py`). `largest_group`'s 2 m chain does not, so the gate cost more pedestrian recall here than in OpenBox, until that cleanup was ported (below).
+
+The gate bounds proposals, not refined tracks. Of the 10 oversized refined tracks left on 0061:
+- 5 are pedestrians that label_refinement's SLF fit grew, to 2.0–2.9 m long or 2.5–4.1 m tall.
+- 3 are trucks: two parked aggregates 4.8 and 6.7 m tall, and an SLF fit 5.4 m tall.
+- 1 is an 8.2 m parked car aggregate and 1 is a bicycle.
+
+**On by default** (`size_gate.max_ratio: 1.5`, every profile): the rule is the published one and dataset-agnostic, and it removes wrong-shaped boxes, at the recall above.
+
+### Deformable boxes (OpenBox, 2026-11-26)
+
+**What.** OpenBox boxes a person or bicycle per frame (`DeformableBoxGen.process_instance` / `gen_bbox`, `configs/waymo.yaml` `deformable`):
+1. The largest HDBSCAN cluster of its points, when there are at least 10 (`min_cluster_size` 3, `min_samples` 1, `cluster_selection_epsilon` 0.5).
+2. open3d's statistical outlier removal, with half the points as neighbours and 2 σ.
+3. The too-large gate on the box fit to what is left.
+4. The kept box extended to at least the class's mean size (`np.maximum(box.s, stat_size)`), then its bottom snapped to the local ground at the class's mean height (`refine_z_deform`).
+
+`lifted.deformable` (`deformable.py`) does the same.
+- Steps 1–2 apply to a lifted pedestrian's or bicycle's support, after the height cap and before ownership, the box fit and the gate.
+- Step 4 applies to every box fit under those classes, the size gate's scope: lifted boxes, camera-classed Step F boxes, and lidar_mos + lifted pairs. The means are the gate's (`size_gate.class_size_m`), as OpenBox's one `statistical_box_size` feeds both; the ground is Step C's grid under the box centre. With no grid, the bottom stays and only the height grows to the mean.
+- It calls the `hdbscan` package OpenBox calls. scikit-learn's HDBSCAN raised in its `cluster_selection_epsilon` search on 241 of 390 test clouds under the locked numpy 2.5; where it ran, it partitioned identically at `min_samples` + 1.
+- open3d is ported to scipy. It kept the same points as open3d 0.19 on all 400 test clouds.
+
+**Against ground truth.** Same artifacts as the table above; "gate" is that table's gate column; "1–3" is steps 1–3 alone (`extend_to_class_mean: false`); "1–4" is as shipped.
+
+| | 0061 gate | 0061 1–3 | 0061 1–4 | 1100 gate | 1100 1–3 | 1100 1–4 |
+|---|---:|---:|---:|---:|---:|---:|
+| lifted recall / precision @2 m | 0.305 / 0.690 | 0.316 / 0.696 | 0.313 / 0.695 | 0.562 / 0.848 | 0.605 / 0.854 | 0.600 / 0.855 |
+| fused pedestrian recall | 0.222 | 0.238 | 0.232 | 0.543 | 0.606 | 0.597 |
+| lifted pedestrian median IoU | 0.058 | 0.042 | 0.361 | 0.123 | 0.058 | 0.382 |
+| lifted pedestrian dl / dw / dh (m) | −0.43 / −0.55 / −0.23 | −0.49 / −0.58 / −0.38 | −0.11 / −0.08 / +0.01 | −0.19 / −0.38 / −0.17 | −0.34 / −0.46 / −0.36 | +0.11 / +0.09 / +0.05 |
+| tracks true / false | 42 / 21 | 45 / 19 | 43 / 20 | 29 / 5 | 32 / 4 | 28 / 5 |
+| HOTA | 0.351 | 0.360 | 0.366 | 0.611 | 0.640 | 0.643 |
+| refined recall / precision | 0.333 / 0.817 | 0.334 / 0.823 | 0.343 / 0.827 | 0.559 / 0.880 | 0.601 / 0.885 | 0.598 / 0.883 |
+| refined pedestrian recall / IoU | 0.212 / 0.302 | 0.212 / 0.322 | 0.227 / 0.318 | 0.537 / 0.248 | 0.600 / 0.262 | 0.594 / 0.283 |
+| refined tracks oversized | 10 / 74 | 11 / 76 | 8 / 73 | 0 / 36 | 1 / 38 | 1 / 34 |
+
+**The cleanup wins back part of the recall the gate cost.** On 1100 it recovers most of it: fused pedestrian recall is 0.606 against 0.636 without the gate and 0.543 with it. Precision rises with it, and no car or truck number moves.
+
+**The extension makes the per-frame boxes person-sized.** The cleanup alone trims a person's extremes along with the bleed, so its boxes are short and thin: median lifted IoU 0.042 and 0.058. Extended, they are 0.361 and 0.382, and every size error is within 0.11 m. It costs 24 and 41 lifted pedestrian rows (of ~1.8k and ~2.4k): an extended box overlaps a neighbour's more, so the nested-box filter drops more people in a crowd. OpenBox's own NMS suppresses any BEV overlap between them. HOTA rises on both scenes.
+
+**The oversized refined tracks the cleanup alone added are not its misses.**
+- 0061: a parked truck aggregate 10.9 × 3.7 × 3.6 m, where the ground truth has a 10.2 × 2.9 × 3.6 m truck. Without the cleanup, SLF had fit it at 10.1 × 2.1 m.
+- 1100: a parked pedestrian that SLF fit 4.8 m tall. Its boxes sit where they were without the cleanup (centre shift p50 0.05 m) but are shorter (height p50 1.32 against 1.57 m). SLF already grew pedestrians to 4.1 m without the cleanup (above).
+
+**On by default** (`lifted.deformable`, every profile): `classes: []` turns steps 1–4 off, `extend_to_class_mean: false` step 4.
+
+### On the 2026-11-24 VLS-128 drive (no ground truth)
+
+Split `_2` (`pano_lidar_cc_20261124_124947_2_mapanything`), `--profile wato_vls128`, the same upstream artifacts for "gate" and "deformable" (`nov24_compare.py` in the eval directory above). "before" is the 2026-11-25 run: the VLP-32C's Patchwork++ values and no gate. "gate" adds the VLS-128 Patchwork++ profile and the size gate. "deformable" adds steps 1–4, as shipped. Oversized means a side over 1.5 × the class mean: the gate's test, on camera-classed boxes.
+
+| | before | gate | deformable |
+|---|---:|---:|---:|
+| lifted pedestrian rows (median length) | 10,140 (0.59 m) | 7,623 (0.54 m) | 9,489 (0.73 m) |
+| lifted oversized / rows | 6,364 / 71,147 | 1,821 / 66,630 | 1,461 / 68,551 |
+| lifted longest | 41.3 m | 13.3 m | 13.3 m |
+| pedestrian tracks kept / their frames / median frames | 98 / 7,500 / 37 | 85 / 6,055 / 36 | 82 / 7,303 / 59 |
+| refined tracks oversized | 91 | 55 | 48 |
+| refined longest | 41.4 m | 12.5 m | 12.3 m |
+
+- **The gate removes the giant boxes.** The 37.7 × 18.5 × 10.4 m and 35.7 × 6.7 × 13.1 m parked trucks and the 41.4 m car reported on this drive have no box within 3 m of their centres any more.
+- **The deformable boxes win back the pedestrian frames.** The gate cost the pedestrians 19 % of their kept frames; with steps 1–4 they have 97 % of them again, in fewer and longer tracks.
+
+**What is still oversized** (48 refined tracks) comes after this stage:
+- **28 parked aggregates** (22 cars, 5 trucks, 1 bus; the largest 11.1 m long): every frame's box passes the gate, but label_refinement's pool of a parked track's points chains in its neighbours. Its own size gate (`size_gate`) is off by default (that section, above).
+- **10 moving car and truck tracks** sized by percentile or SLF.
+- **10 pedestrian tracks** that SLF grew, or that a cross-class track mixed. In 0006-66, a pedestrian beside a parked truck, the truck's lifted box held the pedestrian's track for 61 frames before the pedestrian's own boxes did. The track votes pedestrian, and its percentile size is 5.2 × 2.5 × 2.6 m. In the gate run the same mix had voted truck and pooled to a 9.2 × 9.0 × 9.4 m aggregate. Tracking associates across classes (`src/tracking/README.md`, "Association").
+- Class-less Step F tracks (out of the gate's scope, uncounted above) reach 21.6 m tall (0007-118, 9 frames).
+
+## L-shape fit (2026-11-27)
+
+`box_fit`: a car, truck or bus lifted or pair box is fit by Zhang et al.'s
+L-shape closeness criterion (IV 2017) as Autoware's `shape_estimation`
+implements it, not the minimum-area rectangle. A car seen from one corner
+is two faces, an L, whose convex hull is a right triangle: the rectangle on
+its legs and the one on its hypotenuse both have area a·b, so returns off
+the faces (a mirror, bleed, range noise) pick between them. Density doesn't
+help: on simulated L views of a 4.5 × 1.8 m car (200-2000 returns, 2 cm
+noise) the minimum-area heading was 23° off at the median and over 20° off
+on 75%, the closeness heading 0.3°. Zhang et al. measured 11.8° mean
+absolute heading error for area minimisation on 145 vehicles, 2.5° for
+closeness, 1.6° for variance.
+
+**Which closeness.** The implementations differ: Autoware's (squared
+distances, floored at 0.1² m², returns beyond 0.4² m² skipped, 1° steps),
+MODEST's released code (linear, floored at 0.01 m, 0.1°), and the paper's
+Algorithm 4 (one edge per axis, the nearer in L2). On the 2026-11-24
+VLS-128 drive, every 8th frame's lifted vehicle supports, rebuilt as the
+pipeline builds them, against that frame's BEVFusion box (score ≥ 0.5,
+centre within 1 m; on the July 7 annotated chunk BEVFusion's vehicle
+heading is 1.5° off at the median and 0 of 114 boxes over 20°), n = 2,031:
+
+| criterion | median | p90 | > 20° |
+|---|---:|---:|---:|
+| minimum area (before) | 2.9° | 14.4° | 6.4% |
+| MODEST, 1° / 0.1° | 2.8° / 2.6° | 11.6° / 10.9° | 4.9% / 4.6% |
+| paper (one edge per axis) | 2.8° | 11.8° | 5.4% |
+| variance | 3.0° | 8.3° | 3.0% |
+| Autoware closeness (shipped) | 2.4° | 8.4° | 2.2% |
+
+With ≥ 2 other vehicles within 5 m (n = 78): minimum area 9.0% over 20°,
+Autoware 2.6%. The minimum-area boxes over 20° had 646 returns at the
+median (all boxes: 782), and 2 of those 130 had more than 20% of their
+support outside the detector's box: the criterion, not bleed.
+
+**Against ground truth** (nuScenes; the same labelled instants with a lifted
+vehicle box within 2 m in both runs, n = 152 each; heading mod 180°):
+
+| | 0061 before | 0061 after | 1100 before | 1100 after |
+|---|---:|---:|---:|---:|
+| median | 7.6° | 1.2° | 8.7° | 2.6° |
+| > 20° | 30.9% | 15.1% | 31.6% | 14.5% |
+| > 60° | 7.9% | 11.8% | 12.5% | 13.2% |
+| moving vehicles, > 20° | 61.5% | 26.9% | 39.5% | 16.7% |
+
+Tracked boxes (`eval_refined.py`'s tracked rows): centre error 0.79 → 0.48 m
+for cars and 0.54 → 0.26 m for trucks on 0061; car heading p90
+43.1° → 9.4° on 1100.
+
+**What is left: one-face views.** The rows over 60° have length and width
+swapped. Of 0061's 18, 12 were over 60° under minimum area too; they have
+12 returns at the median and a box as long as the car is wide. From one
+face no criterion tells the length from the width; Autoware's vehicle
+corrector decides it from the class's size range (not implemented).
+
+Step F keeps the minimum-area rectangle: its clusters have no class, its
+boxes feed the motion score, and changing them needs a lidar_preprocessing
+rerun.

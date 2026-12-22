@@ -4,14 +4,18 @@
 label_refinement:
   frames:
     canonical_lidar: lidar_cc
+    confident_only: true         # geometry only from frames LiDAR evidence backs (tracking's confident)
 
   parked:                        # one box from the points of every frame
-    region_margin_m: 0.3         # around the rectangle enclosing its boxes
-    region_max_centre_offset_m: 1.0  # ...those within this of their median centre
+    box_margin_m: 0.3            # each frame's points inside its own box grown by this (3DAL)
+    points: lifted               # only the returns the frame's lifted instance claims; region: all
+    fit: closeness               # Zhang et al.'s L-shape fit (area: minimum-area rectangle)
     cluster_radius_m: 0.5        # accumulated points are dense
     voxel_m: 0.05
     min_points: 30               # fewer: refined like a moving track
     aggregate_classes: [car, truck, bus]  # people and two-wheelers move on the spot
+    size_gate:                   # opt-in: OpenBox's too-large gate on the pooled box (not OpenBox's own step)
+      max_ratio: null            # when on: 1.5; a pool that fails is refined from the boxes
 
   moving:                        # one size, corner-anchored, smoothed path
     size_percentile: 90.0        # of the densest frames' l, w, h
@@ -21,13 +25,13 @@ label_refinement:
       bicycle: 50.0
       motorcycle: 50.0
     centred_classes: [pedestrian]  # grow about the observed centre, not from the near corner
-    heading_min_speed_mps: 0.5   # heading from velocity at or above this
+    heading_min_speed_mps: 0.5   # frames this fast give the whole track its heading
     heading_speed_z: 3.0         # ...and this many standard errors of it (jitter isn't motion)
     smooth_window_s: 1.0
 
   slf:                           # a box shape fit per track to its masks and points
     enabled: true
-    classes: [car, truck, bus, pedestrian, bicycle, motorcycle]
+    classes: [car, truck, bus, bicycle, motorcycle]  # not pedestrian: deformable boxes size them (config.py)
     device: auto                 # CUDA if torch sees a GPU, else CPU
     max_views: 16                # images with the track's mask, spread over its life
     min_views: 3
@@ -65,6 +69,8 @@ label_refinement:
       pedestrian: -1.0
     max_residual_silhouette: 0.8
     max_residual_lidar_m: 0.3
+    size_gate:                   # OpenBox's too-large gate on the fitted box (no side over
+      max_ratio: 1.5             # 1.5x the class mean): no learned shape space bounds the fit
     # Heading: Phase 3's plus a correction fit with the shape (slf.py)
     fit_yaw_classes: [car, truck, bus, bicycle, motorcycle]  # not pedestrian: square footprint
     yaw_knot_spacing_s: 2.0      # a mover's correction is piecewise linear in time; null: one angle
@@ -73,3 +79,11 @@ label_refinement:
     yaw_prior_sigma_deg: 10.0    # pulls each knot to Phase 3's heading
     yaw_step_sigma_deg: 5.0      # ...and neighbouring knots together
     max_yaw_correction_deg: 30.0
+
+  # Opt-in: OpenBox's too-large gate on each frame's box against the track's
+  # class (frames too big give no points, size or SLF view; the pooled box
+  # has parked.size_gate). proposal_generation's gate keeps such boxes out
+  # of tracks; this one, on grounded boxes, only removed real trucks' tall
+  # frames on nuScenes (docs/label_refinement_measurements.md).
+  size_gate:
+    max_ratio: null              # OpenBox's too_big_ratio when on: 1.5

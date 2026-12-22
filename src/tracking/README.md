@@ -42,9 +42,14 @@ step; then the chunks' tracks are linked and judged:
   strong before weak within each tier (SimpleTrack); a box with the
   track's last key costs less; and such a box is held only to a 2 m centre
   distance, since a one-sided box's overlap swings as its visible face
-  changes. A missed track coasts until the chunk ends (Immortal Tracker);
-  only matched frames are output. `association.cost: chen` restores Chen et
-  al.'s cost and gates, Step F's.
+  changes. A box never continues a track of another known class
+  (`class_consistent`; AB3DMOT and SimpleTrack track each class on its own,
+  CenterPoint makes such a pair infeasible), however well it fits: a
+  pedestrian's track beside a parked truck had taken the truck's box. A
+  class-less box may continue any track, and a class-less track takes the
+  first class it is given. A missed track coasts until the chunk ends
+  (Immortal Tracker); only matched frames are output. `association.cost:
+  chen` restores Chen et al.'s cost and gates, Step F's.
 - **Re-linking** (`relink.py`, Offline-Poly's STWO), after the forward pass:
   two of a chunk's tracks that never exist at once are fused when, at some
   frame, their boxes overlap (BEV IoU > 0.1), one observed and the other
@@ -56,11 +61,16 @@ step; then the chunks' tracks are linked and judged:
   masklets look alike count as sharing an identity in the re-link.
 - **Linking across chunks** (below): a chunk's track and the next chunk's
   that agree in their shared span are one track of the bag.
-- **Motion state**, over the whole linked track, one frame per instant:
-  moving iff the Kalman-filtered centre moved ≥ 1 m first → last (3DAL's and
-  MS3D's threshold), or ≥ 0.5 m at ≥ 0.5 m/s on average (a fragment too short
-  to cover 1 m); `unknown` under 7 frames. Not MS3D's centre variance, which
-  reads a one-sided parked car as moving.
+- **Motion state**, over the whole linked track, one frame per instant, by
+  Step F's test (`wato_common.tracking.motion`, Chen et al. §III-D): moving
+  iff the Kalman-filtered centre moved first → last further than the largest
+  side of any of its boxes; `unknown` under 7 frames (3DAL). The boxes are
+  fit to the visible points, so a parked car's centre drifts as its visible
+  faces change, but stays on the car: a fixed 1 m (3DAL's and MS3D's, for
+  amodal detector boxes) called parked cars and trucks moving. A vehicle
+  that creeps less than its own length reads as parked; box centres can't
+  tell that from drift. `track_confirmation.parquet` records the net
+  displacement and the largest side behind each verdict.
 - **Class**: the score-weighted vote over its frames' classes.
 - **Filter**: a track is dropped if it is both short (< 5 frames) and
   weak (no strong frame).
@@ -71,8 +81,15 @@ step; then the chunks' tracks are linked and judged:
   linked track, one frame per instant — a vehicle (car, truck, bus) 7, a
   parked one 3, any other class 1 (MS3D++'s code defaults) — and then keeps
   its whole life, including the instants that weren't confident. A camera
-  mask on the hedge in front of a car or the tree line behind it never gets a
-  verified frame, so its track goes. A vehicle track shorter than 7 instants
+  mask on the hedge in front of a car or the tree line behind it seldom gets
+  a verified frame, but seldom isn't never: a small piece of hedge or sign
+  inside the mask's frustum can verify in a few frames, and a parked track
+  needs only 3, however long it is. proposal_generation's multi-frame
+  verification (`aggregate_frames`, on in the WATO profile) stops most of
+  these; MS3D++'s own evidence (a detector box above 0.7) was tried in its
+  place and dropped nearly every WATO parked car, which BEVFusion scores
+  lower (`docs/research/lidar_verified_lifting.md`, "Parking lots"). A
+  vehicle track shorter than 7 instants
   is "unknown" and needs 7, so it always goes. MS3D++ also drops standing
   pedestrians; that is left out, since on nuScenes it lost 31 true ones.
   What it costs on WATO: real cars beyond ~50 m with a few returns, and
@@ -143,7 +160,10 @@ the parked / moving confusion, and each IDSW's cause as SimpleTrack splits
 them (early termination: the old track had no box that frame; wrong
 association: it was matched elsewhere), with flags for a detector-only birth,
 a geometry-source change and a duplicate birth. Without ground truth (WATO) it reports
-instance splits only: the lifted instances whose rows land in several tracks.
+instance splits (the lifted instances whose rows land in several tracks) and
+the symptom profile's ground-truth-free half. With or without, it writes the
+track frames' symptom profile under `symptoms` (`wato_common.eval.symptoms`,
+`GLOSSARY.md`); the IDSW events and their cause are the profile's.
 
 ## Output
 
@@ -151,17 +171,20 @@ Bag-level, through `wato_common.artifacts.tracks`:
 
 - `tracks.parquet`: one `TrackRow` per (track, chunk, frame): the fused
   proposal it took in that chunk's frame, its box as proposed, the track's
-  class on every row, and `owned`. `track_id` is `<chunk_id>-<n>`, named after
+  class on every row, `owned`, and `confident` (LiDAR evidence backs this
+  frame's box, as confirmation counts it; label_refinement takes a track's
+  geometry from these frames). `track_id` is `<chunk_id>-<n>`, named after
   the track's first chunk. A linked track has rows from each of its chunks, so
   an instant of a shared span can have two rows, one per chunk; `owned` marks
   the one its chunk labels (`tracks.per_instant` keeps one per instant).
 - `track_summaries.parquet`: one `TrackSummaryRow` per track, judged over one
   frame per instant: motion state, class, and the evidence behind them
   (instants, strong and confident frames, two-source and lidar_mos shares,
-  net displacement, centre variance, points per frame). A summary file
-  without `n_confident` predates it: re-run tracking.
+  net displacement, centre variance, points per frame). A file without
+  `n_confident` or `confident` predates it: re-run tracking.
 - `track_confirmation.parquet` (diagnostics, written first; no component
   reads it): every track that reached its summary, kept or dropped, with its
+  motion state's evidence (net displacement, largest box side), its
   confident instants by kind (lidar_mos, verified lift, detector-only), the
   unverified lifts, the count it needed and the decision (`kept`,
   `short_weak`, `unconfirmed`).

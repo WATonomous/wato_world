@@ -13,6 +13,12 @@ offset, heading modulo pi), so refinement's effect reads straight off the two
 rows. Vehicles (car, truck, bus) are also reported by their ground-truth
 motion state (by_gt_motion): a parked and a moving vehicle's heading come
 from different evidence.
+
+Both sources also get the symptom profile (wato_common.eval.symptoms):
+heading modulo 2π and flips, false positives in TIDE's categories, jitter
+against the ground truth, overlapping boxes beside the ground truth's own,
+identity switches, and the same without ground truth on every frame (so a
+WATO bag without labels gets that half), under "symptoms".
 """
 
 from __future__ import annotations
@@ -20,14 +26,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from collections import defaultdict
 
-from wato_common.artifact_store import bag_root, chunks_index_path, local_path
-from wato_common.artifacts import refined_labels, tracks
-from wato_common.chunk_spans import owned_windows
-from wato_common.eval.boxes import Scored, Tally, tally_frame
-from wato_common.eval.instants import box_of, gt_by_time, labelled_instants
-from wato_common.io.parquet_io import read_rows
+from wato_common.artifact_store import bag_root, local_path
+from wato_common.eval import symptoms
+from wato_common.eval.boxes import Tally, tally_frame
+from wato_common.eval.instants import gt_by_time
 
 VEHICLES = ("car", "truck", "bus")
 
@@ -41,61 +44,51 @@ def main() -> None:
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
-    gt = gt_by_time(args.bag_id)
-    if not gt:
-        raise SystemExit(
-            f"{args.bag_id}: no gt_boxes.parquet — import ground truth first"
-        )
-    sources = {
-        "tracked": [f for f in tracks.read(args.bag_id)[0] if f.owned],
-        "refined": [b for b in refined_labels.read(args.bag_id) if b.owned],
-    }
-    at: dict[str, dict] = {k: defaultdict(list) for k in sources}
-    for k, rows in sources.items():
-        for r in rows:
-            at[k][(r.chunk_id, r.sweep_id)].append(r)
+    frames = symptoms.build_frames(
+        args.bag_id,
+        {
+            "tracked": symptoms.track_preds(args.bag_id),
+            "refined": symptoms.refined_preds(args.bag_id, args.distance_m),
+        },
+        args.canonical_lidar,
+        args.max_offset_ms,
+    )
+    sources = list(frames)
+    profiles = {k: symptoms.profile(frames[k], args.distance_m) for k in sources}
+    path = args.out or os.path.join(
+        local_path(bag_root(args.bag_id)), "eval", "eval_refined.json"
+    )
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not gt_by_time(args.bag_id):
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(dict(bag_id=args.bag_id, symptoms=profiles), fh, indent=2)
+        print(f"{args.bag_id}: no gt_boxes.parquet, symptoms without ground truth only")
+        _print_symptoms(profiles)
+        print(f"\nwrote {path}")
+        return
 
     bands: dict[str, dict[str, Tally]] = {k: {} for k in sources}
     by_class: dict[str, dict[str, Tally]] = {k: {} for k in sources}
     by_motion: dict[str, dict[str, Tally]] = {k: {} for k in sources}
-    n = 0
-    index = read_rows(chunks_index_path(args.bag_id))
-    windows = owned_windows(index)
-    for row in index:
-        cid = row["chunk_id"]
-        for inst in labelled_instants(
-            args.bag_id,
-            cid,
-            args.canonical_lidar,
-            gt,
-            int(args.max_offset_ms * 1e6),
-            window=windows[cid],
-        ):
-            n += 1
+    for k in sources:
+        for fr in frames[k]:
+            if fr.truth is None:
+                continue
+            inst = fr.origin[1]
             motion = [
                 f"vehicle:{b.motion_state}" if b.cls in VEHICLES else None
                 for b in inst.boxes
             ]
-            for k in sources:
-                preds = [
-                    Scored(
-                        box_of(r),
-                        score=getattr(r, "score", None)
-                        or getattr(r, "confidence", 1.0),
-                        cls=r.cls,
-                        range_m=inst.range_of(r.cx, r.cy),
-                    )
-                    for r in at[k].get((cid, inst.frame.reference_sweep_id), [])
-                ]
-                tally_frame(
-                    bands[k],
-                    preds,
-                    list(inst.gts),
-                    args.distance_m,
-                    by_class=by_class[k],
-                    gt_groups=motion,
-                    by_group=by_motion[k],
-                )
+            tally_frame(
+                bands[k],
+                [p.scored() for p in fr.preds],
+                list(fr.truth.boxes),
+                args.distance_m,
+                by_class=by_class[k],
+                gt_groups=motion,
+                by_group=by_motion[k],
+            )
+    n = sum(fr.truth is not None for fr in frames["refined"])
 
     out = dict(
         bag_id=args.bag_id,
@@ -112,11 +105,8 @@ def main() -> None:
             k: {c: t.summary() for c, t in sorted(v.items())}
             for k, v in by_motion.items()
         },
+        symptoms=profiles,
     )
-    path = args.out or os.path.join(
-        local_path(bag_root(args.bag_id)), "eval", "eval_refined.json"
-    )
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2)
 
@@ -146,7 +136,15 @@ def main() -> None:
                     f"{f(s['median_dh_m'], '6.2f')} {f(s['median_dz_m'], '6.2f')} "
                     f"{f(s['median_yaw_err_deg'], '5.1f')} {f(s['p90_yaw_err_deg'], '5.1f')}"
                 )
+    _print_symptoms(profiles)
     print(f"\nwrote {path}")
+
+
+def _print_symptoms(profiles: dict) -> None:
+    for k, p in profiles.items():
+        print()
+        for line in symptoms.format_profile(p, k):
+            print(line)
 
 
 if __name__ == "__main__":

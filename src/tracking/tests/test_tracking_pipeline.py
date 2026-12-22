@@ -230,17 +230,14 @@ def test_strong_needs_two_sources_or_a_confident_dense_lift():
     assert det(["lifted-i-000001"], lift_confidence=0.9).key == "i"
 
 
-def test_motion_state_rules():
+def test_motion_state_is_further_than_its_own_size():
     cfg = MotionConfig()
-    assert summary.motion_state(3, 5.0, 1.0, cfg) == "unknown"
-    # A walker's 0.4 s fragment: 0.6 m at 1.5 m/s is moving.
-    assert summary.motion_state(8, 0.6, 0.4, cfg) == "moving"
-    # A parked car whose one-sided box drifted 0.8 m over 5 s is parked.
-    assert summary.motion_state(100, 0.8, 5.0, cfg) == "parked"
-    # A car creeping 1.3 m in 19 s at a light moved: 1 m net is enough.
-    assert summary.motion_state(300, 1.3, 19.0, cfg) == "moving"
-    # Jitter on a short track: fast but not far.
-    assert summary.motion_state(8, 0.3, 0.35, cfg) == "parked"
+    assert summary.motion_state(3, 5.0, cfg) == "unknown"
+    # A parked car whose one-sided box slid 1.8 m along it as the ego drove
+    # past (largest side 4.7 m) is parked; 1 m net used to call it moving.
+    assert summary.motion_state(100, 1.8 / 4.7, cfg) == "parked"
+    # One that drove further than its own length moved.
+    assert summary.motion_state(100, 6.0 / 4.7, cfg) == "moving"
 
 
 # --------------------------------------------------------------------------
@@ -345,9 +342,14 @@ def test_a_parked_vehicle_needs_three_confident_instants(n_verified, kept):
     _object_rows("0000", [_parked(verified=range(n_verified))])
     _index((1_000, 1_600, 1_000, 1_600))
     run(_confirming(), bag_id=BAG)
-    _, summaries = tracks.read(BAG)
+    frames, summaries = tracks.read(BAG)
     assert len(summaries) == int(kept)
     assert _judged()[("car", "parked")]["n_confident"] == n_verified
+    # Each row carries its own verdict: label_refinement takes the track's
+    # geometry from these.
+    assert sorted(f.sweep_id for f in frames if f.confident) == (
+        list(range(n_verified)) if kept else []
+    )
 
 
 @pytest.mark.parametrize("n_verified, kept", [(6, False), (7, True)])

@@ -35,8 +35,14 @@ ENV WATO_BASE_IMAGE=${BASE_IMAGE}
 # the rationale and the regeneration procedure.
 #
 # Direct intent (the lock file additionally carries the transitive closure):
-#     numpy scipy pillow pyarrow pydantic fsspec click pyyaml
+#     numpy scipy numba hdbscan pillow pyarrow pydantic fsspec click pyyaml
 #   numpy/scipy         — box fits, point groups (cKDTree, csgraph).
+#   numba (+llvmlite)   — the scan-cluster bank's multi-radius DBSCAN kernel
+#                         (_dbscan_kernel); pinned as in lidar_preprocessing.
+#   hdbscan (+scikit-learn) — OpenBox's cleanup of pedestrian / bicycle support
+#                         (deformable.py), the library OpenBox calls: sklearn's
+#                         own HDBSCAN raises in its cluster_selection_epsilon
+#                         search under this numpy.
 #   pillow              — top-down and camera-overlay images (viz/).
 #   pyarrow             — parquet artifacts (wato_common.io.parquet_io).
 #   pydantic            — config + artifact schemas.

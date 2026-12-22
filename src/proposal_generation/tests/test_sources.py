@@ -8,8 +8,10 @@ import pytest
 from wato_common.artifacts.lidar_sweeps import CanonicalLidarError, Frame
 from wato_common.artifacts.lifted_labels import LiftedInstance
 from wato_common.artifacts.motion_proposals import MotionCluster
+from wato_common.geometry.objects import ClassSizeGate
 from wato_proposal_generation import fusion, lidar_mos, lifted
 from wato_proposal_generation.config import (
+    DeformableConfig,
     FusionConfig,
     LidarMosConfig,
     LiftedConfig,
@@ -169,6 +171,36 @@ def test_cluster_class_is_a_confidence_weighted_vote_with_a_floor():
     assert box.proposal.cls is None and box.proposal.supporting_masklet_ids == ()
 
 
+def test_a_classed_step_f_box_too_big_for_its_class_is_dropped():
+    # The car vote of the voting test above, on a 15 m cluster: more than the
+    # car. Class-less, the same cluster keeps its box (no class, no size).
+    xyz = np.zeros((6, 3))
+    fp = _points(
+        xyz,
+        instance_id=["mA", "mA", "mA", "mB", "", ""],
+        cls=["car", "car", "car", "truck", "", ""],
+        cluster_id=[0] * 6,
+    )
+    long = _cluster(l=15.0, w=2.0)
+    shapes = lidar_mos.track_shapes([long])
+    gate = ClassSizeGate()
+    assert (
+        lidar_mos.proposals(
+            FRAME, [long], fp, None, INSTANCES, shapes, LidarMosConfig(), size_gate=gate
+        )
+        == []
+    )
+    [box] = lidar_mos.proposals(
+        FRAME, [long], fp, None, INSTANCES, shapes, LidarMosConfig()
+    )
+    assert box.proposal.cls == "car"
+    unvoted = LidarMosConfig(min_labeled_fraction=0.9)
+    [box] = lidar_mos.proposals(
+        FRAME, [long], fp, None, INSTANCES, shapes, unvoted, size_gate=gate
+    )
+    assert box.proposal.cls is None
+
+
 def test_lifted_box_refines_support_and_skips_small_ones():
     rng = np.random.default_rng(0)
     car = rng.uniform([-2, -1, 0.3], [2, 1, 1.5], size=(30, 3)) + [10, 0, 0]
@@ -248,7 +280,10 @@ def test_a_contaminated_seed_can_match_background_without_a_semantic_veto():
     xyz = np.concatenate([ped, wall])
     instances = {"mP": LiftedInstance("mP", "pedestrian", ("mP",), ("CAM_A",), 10, 1)}
     fp = _points(xyz, instance_id=["mP"] * 60, cls=["pedestrian"] * 60)
-    [box] = lifted.proposals(FRAME, fp, None, instances, _sal_config())
+    # SAL's match alone: the deformable cleanup would then cut the wall to
+    # its largest HDBSCAN cluster.
+    sal_only = _sal_config(deformable=DeformableConfig(classes=[]))
+    [box] = lifted.proposals(FRAME, fp, None, instances, sal_only)
     assert box.proposal.lidar_point_count == 40
     assert box.members.tolist() == [False] * 20 + [True] * 40
 
@@ -445,6 +480,27 @@ def test_fuse_merges_pairs_and_keeps_every_unmatched_box():
     assert {p.proposal_id for p in rows} == {"fused-000004-0", "fused-000004-1"}
 
 
+def test_a_pair_whose_union_is_too_big_for_the_class_is_no_pair():
+    # A car's lifted points (x 0-3 m) and a Step F cluster sharing them that
+    # runs on along a 20 m wall: no car holds both, so each stays alone.
+    xyz = np.column_stack([np.linspace(0, 20, 21), np.zeros(21), np.ones(21)])
+    fp = _points(xyz)
+    mos = _source_box("m0", [1] * 21)
+    car = _source_box("f0", [1] * 4 + [0] * 17, "lifted", "car")
+    cfg = FusionConfig(min_shared_points=2, min_shared_fraction=0.3)
+    assert fusion.match([mos], [car], cfg) == [(0, 0)]
+    gate = ClassSizeGate()
+    assert fusion.match([mos], [car], cfg, fp, gate) == []
+    rows = fusion.fuse(FRAME, [mos], [car], fp, None, cfg, size_gate=gate)
+    assert [p.member_proposal_ids for p in rows] == [("m0",), ("f0",)]
+    # A truck may be 10 m long but not 20 m; a bus may be 16.8 m.
+    bus = _source_box("f1", [1] * 4 + [0] * 17, "lifted", "bus")
+    short = _source_box("m1", [1] * 15 + [0] * 6)
+    assert fusion.match([short], [bus], cfg, fp, gate) == [(0, 0)]
+    with pytest.raises(ValueError):
+        fusion.match([mos], [car], cfg, size_gate=gate)
+
+
 @pytest.mark.parametrize("gap_m", [0.05, 0.1, 0.3])
 def test_a_pedestrian_beside_a_car_is_not_its_fragment(gap_m):
     """A person standing at a car's corner has ~8x fewer points than it, but
@@ -475,3 +531,73 @@ def test_a_pedestrian_beside_a_car_is_not_its_fragment(gap_m):
     with_refinement = lifted.proposals(FRAME, fp, None, instances, _sal_config())
     expected = ["car"] if gap_m <= 0.1 else ["car", "pedestrian"]
     assert sorted(b.proposal.cls for b in with_refinement) == expected
+
+
+PED_INSTANCES = {"mP": LiftedInstance("mP", "pedestrian", ("mP",), ("CAM_A",), 10, 1)}
+
+
+def test_a_pedestrian_step_f_box_is_extended_to_the_class_mean():
+    fp = _points(
+        np.zeros((6, 3)),
+        instance_id=["mP"] * 6,
+        cls=["pedestrian"] * 6,
+        cluster_id=[0] * 6,
+    )
+    seen = _cluster(l=0.4, w=0.3, h=1.0)
+    shapes = lidar_mos.track_shapes([seen])
+    gate = ClassSizeGate()
+    args = (FRAME, [seen], fp, None, PED_INSTANCES, shapes, LidarMosConfig())
+    [kept] = lidar_mos.proposals(*args, size_gate=gate)
+    assert (kept.proposal.l, kept.proposal.w) == (0.4, 0.3)
+    [ext] = lidar_mos.proposals(*args, size_gate=gate, deformable=DeformableConfig())
+    p = ext.proposal
+    assert (p.l, p.w, p.h) == gate.class_size_m["pedestrian"]
+    assert p.cz - p.h / 2 == seen.cz - seen.h / 2  # no grid: the bottom stays
+
+
+def test_a_pedestrian_pair_is_extended_to_the_class_mean():
+    xyz = np.column_stack(
+        [np.linspace(0, 0.3, 6), np.zeros(6), np.linspace(0.5, 1.4, 6)]
+    )
+    fp = _points(xyz)
+    mos = _source_box("m0", [1] * 6)
+    ped = _source_box("f0", [1] * 6, "lifted", "pedestrian")
+    cfg = FusionConfig(min_shared_points=2, min_shared_fraction=0.3)
+    gate = ClassSizeGate()
+    [pair] = fusion.fuse(
+        FRAME,
+        [mos],
+        [ped],
+        fp,
+        None,
+        cfg,
+        size_gate=gate,
+        deformable=DeformableConfig(),
+    )
+    assert pair.member_proposal_ids == ("m0", "f0")
+    assert (pair.l, pair.w, pair.h) == gate.class_size_m["pedestrian"]
+
+
+def test_a_lifted_car_is_fit_by_its_l_shape_and_box_fit_picks_by_class():
+    import math
+
+    from wato_proposal_generation.config import BoxFitConfig
+
+    # Two faces of a 4.5 x 1.8 m car and one return 0.45 m off its far end:
+    # the minimum-area rectangle turns onto the L's diagonal.
+    rng = np.random.default_rng(0)
+    side = np.column_stack([rng.uniform(-2.25, 2.25, 120), np.full(120, -0.9)])
+    rear = np.column_stack([np.full(60, -2.25), rng.uniform(-0.9, 0.9, 60)])
+    xy = np.vstack([side, rear, [[2.45, -0.5]]])
+    xyz = np.column_stack([xy, np.full(len(xy), 0.8)])
+    fp = _points(xyz, instance_id=["mA"] * len(xy), cls=["car"] * len(xy))
+    [area] = lifted.proposals(FRAME, fp, None, INSTANCES, LiftedConfig())
+    [lshape] = lifted.proposals(
+        FRAME, fp, None, INSTANCES, LiftedConfig(), box_fit=BoxFitConfig()
+    )
+    assert abs(math.degrees(area.proposal.heading)) > 10
+    assert abs(math.degrees(lshape.proposal.heading)) < 1
+    assert lshape.members.all()
+    fit = BoxFitConfig()
+    assert [fit.criterion(c) for c in ("car", "truck", "bus")] == ["closeness"] * 3
+    assert fit.criterion("pedestrian") == fit.criterion(None) == "area"

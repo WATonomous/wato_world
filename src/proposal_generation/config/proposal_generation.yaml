@@ -18,8 +18,9 @@ proposal_generation:
 
   # Boxes around semantic_lifting instances (lifted).
   lifted:
-    # SAL is opt-in pending the measured precision/recall regression's review.
-    # Set scan_clusters to use the research matcher below.
+    # SAL's scan_clusters is opt-in: a seed no cluster matches keeps its stray
+    # returns, so boxes grow (docs/research/sal_scan_cluster_refinement.md,
+    # "Against ground truth, 2026-11-25").
     support_method: largest_group
     # Independent claims survive lifting and refinement. Suppress duplicates
     # only in 3D at strict IoM > this value; residual support is exclusive.
@@ -41,8 +42,25 @@ proposal_generation:
       enabled: true
       min_iou: 0.5          # SAL App. A.1: best-IoU scan cluster, strictly above
       min_containment: 0.8  # FGR Sec. 3.1 theta_seg: share inside the 2D box frustum
+      # CPD's multi-frame clustering: also cluster the static returns of this
+      # many frames before and after (CPD: 5); judged on the frame's rows. 0: off
+      # (on in .wato.yaml; ~5 GB and ~75 min a nuScenes scene with 5).
+      aggregate_frames: 0
     max_height_m:                # points above this over the ground are left out
       car: 3.0                   # (bleed onto poles made 3-5 m car boxes)
+    # OpenBox's deformable boxes (deformable.py), its release values: the
+    # support cut to the largest HDBSCAN cluster, then statistical outlier
+    # removal, before the box fit and size_gate (bleed past a narrow mask boxed
+    # pedestrians on a streak behind them); a gated box then at least the
+    # class mean (size_gate.class_size_m), on the ground at the mean height.
+    # classes: [] turns both off.
+    deformable:
+      classes: [pedestrian, bicycle]
+      hdbscan: {min_cluster_size: 3, min_samples: 1, cluster_selection_epsilon: 0.5}
+      min_points_for_clustering: 10
+      outlier_neighbour_fraction: 2  # neighbours = points // this
+      outlier_std_ratio: 2.0
+      extend_to_class_mean: true     # lifted, camera-classed Step F and pair boxes
     max_nested_fraction: 0.3     # a box this far inside a same-class box with
                                  # more points is a hidden car boxed on its occluder
     fragment_radius_m: 0.3       # a box with this share of its points this close
@@ -50,6 +68,24 @@ proposal_generation:
     fragment_min_ratio: 5.0      # that object's edge, claimed by a mask beside it
     min_points: 5                # per frame; half of WATO's (frame, instance)
                                  # pairs have fewer
+
+  # OpenBox's too-large gate (wato_common.geometry.objects.ClassSizeGate) on
+  # every box fit to points under a camera class: a lifted box, a Step F box a
+  # camera vote classed, a lidar_mos + lifted pair. Longer, wider or taller
+  # than max_ratio x the class's nuScenes mean, it is dropped (a pair is not
+  # paired). Measured: docs/proposal_generation_measurements.md, "Size gate".
+  size_gate:
+    max_ratio: 1.5               # OpenBox's too_big_ratio; null: off
+
+  # The fit of a box to a camera-classed support (a lifted instance's, a
+  # lidar_mos + lifted pair's union; wato_common.tracking.fit_bev_box):
+  # Zhang et al.'s L-shape closeness criterion for these classes, as
+  # Autoware's shape_estimation and the car's spatial_association fit
+  # vehicles, the minimum-area rectangle for any other. On a car seen from
+  # one corner the minimum-area rectangle ties its heading with the L's
+  # diagonal (docs/proposal_generation_measurements.md, "L-shape fit").
+  box_fit:
+    closeness_classes: [car, truck, bus]
 
   # Matching lidar_mos to lifted boxes within a frame, by shared LiDAR points.
   fusion:

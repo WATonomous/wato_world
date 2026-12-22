@@ -23,8 +23,10 @@ corner sweeps):
   on frames where a lifted label classes it (a pedestrian is that small). It
   takes a class when ≥ 30% of its points carry camera seed evidence retained
   by surviving 3D lifted owners, by a confidence-weighted vote; otherwise
-  `cls` is None. Rejected hypotheses and cluster-acquired points do not cast
-  class votes. Its Step F features are
+  `cls` is None. A classed box too big for its class (**size gate**, below) is
+  dropped: the cluster holds more than the object. A kept pedestrian or bicycle
+  box is extended to its class mean, as a lifted one is (below). Rejected hypotheses and
+  cluster-acquired points do not cast class votes. Its Step F features are
   kept as evidence (`motion_score`, `n_sources`, `frac_persistent`,
   `track_life`).
 - **`lifted`**: `lifted.support_method` chooses the support algorithm. The
@@ -40,11 +42,24 @@ corner sweeps):
   independent per instance, including competing claims to the same return,
   so refined support may overlap. Points above
   the class height cap (cars: 3 m over ground) are then removed from box
-  support. Candidates are visited by descending support size (ties use
+  support, and a pedestrian's or bicycle's support is cut by OpenBox's
+  per-frame cleanup of its deformable classes (`deformable`,
+  `deformable.py`, its release values): the largest HDBSCAN cluster (from
+  10 points; `min_cluster_size` 3, `min_samples` 1,
+  `cluster_selection_epsilon` 0.5 m), then open3d's statistical outlier
+  removal (half the points as neighbours, 2 σ). A narrow mask's bleed onto
+  whatever is behind it is a large share of its support. Such a box, once
+  gated, is extended to at least its class mean (`size_gate.class_size_m`)
+  on the ground grid at the mean height, as OpenBox's (`refine_z_deform`):
+  the cleaned support is the visible part of a person. Candidates are visited by descending support size (ties use
   ascending instance ID). A candidate is suppressed at point-set IoM strictly
   above `max_support_iom` (0.5) with an accepted owner; otherwise contested
   points go to the earlier owner. With ≥ 5 remaining points it is boxed
-  (`fit_bev_box`, bottom to ground) and checked against accepted owners.
+  (`fit_bev_box`, bottom to ground; the **box fit** below) and checked: first the **size gate**
+  (OpenBox's too-large gate, `size_gate`): a fit longer, wider or taller than
+  1.5 × its class's nuScenes mean is not that object (a support bled onto
+  the wall or car row behind; 10–40 m "cars" and "trucks" on the VLS-128),
+  then against accepted owners.
   A fragment: ≥ 80% of its points within 0.3 m of the
   points of a box with ≥ 5× as many, any class (a small mask beside a big one
   claims a few of the big object's edge returns, which box as a thin column
@@ -71,14 +86,42 @@ corner sweeps):
   The verdict is `lidar_verified` on its lifted rows; geometry is unchanged.
   It is evidence for tracking's confirmation, not a filter: a real object
   fails it in about a third of frames (docs/research/lidar_verified_lifting.md).
+  Testing one scan lets a seed on an occluder verify itself: a mask's
+  visible returns on the hedge in front of a parked car match a piece of
+  that hedge inside the frustum, because DBSCAN splits a hedge seen by one
+  sparse scan into clumps. `verification.aggregate_frames: n` (CPD's
+  multi-frame clustering, CVPR 2024 Sec. 3.1, n = 5 there; 5 in the WATO
+  profile, 0 in the nuScenes one) builds the bank on the frame's non-ground
+  rows followed by the static returns of the n frames before and after it:
+  their non-ground returns outside Step B's `dynamic_mask`
+  (`frame_points.StaticNeighbours`; lidar_preprocessing's rule for excluding
+  movers), voxel-sampled first to one return per 0.1 m cube
+  (`aggregate_voxel_m`: CPD's code samples its pooled cloud this way before
+  DBSCAN; the frame's rows stay whole). The sampling keeps the bank the same density
+  on a 128-beam LiDAR as on a 32-beam one: 11 VLS-128 scans pooled whole are
+  ~1.6M returns and a 19–32 GiB neighbour-pair list. Clusters are then judged on the frame's own rows
+  (`scan_refinement.build_pooled_bank`): the other scans only decide which
+  of the frame's returns belong together, since a seed and a frustum name
+  only the frame's returns. The hedge's clumps join up across scans and
+  reach past the car's frustum; a far car too sparse for `min_samples` in
+  one scan gets its segment. Geometry is unchanged. With `scan_clusters`,
+  SAL refines on a one-scan bank of its own beside it (SAL's Algorithm 1
+  clusters the scan); `verified_clusters` boxes the verifying cluster's rows
+  in the frame. Measured with n = 5:
+  nuScenes 0061 false tracks 14 → 9 (true 47 → 45), 1100 6 → 7; on WATO the
+  hedge and sign-base cases go and the real lot cars stay; a mask on a
+  wrong distinct object (a sign as a car) still passes
+  (docs/research/lidar_verified_lifting.md, "Parking lots").
   `support_method: verified_clusters` (opt-in) boxes a verified instance
   on the cluster that verified it (the best-IoU passing scale): better
   boxes on nuScenes 0061, but a sparse object that DBSCAN splits is boxed
   on its largest piece, so it is not the default
   (`docs/proposal_generation_measurements.md`, "Boxing the verified
-  segment"). The bank costs
-  ~0.05–0.5 s per WATO frame (about 3.5 min per WATO chunk; `--workers`
-  runs chunks in parallel).
+  segment"). The one-scan bank costs
+  ~0.05–0.5 s per WATO frame (about 3.5 min per WATO chunk); pooled over
+  5 frames each way, 0.5–1.4 s a WATO frame on 32 threads (May 30 chunks:
+  6–8 min each and ~2 GB, against 2.4–3.6 h for the SciPy bank) and ~5 GB
+  on nuScenes. `--workers` runs chunks in parallel.
 - **`fusion_detector`** (`fusion_detector.enabled`): each detection_3d box with
   score ≥ 0.08 (the car's `confidence_threshold`), outside the car's 2.5 m
   ego zone, of a class in `fusion_detector.class_map` (car, truck, bus,
@@ -90,7 +133,10 @@ corner sweeps):
   mapped class.
 - **`fused`**: a lidar_mos and a lifted box sharing ≥ 5 LiDAR points, ≥ 30%
   of the smaller one's, are one object (greedy, most shared first, one to one):
-  a box fit to both point sets, with the lifted class. Every other box is
+  a box fit to both point sets (the class's box fit), with the lifted class, unless that box is too
+  big for the class (size gate): then they are no pair, and the greedy match
+  may pair them otherwise. A pedestrian or bicycle pair's box is extended to
+  its class mean, as its lifted box was. Every other box is
   fused on its own, class-less if it has none, so each object either source
   found has one fused row. A fusion_detector box then joins the object it
   shares the most points with by the same rule, one to one. The matched
@@ -102,6 +148,21 @@ corner sweeps):
   `member_proposal_ids` lists the source rows. Raw low-score or unsupported
   detector proposals remain available for auditing but do not become new
   fused objects.
+
+**Box fit** (`box_fit`, `wato_common.tracking.fit_bev_box`). A car, truck or
+bus support is boxed by Zhang et al.'s L-shape fit (IV 2017) as Autoware's
+`shape_estimation` implements it: the heading, 1° apart over a quarter turn,
+that maximizes the closeness criterion (each return's squared distance to the
+nearer of the rectangle's edges on each axis, the smaller of the two, floored
+at 0.1² m² and skipped beyond 0.4² m²), then the rectangle enclosing the
+support at that heading. The car's `spatial_association` fits these classes
+by L-shape too. Any other class keeps the minimum-area rectangle. On a car
+seen from one corner, the rectangle on the L's diagonal has the same area as
+the one on its faces, so a few returns off the faces turned minimum-area
+boxes 15-60°. A one-face view (the rear only) still comes out with length and
+width swapped under either fit
+([measurements](../../docs/proposal_generation_measurements.md), "L-shape
+fit"). Step F's class-agnostic clusters keep the minimum-area rectangle.
 
 Scores are placeholders until per-source reliability is measured: lidar_mos
 `min(1, motion_score / 2)`, lifted `lift_confidence`, fused the independent
@@ -115,10 +176,12 @@ replacement, and unchanged-seed fallback. Implementation choices the paper
 does not specify are Euclidean XYZ radii in metres, `min_samples: 5` (counting
 self), and deterministic scale/input-order ties. DBSCAN expands only through
 core points; a border point does not propagate connectivity. Clusters are the
-connected components of the core graph (one sparse pass per scale, the same
-labels as ordered expansion; a test checks it against a textbook DBSCAN). The
-implementation uses the existing SciPy dependency without voxelization,
-downsampling, or temporal accumulation. Refinement uses this pipeline's already merged instance
+connected components of the core graph, the same labels as ordered expansion
+(a test checks every radius against a textbook DBSCAN). All six radii come
+from one neighbour pass (`_dbscan_kernel`, Numba, threaded): a pair is within
+a radius by cKDTree's own test, `dx²+dy²+dz² ≤ r²`, so the labels are those
+of a per-radius cKDTree implementation. No voxelization, downsampling or
+approximate distances. Refinement uses this pipeline's already merged instance
 seeds and existing synchronized multi-LiDAR frames; SAL Algorithm 1 instead
 refines per-camera masks before cross-camera fusion on a scan. These are
 adaptations, not a claim of exact SAL reproduction. Ownership follows
@@ -128,8 +191,11 @@ coverage threshold is SAL-4D Appendix A.1.1's strict IoM > 0.5; residual
 exclusive assignment and survivor-only box gates are local choices.
 Source verification,
 choices, and limitations: [design note](../../docs/research/sal_scan_cluster_refinement.md).
-It remains opt-in because a frozen nuScenes comparison reduced lifted-proposal
-precision and recall; recovered points alone did not establish a net gain.
+It remains opt-in: end to end on both nuScenes ground-truth scenes it lowers
+precision, HOTA and refined recall and more than doubles oversized lifted
+boxes. A seed no cluster matches keeps its stray returns (SAL's point-mask
+fallback), which set a box's extent ([design note](../../docs/research/sal_scan_cluster_refinement.md),
+"Against ground truth, 2026-11-25").
 
 Strict IoU cannot expand a clean seed to a cluster twice its size or larger.
 Dense chains and neighboring surfaces can still merge; matching can favor
@@ -159,7 +225,8 @@ independent-mask metadata or candidate files raises a rerun instruction.
 Chunks whose `proposals.parquet` exists are skipped unless `--force`.
 `--workers N` processes N chunks at once (chunks are independent); a chunk
 that fails doesn't stop the others, and the run then exits non-zero naming
-it. Each
+it. Each frame's bank splits the cores among the chunks running at that
+moment, so the last chunks take over the cores of those that finished. Each
 chunk gets `manifest_proposal_generation.json` (wato_common.manifest): config,
 build provenance, and hashed inputs — the per-sweep files through their
 producers' manifests and indexes. The earlier 8–21 s WATO chunk measurement
@@ -246,7 +313,9 @@ emitted or not (`lidar_verified`, `verify_status` — verified /
 iou_not_above_threshold / containment_below_threshold / no_overlap — and the
 radius, cluster, IoU, containment and size of the best-IoU passing scale, else
 of the best-IoU scale, and
-the frustum's size). The
+the frustum's size), and `n_bank_points`, the
+points the frame's bank clustered (its non-ground rows, plus the neighbours'
+static returns with `aggregate_frames`). The
 manifest records both outputs. No downstream component consumes this table.
 
 Older proposal files without `lift_seed_point_count` or `lidar_verified`
@@ -259,14 +328,26 @@ count; fused rows keep evidence on their source members.
 
 `config/proposal_generation.yaml` (single-LiDAR bags, `canonical_lidar: null`)
 and `config/proposal_generation.wato.yaml` (`canonical_lidar: lidar_cc`, as
-`lidar_preprocessing.wato.yaml`'s frame_sync; a test fails if anything else
-drifts). Every field is documented in
+`lidar_preprocessing.wato.yaml`'s frame_sync; `fusion_detector` on;
+`verification.aggregate_frames: 5`; a test fails if anything else drifts).
+`size_gate` (`max_ratio` 1.5, OpenBox's `too_big_ratio`; `class_size_m` the
+nuScenes class means, `wato_common.geometry.objects.CLASS_MEAN_SIZE_M`; null
+turns it off) is on in both, and so is `lifted.deformable` (OpenBox's
+pedestrian / bicycle cleanup in front of it; `classes: []` turns it off). The
+gate costs some nuScenes pedestrian recall, which the cleanup partly wins back
+(`docs/proposal_generation_measurements.md`, "Size gate").
+`lifted.deformable.extend_to_class_mean` (on) extends every gated box under
+those classes to the class mean: lifted, camera-classed Step F and pair boxes.
+`box_fit.closeness_classes` (car, truck, bus in both; `[]` boxes every class
+by minimum area) picks the classes that get the L-shape fit.
+The VLS-128 rig (`--profile wato_vls128`) uses the `.wato` file. Every field is documented in
 [`config.py`](src/wato_proposal_generation/config.py).
 Set `lifted.support_method: scan_clusters` to opt in. Under that method,
 `lifted.refinement.enabled: false` is an original-support ablation; it never
 substitutes largest-group filtering for rejected matches. The legacy radius
 fields are only used with `support_method: largest_group`. Ground masks are
 required for either method: proposal points remain non-ground.
-`lifted.verification` (`enabled`, `min_iou` 0.5, `min_containment` 0.8)
+`lifted.verification` (`enabled`, `min_iou` 0.5, `min_containment` 0.8,
+`aggregate_frames`, `aggregate_voxel_m` 0.1)
 needs lifting's frustum relation (`lifted_candidates`), present since
 2026-11-17; tracking's `confirmation` needs it on.

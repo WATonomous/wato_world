@@ -1,11 +1,12 @@
 """What one track is: its class, whether it is parked or moving, and whether
 it is kept.
 
-Motion is judged on the whole track (3D Auto Labeling, MS3D), not per cluster
-as Step F does: moving iff the Kalman-filtered centre moved at least
-moving_displacement_m first → last, or at least fast_displacement_m at an
-average of at least fast_speed_mps; "unknown" when the track is too short to
-tell. A track is dropped when it is both short and weak (Offline-Poly), and,
+Motion is judged on the whole track (3D Auto Labeling, MS3D) by the test Step
+F scores its clusters with (wato_common.tracking.motion, Chen et al.): moving
+iff the Kalman-filtered centre moved first → last further than the largest
+side of any of the track's boxes, which are fit to the visible points and so
+drift as the visible faces change; "unknown" when the track is too short to
+tell (3DAL judges tracks of at least 7 boxes). A track is dropped when it is both short and weak (Offline-Poly), and,
 with confirmation on, when it has too few confident instants (MS3D++'s
 retroactive labelling, `confirmed`).
 """
@@ -18,6 +19,7 @@ from typing import Optional
 import numpy as np
 
 from wato_common.artifacts.tracks import MOVING, PARKED, UNKNOWN, TrackSummary
+from wato_common.tracking import is_moving, track_motion
 from wato_tracking.config import ConfirmationConfig, FilterConfig, MotionConfig
 from wato_tracking.tracker import Observation
 
@@ -31,29 +33,18 @@ def track_class(obs: list[Observation]) -> Optional[str]:
     return max(sorted(votes), key=votes.__getitem__) if votes else None
 
 
-def net_displacement(filtered_xy: np.ndarray, endpoint_frames: int) -> float:
-    """BEV distance between the median of the first and of the last few
-    filtered centres (net, so jitter doesn't accumulate)."""
-    n = filtered_xy.shape[0]
-    if n < 2:
-        return 0.0
-    k = min(endpoint_frames, max(1, n // 2))
-    return float(
-        np.linalg.norm(np.median(filtered_xy[-k:], 0) - np.median(filtered_xy[:k], 0))
-    )
+def max_side(obs: list[Observation]) -> float:
+    """The largest side (l, w or h) of any of the track's boxes: the object's
+    size as the track saw it, which its visible-face drift stays within."""
+    return max(max(o.det.proposal.l, o.det.proposal.w, o.det.proposal.h) for o in obs)
 
 
-def motion_state(
-    n_frames: int, net_m: float, duration_s: float, cfg: MotionConfig
-) -> str:
+def motion_state(n_frames: int, motion_score: float, cfg: MotionConfig) -> str:
+    """UNKNOWN under cfg.min_frames, else MOVING iff motion_score (track_motion's)
+    passes Chen's test."""
     if n_frames < cfg.min_frames:
         return UNKNOWN
-    if net_m >= cfg.moving_displacement_m:
-        return MOVING
-    speed = net_m / max(duration_s, 1e-3)
-    if net_m >= cfg.fast_displacement_m and speed >= cfg.fast_speed_mps:
-        return MOVING
-    return PARKED
+    return MOVING if is_moving(motion_score) else PARKED
 
 
 def summarize(track_id: str, obs: list[Observation], cfg: MotionConfig) -> TrackSummary:
@@ -63,14 +54,14 @@ def summarize(track_id: str, obs: list[Observation], cfg: MotionConfig) -> Track
     measured = np.array([[o.det.proposal.cx, o.det.proposal.cy] for o in obs])
     t = [o.frame.t_ns for o in obs]
     cls = track_class(obs)
-    net = net_displacement(filtered, cfg.endpoint_frames)
+    net, score = track_motion(filtered, max_side(obs), cfg.endpoint_frames)
     var = float(np.mean(np.var(measured, axis=0)))
     return TrackSummary(
         track_id=track_id,
         n_frames=len(obs),
         first_timestamp_ns=min(t),
         last_timestamp_ns=max(t),
-        motion_state=motion_state(len(obs), net, (max(t) - min(t)) * 1e-9, cfg),
+        motion_state=motion_state(len(obs), score, cfg),
         cls=cls,
         n_strong=sum(o.det.strong for o in obs),
         n_confident=sum(o.det.confident for o in obs),

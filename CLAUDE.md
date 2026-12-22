@@ -39,7 +39,7 @@ TensorRT) on every frame, with the inputs offline allows (nuScenes' training
 frame, earlier sweeps, images at nuScenes geometry); proposal_generation has
 its sources (Step F clusters, lifted instances, detection_3d's boxes as
 `fusion_detector`, fusion; no LiDAR-only detector); tracking has a v0 (tracks
-per chunk with SimpleTrack's GIoU cost, never-terminating tracks and
+per chunk with SimpleTrack's GIoU cost within a class, never-terminating tracks and
 CenterPoint's circle NMS on vehicles, re-linked after the pass by
 Offline-Poly's STWO, then linked across chunks; a parked / moving state per
 track; appearance ReID from perception_2d's masklet descriptors built in and
@@ -47,17 +47,25 @@ off by default; MS3D++'s retroactive confirmation on LiDAR evidence, with
 proposal_generation's per-frame LiDAR verification of lifted boxes, on by
 default (bags run before them need a rerun from semantic_lifting);
 `wato_common.tracking` keeps Chen's cost as the default
-for Step F); label_refinement has a v0 (one box per parked vehicle, one size and a
+for Step F); label_refinement has a v0 (one box per parked vehicle from its
+lifted instance's returns over every frame, one size and a
 smoothed path per moving track, then SLF's box shape and heading fit per
-track to its masks and points, PyTorch on the GPU); the rest are stubs raising
+vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
+kept only within OpenBox's size gate (no learned shape space bounds it);
+pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
 NotImplementedError. Each implemented component's README is its
 reference.
 Measurements behind defaults are in `docs/*_measurements.md`; which recordings
-are usable is `docs/drive_bag_survey.md`. Scoring against ground truth: import
-it into `gt_boxes` (`src/ingest/scripts/`: nuScenes annotations from a converted
-bag, or boxes drawn in SUSTechPOINTS; or labels from
-`./watod run ingest annotate`), then run a stage's `scripts/eval_*.py`,
-which share `wato_common.eval`; the nuScenes scene is
+are usable is `docs/drive_bag_survey.md`. Scoring against ground truth: get
+it into `gt_boxes` (nuScenes annotations from a converted bag or SUSTechPOINTS
+boxes via `src/ingest/scripts/`, or labels from `./watod run ingest annotate`),
+then run a stage's `scripts/eval_*.py`, which share `wato_common.eval`. Each
+also writes the output's symptom profile (`wato_common.eval.symptoms`;
+terms in `GLOSSARY.md`): heading modulo 360° with flips (the stages' own
+tables score it modulo 180°, which hides a backwards box), false positives
+as TIDE's Dupe / Loc / Bkg, jitter, overlaps beside the ground truth's rate,
+identity switches, and a half needing no ground truth, which WATO bags get.
+The nuScenes scene is
 `NuScenes_v1_0_mini_scene_0061_0_mcap`, and the same scene ingested as two
 chunks, `NuScenes_v1_0_mini_scene_0061_2chunk`, scores a chunk seam
 (`docs/tracking_measurements.md`).
@@ -205,7 +213,9 @@ doesn't load; the trim-bag end-to-end test skips).
   rectangles, visible or not; claims ⊆ frustum); `lifted_labels` is a
   provisional unique view. Proposal generation refines
   candidates before exclusive ownership, and only surviving camera seeds
-  class motion proposals. When changing ownership or regenerating old owned
+  class motion proposals. label_refinement pools a parked track's candidate
+  claims, found through its rows' masklets (`lifted_instances.parquet`), so
+  a lifting rerun needs a rerun from proposal_generation. When changing ownership or regenerating old owned
   masks, read `docs/research/deferred_3d_mask_ownership.md` for ordering and reruns.
 - **Proposals are per frame and per source.** One `ProposalRow` per object per
   frame_sync frame, keyed on the frame's reference `sweep_id` (the canonical
@@ -227,7 +237,30 @@ doesn't load; the trim-bag end-to-end test skips).
   detector scores never promote their strength. Detector + lift is one
   camera evidence family. The WATO profile enables this supplemental
   policy; older geometry-replacement measurements describe a different policy.
-  Lifted support has opt-in full non-ground scan-cluster matching. When changing
+  A lifted or pair box of a car, truck or bus is fit by Zhang et al.'s
+  L-shape closeness criterion as Autoware implements it (`box_fit`,
+  `fit_bev_box(..., "closeness")`; label_refinement's parked pool too), any
+  other by the minimum-area rectangle, which ties a car's L view with its
+  diagonal; Step F keeps minimum area.
+  Every box fit to points under a camera class (lifted, a camera-classed
+  Step F box, a lidar_mos + lifted pair) passes OpenBox's too-large gate
+  (`size_gate`, `wato_common.geometry.objects.ClassSizeGate`: no side over
+  1.5 × the class's nuScenes mean), or it is dropped / not paired. Nothing
+  else bounds a box: a mask's support bled onto a wall made 10–40 m "cars"
+  on the VLS-128, read as parked (the motion test scales with box size) and
+  pooled the wall in label_refinement. Pedestrians and bicycles get
+  OpenBox's deformable boxes (`lifted.deformable`, `deformable.py`): the
+  lifted support is cut to its largest HDBSCAN cluster (the `hdbscan`
+  package OpenBox calls), then open3d's statistical outlier removal (ported
+  to scipy), since bleed past a narrow mask is a large share of it; once
+  gated, every box under those classes is extended to at least the class
+  mean, on the ground at the mean height. The gate still costs some
+  nuScenes pedestrian recall
+  (`docs/proposal_generation_measurements.md`, "Size gate").
+  Lifted support has opt-in full non-ground scan-cluster matching
+  (`scan_clusters`, SAL; combinable with pooled verification): measured end
+  to end it more than doubles oversized boxes, since a seed no cluster
+  matches keeps its stray returns. When changing
   refinement or point-count evidence, read `docs/research/sal_scan_cluster_refinement.md`
   for SAL fidelity choices; tracking counts retained camera seeds separately
   from recovered geometry. Lifted rows carry `lidar_verified` with
@@ -235,8 +268,19 @@ doesn't load; the trim-bag end-to-end test skips).
   backs the instance in that frame (SAL's best-IoU scan cluster > 0.5 lying
   ≥ 0.8 inside its frustum, FGR); geometry is unchanged. A camera mask's
   visible returns are the object only if the LiDAR hit it — a car behind a
-  hedge is otherwise boxed on the hedge. When changing verification or
-  confirmation, read `docs/research/lidar_verified_lifting.md`.
+  hedge is otherwise boxed on the hedge. One scan still passes a few points
+  of hedge or sign inside a small frustum, so the WATO profile verifies on
+  CPD's multi-frame clustering (`verification.aggregate_frames: 5`; 0 on
+  nuScenes): the bank pools the 5 frames each side's static returns
+  (`~dynamic_mask`), voxel-sampled to one per 0.1 m cube as CPD's code does
+  (`aggregate_voxel_m`; the frame's rows stay whole), and is judged on the
+  frame's own rows. Without the sampling 11 VLS-128 scans need a 19–32 GiB
+  neighbour-pair list; with it 0.1–0.2 s a May 30 frame (same verdicts) and
+  3–5 s a VLS-128 frame (`--workers` splits the cores among chunks,
+  `watod pipeline` runs one chunk at a time beside the GPU lane). When changing verification or
+  confirmation, read `docs/research/lidar_verified_lifting.md`
+  ("Parking lots"; FGR's segment and MS3D++'s detector evidence were tried
+  there and removed).
 - **detection_3d keeps every box, raw and in the world.** BEVFusion's 200
   boxes per frame, whatever the score or class, keyed on the frame's
   reference `sweep_id`, with `world_T_model` per frame: thresholds, the
@@ -256,14 +300,20 @@ doesn't load; the trim-bag end-to-end test skips).
   of its chunks, so a shared-span instant can have two rows; `owned` marks the
   one its chunk labels, consumers read only owned rows, and
   `tracks.per_instant` keeps one row per instant. A track's `motion_state`
-  (moving / parked / unknown) is judged on the whole linked track
-  (`src/tracking/README.md`), not by Step F's per-cluster `motion_score`;
-  label_refinement refines it whole. With `confirmation` on (the default;
+  (moving / parked / unknown) is judged on the whole linked track, not by
+  Step F's per-cluster `motion_score`, but with Step F's test
+  (`wato_common.tracking.motion`, Chen et al.: moved further than its
+  largest box side; a fixed distance reads a parked car's visible-face drift
+  as motion; `src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
   needs `lifted.verification`), a track is kept only with enough confident
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
   vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
   and then keeps its whole life; `track_confirmation.parquet` lists every
-  judged track's evidence and decision.
+  judged track's evidence and decision. Each `tracks.parquet` row carries
+  that verdict (`confident`), and label_refinement takes a track's geometry
+  only from those frames (`frames.confident_only`): an unverified lift is
+  boxed on whatever its mask's frustum hit, often the fence or glass in front
+  of a car; its row keeps the track's path.
 - **Appearance is per masklet per image, compared by closest pair.**
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through

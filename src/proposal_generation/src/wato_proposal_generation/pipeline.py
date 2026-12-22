@@ -8,17 +8,28 @@ with ProcessedSweeps.frames on the configured canonical LiDAR):
      scan_clusters matches against the multiscale DBSCAN bank, largest_group
      retains legacy cleanup. With lifted.verification, every seeded instance
      is checked against the same bank: does a distinct LiDAR segment inside
-     its frustum back it (verification.py)?
-  2. lifted: coverage suppression, proposed exclusive 3D support, and box gates
-     against accepted owners; commit ownership only after acceptance
-     (lifted.py). Each box carries its instance's verdict (lidar_verified).
+     its frustum back it (verification.py)? With
+     lifted.verification.aggregate_frames, verification's bank also clusters
+     the neighbouring frames' static returns, voxel-sampled as CPD's
+     (frame_points.StaticNeighbours), and is judged on the frame's rows
+     (scan_refinement.build_pooled_bank); scan_clusters then refines on a
+     one-scan bank of its own.
+  2. lifted: a pedestrian's or bicycle's support cut to OpenBox's largest
+     HDBSCAN cluster and statistical inliers (deformable.py); coverage
+     suppression, proposed exclusive 3D support, and box gates (size_gate
+     first) against accepted owners; a gated pedestrian's or bicycle's box
+     extended to its class mean on the ground (here, in 3 and in 5:
+     deformable.class_box); commit ownership only after
+     acceptance (lifted.py). Each box carries its instance's verdict
+     (lidar_verified).
   3. lidar_mos: one box per gated Step F cluster, classed only by camera seed
-     points retained by the surviving 3D owners (lidar_mos.py).
+     points retained by the surviving 3D owners (lidar_mos.py); a classed box
+     too big for its class is dropped (size_gate).
   4. fusion_detector (when enabled): one row per kept detection_3d box, with
      the points inside it (detector.py).
   5. fused: one box per object, merging a lidar_mos and a lifted box that
-     share points, then the detector box that shares the object's points
-     (fusion.py).
+     share points unless their union is too big for the class (size_gate),
+     then the detector box that shares the object's points (fusion.py).
 Then every row goes to proposals.parquet (wato_common.artifacts.proposals).
 
 A missing or malformed upstream artifact stops the run rather than leaving a
@@ -29,6 +40,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import multiprocessing
 import os
 import traceback
 from concurrent.futures import ProcessPoolExecutor
@@ -61,11 +73,11 @@ from wato_common.artifacts import (
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.proposals import Proposal
-from wato_proposal_generation import detector, fusion, lidar_mos, lifted
+from wato_proposal_generation import _dbscan_kernel, detector, fusion, lidar_mos, lifted
 from wato_proposal_generation import frame_points as frame_points_mod
 from wato_proposal_generation.config import ComponentConfig
 from wato_proposal_generation.io import load_chunks, write_refinement_audit
-from wato_proposal_generation.scan_refinement import build_bank
+from wato_proposal_generation.scan_refinement import build_bank, build_pooled_bank
 from wato_proposal_generation.verification import verify
 
 log = logging.getLogger(__name__)
@@ -130,37 +142,74 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
     lifted_cfg = cfg.lifted
     verifying = lifted_cfg.verification.enabled
     n_verified = n_checked = 0
-    for frame in frames:
+    aggregate = verifying and lifted_cfg.verification.aggregate_frames > 0
+    neighbours = (
+        frame_points_mod.StaticNeighbours(
+            sweeps,
+            frames,
+            lifted_cfg.verification.aggregate_frames,
+            lifted_cfg.verification.aggregate_voxel_m,
+        )
+        if aggregate
+        else None
+    )
+    sal = lifted_cfg.support_method == "scan_clusters" and lifted_cfg.refinement.enabled
+    for index, frame in enumerate(frames):
         fp = frame_points_mod.load(bag_id, chunk_id, frame, sweeps, gated_ids)
         seeds = fp.seeds()
-        # One DBSCAN bank per frame, shared by SAL refinement and verification.
-        bank = None
-        if seeds and (
-            verifying
-            or (
-                lifted_cfg.support_method == "scan_clusters"
-                and lifted_cfg.refinement.enabled
-            )
-        ):
-            bank = build_bank(
+        # DBSCAN banks: SAL's refinement clusters the one scan (SAL App. A.1);
+        # verification clusters it too, or with CPD's pooled neighbours
+        # (aggregate_frames), and then needs a bank of its own.
+        scan_bank = verify_bank = None
+        n_bank_points = None
+        if seeds and (sal or (verifying and not aggregate)):
+            scan_bank = build_bank(
                 fp.xyz, lifted_cfg.refinement.radii_m, lifted_cfg.refinement.min_samples
             )
+            n_bank_points = fp.n
+        if seeds and aggregate:
+            # CPD's multi-frame clustering: the frame's rows first, then the
+            # neighbours' static returns; judged on the frame's rows.
+            others = neighbours.around(index)
+            verify_bank = build_pooled_bank(
+                fp.xyz,
+                others,
+                lifted_cfg.refinement.radii_m,
+                lifted_cfg.refinement.min_samples,
+            )
+            n_bank_points = fp.n + len(others)
+        elif verifying:
+            verify_bank = scan_bank
         verdicts = None
         if verifying:
             verdicts = verify(
                 {iid: s.point_indices for iid, s in seeds.items()},
                 fp.frustums(),
-                bank or [],
+                verify_bank or [],
                 fp.n,
                 lifted_cfg.verification,
             )
             n_checked += len(verdicts)
             n_verified += sum(v.verified for v in verdicts.values())
+        # verified_clusters takes the cluster a verdict names, on the bank
+        # that verdict was judged on.
         refined = lifted.refine_support(
-            fp, instances, lifted_cfg, bank=bank, verdicts=verdicts
+            fp,
+            instances,
+            lifted_cfg,
+            bank=scan_bank if sal else verify_bank,
+            verdicts=verdicts,
         )
         lifts = lifted.proposals(
-            frame, fp, ground, instances, lifted_cfg, refined, verdicts
+            frame,
+            fp,
+            ground,
+            instances,
+            lifted_cfg,
+            refined,
+            verdicts,
+            size_gate=cfg.size_gate,
+            box_fit=cfg.box_fit,
         )
         semantic = lifted.semantic_view(fp, lifts)
         mos = lidar_mos.proposals(
@@ -171,6 +220,8 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
             instances,
             shapes,
             cfg.lidar_mos,
+            size_gate=cfg.size_gate,
+            deformable=cfg.lifted.deformable,
         )
         by_id = {b.proposal.proposal_id: b.proposal for b in lifts}
         for iid, result in refined.items():
@@ -203,6 +254,7 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
                     verify_containment=v.containment if v else None,
                     n_verify_cluster_points=v.cluster_points if v else None,
                     n_frustum_points=v.frustum_points if v else None,
+                    n_bank_points=n_bank_points,
                 )
             )
         dets = detector.proposals(
@@ -224,6 +276,9 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
             add_unmatched_detector=cfg.fusion_detector.add_unmatched,
             unmatched_detector_min_score=cfg.fusion_detector.unmatched_min_score,
             unmatched_detector_min_points=cfg.fusion_detector.unmatched_min_points,
+            size_gate=cfg.size_gate,
+            deformable=cfg.lifted.deformable,
+            box_fit=cfg.box_fit,
         )
     # proposals.parquet remains the completion marker: diagnostics must exist
     # before it is written, including for instances later dropped by box gates.
@@ -338,14 +393,29 @@ def run(
             continue
         pending.append(cid)
 
+    n_procs = max(1, min(workers, len(pending)))
     worker = functools.partial(
         _chunk_worker, cfg=cfg, bag_id=bag_id, config_path=config_path
     )
-    if workers <= 1 or len(pending) <= 1:
+    if n_procs == 1:
+        _dbscan_kernel.set_threads(os.cpu_count() or 1)
         results = [worker(cid) for cid in pending]
     else:
-        log.info("running %d chunks across %d workers", len(pending), workers)
-        with ProcessPoolExecutor(max_workers=min(workers, len(pending))) as pool:
+        log.info("running %d chunks across %d workers", len(pending), n_procs)
+        # Spawned, not forked: pyarrow's threads are already running here, and
+        # after a bank in this process so is numba's OpenMP pool, which kills
+        # a forked child.
+        ctx = multiprocessing.get_context("spawn")
+        # The bank's kernels are threaded: each frame's bank splits the cores
+        # among the chunks running then, so the last chunks don't run on the
+        # share they started with while the rest of the machine idles.
+        running = ctx.Value("i", 0)
+        with ProcessPoolExecutor(
+            max_workers=n_procs,
+            mp_context=ctx,
+            initializer=_dbscan_kernel.share_cores,
+            initargs=(running,),
+        ) as pool:
             results = list(pool.map(worker, pending))
     failures = [(cid, err) for cid, ok, err in results if not ok]
     log.info(
@@ -365,13 +435,17 @@ def run(
 
 
 def _chunk_worker(
-    chunk_id: str, cfg: ComponentConfig, bag_id: str, config_path: Optional[str]
+    chunk_id: str,
+    cfg: ComponentConfig,
+    bag_id: str,
+    config_path: Optional[str],
 ) -> tuple[str, bool, str]:
     """One chunk, then its manifest. Module-scope so ProcessPoolExecutor can
     pickle it; returns (chunk_id, ok, error with traceback) so one chunk's
     failure doesn't stop the rest."""
     try:
-        process_chunk(cfg, bag_id, chunk_id)
+        with _dbscan_kernel.running_chunk():
+            process_chunk(cfg, bag_id, chunk_id)
         _write_chunk_manifest(
             bag_id, chunk_id, config_path, cfg.fusion_detector.enabled
         )

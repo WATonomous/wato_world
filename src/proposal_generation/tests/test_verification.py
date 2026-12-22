@@ -155,3 +155,88 @@ def test_a_dbscan_bank_separates_a_car_from_a_hedge_beside_it():
     )
     assert verdicts["real"].verified
     assert not verdicts["on_hedge"].verified
+
+
+# Multi-frame clustering (verification.aggregate_frames): the bank clusters
+# the frame's rows with the neighbours' static returns, judged on the frame's
+# rows (scan_refinement.restrict), with SAL's six radii and min_samples 5.
+
+SAL_RADII = (1.2488, 0.8136, 0.6952, 0.594, 0.4353, 0.3221)
+
+
+def _clump(x, y, n=5, step=0.08):
+    """A dense patch of returns (n x n, step apart) in the x-z plane at y."""
+    return np.array(
+        [[x + i * step, y, 0.3 + k * step] for i in range(n) for k in range(n)]
+    )
+
+
+def _pooled_verdict(frame_xyz, neighbour_xyz, seed, frustum):
+    from wato_proposal_generation.scan_refinement import build_pooled_bank
+
+    bank = build_pooled_bank(frame_xyz, neighbour_xyz, SAL_RADII, 5)
+    return verify({"i": seed}, {"i": frustum}, bank, len(frame_xyz), CFG)["i"]
+
+
+def _hedge_scene():
+    """This scan hit a hedge at y = 5 in clumps 3 m apart; the car mask's
+    rectangle (x in [-1, 1]) holds one clump and nothing else, and the mask
+    claims it (the car behind the hedge has no return). The neighbouring
+    scans hit the hedge between the clumps (0.2 m apart along x and z)."""
+    clumps = [_clump(x, 5.0) for x in (-9.0, -6.0, -3.0, -0.16, 3.0, 6.0, 9.0)]
+    frame = np.concatenate(clumps)
+    inside = np.flatnonzero(np.abs(frame[:, 0]) <= 1.0)
+    xs, zs = np.arange(-10.0, 10.01, 0.2), np.arange(0.2, 1.01, 0.2)
+    neighbours = np.array([[x, 5.0, z] for x in xs for z in zs])
+    return frame, inside, neighbours
+
+
+def test_one_scan_verifies_a_hedge_clump_inside_a_car_frustum():
+    """The parking-lot failure: alone, the clump is a cluster that matches the
+    seed and lies wholly inside the frustum."""
+    frame, inside, _ = _hedge_scene()
+    bank = build_bank(frame, SAL_RADII, 5)
+    v = verify({"i": inside}, {"i": inside}, bank, len(frame), CFG)["i"]
+    assert v.verified and v.containment == 1.0
+
+
+def test_pooled_scans_join_the_clump_to_the_hedge_reaching_past_the_frustum():
+    frame, inside, neighbours = _hedge_scene()
+    v = _pooled_verdict(frame, neighbours, inside, inside)
+    assert not v.verified
+    # Every scale joins all seven clumps: the seed is 1/7 of the segment.
+    assert v.status == IOU_NOT_ABOVE and v.iou == pytest.approx(1 / 7)
+    assert v.cluster_points == len(frame)  # counted on the frame's rows
+
+
+def test_pooled_scans_verify_a_car_too_sparse_for_one_scan():
+    """Four returns on a far car: noise at every scale alone (min_samples 5);
+    with the neighbours' returns on the same car they are its segment."""
+    car = np.array(
+        [[0.0, 10.0, 1.0], [0.1, 10.0, 1.0], [0.0, 10.0, 1.1], [0.1, 10.0, 1.1]]
+    )
+    rows = np.arange(4)
+    alone = verify({"i": rows}, {"i": rows}, build_bank(car, SAL_RADII, 5), 4, CFG)["i"]
+    assert (alone.verified, alone.status) == (False, NO_OVERLAP)
+    others = np.array(
+        [
+            [x, 10.0, z]
+            for x in np.arange(-1.0, 1.01, 0.15)
+            for z in np.arange(0.5, 1.51, 0.15)
+        ]
+    )
+    v = _pooled_verdict(car, others, rows, rows)
+    assert v.verified and v.iou == 1.0 and v.containment == 1.0
+    assert v.cluster_points == 4
+
+
+def test_pooled_scans_keep_a_car_and_the_hedge_in_front_apart_where_they_are_apart():
+    """A car 2 m behind the hedge, hit by this scan above it: the car's rows
+    verify against the pooled bank, the hedge clump's don't."""
+    frame, inside, neighbours = _hedge_scene()
+    car = _clump(-0.16, 7.0, n=6, step=0.1) + [0.0, 0.0, 0.5]
+    frame = np.concatenate([frame, car])
+    car_rows = np.arange(len(frame) - len(car), len(frame))
+    frustum = np.concatenate([inside, car_rows])
+    assert _pooled_verdict(frame, neighbours, car_rows, frustum).verified
+    assert not _pooled_verdict(frame, neighbours, inside, frustum).verified

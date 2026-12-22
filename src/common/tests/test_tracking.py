@@ -22,7 +22,9 @@ from wato_common.tracking import (
     giou_3d_cannot_exceed,
     iou_3d,
     iou_bev,
+    is_moving,
     points_in_box,
+    track_motion,
     wrap_heading_half_pi,
 )
 
@@ -63,6 +65,56 @@ def test_fit_bev_box_degenerate_inputs_have_floored_extents():
     line = fit_bev_box(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 2.0, 0.0]]))
     assert line.l == pytest.approx(math.sqrt(8), abs=1e-6)
     assert abs(wrap_heading_half_pi(line.heading - math.pi / 4)) < 1e-6
+
+
+def _l_view(heading, stray=(), seed=0, n=300):
+    """Two faces of a 4.5 x 1.8 m car seen from its (-x, -y) corner: its
+    right side and its rear, 2 cm range noise, turned to `heading` about the
+    origin; `stray` returns (car frame) off the faces, a mirror or a pole."""
+    rng = np.random.default_rng(seed)
+    side = np.column_stack([rng.uniform(-2.25, 2.25, n), np.full(n, -0.9)])
+    rear = np.column_stack([np.full(n // 2, -2.25), rng.uniform(-0.9, 0.9, n // 2)])
+    xy = np.vstack([side, rear]) + rng.normal(0, 0.02, (n + n // 2, 2))
+    xy = np.vstack([xy, np.reshape(stray, (-1, 2))])
+    c, s = math.cos(heading), math.sin(heading)
+    xy = xy @ np.array([[c, s], [-s, c]])
+    return np.column_stack([xy, np.full(len(xy), 0.8)])
+
+
+@pytest.mark.parametrize("heading", [0.0, 0.3, -1.2, math.pi / 2])
+def test_closeness_fit_recovers_oriented_cuboid(heading):
+    truth = _box(cx=10.0, cy=-3.0, cz=1.0, heading=wrap_heading_half_pi(heading))
+    fit = fit_bev_box(_cuboid_points(truth, n=2000), "closeness")
+    assert fit.l == pytest.approx(truth.l, abs=0.1)
+    assert fit.w == pytest.approx(truth.w, abs=0.1)
+    assert abs(wrap_heading_half_pi(fit.heading - truth.heading)) < math.radians(1)
+
+
+def test_closeness_fit_holds_an_l_view_a_stray_return_turns_minimum_area():
+    # One return 0.45 m off the far end turns the minimum-area rectangle onto
+    # the L's diagonal; the L-shape fit keeps the faces.
+    pts = _l_view(0.0, stray=[(2.45, -0.5)])
+    assert abs(math.degrees(fit_bev_box(pts).heading)) > 10
+    assert abs(math.degrees(fit_bev_box(pts, "closeness").heading)) < 1
+
+
+@pytest.mark.parametrize("heading", [0.2, 1.0, -0.7])
+def test_closeness_fit_takes_the_faces_not_the_diagonal(heading):
+    # A clean L: the minimum-area rectangle on the diagonal ties the one on
+    # the faces, so noise picks the heading; closeness has no such tie.
+    for seed in range(5):
+        fit = fit_bev_box(_l_view(heading, seed=seed), "closeness")
+        assert abs(wrap_heading_half_pi(fit.heading - heading)) < math.radians(1.5)
+        assert fit.l == pytest.approx(4.5, abs=0.1)
+
+
+def test_closeness_fit_encloses_its_points_and_rejects_unknown_criteria():
+    pts = _l_view(0.4, stray=[(1.0, 0.5)])
+    fit = fit_bev_box(pts, "closeness")
+    assert points_in_box(pts, fit, 1e-9).all()
+    assert fit_bev_box(np.array([[1.0, 2.0, 3.0]]), "closeness").l > 0
+    with pytest.raises(ValueError):
+        fit_bev_box(pts, "variance")
 
 
 def test_box_corners_3d_span_the_box():
@@ -365,3 +417,46 @@ def test_without_members_member_cost_changes_nothing():
     trk = MultiObjectTracker(member_cost=lambda det, trk: 0.0)
     trk.step(0.0, [_box(cx=0.0)])
     assert trk.step(0.1, [_box(cx=0.0, cy=0.9, l=0.3, w=1.8)]) == [1]
+
+
+def test_a_box_never_continues_a_track_of_another_class():
+    """AB3DMOT / SimpleTrack track each class on its own: a pedestrian
+    beside a truck's track starts its own track, however well it fits."""
+    trk = MultiObjectTracker(key_bonus=1.0, key_opens_shape_gates=True)
+    trk.step(0.0, [_box(cx=0.0)], classes=["truck"], keys=["k"])
+    assert trk.step(0.1, [_box(cx=0.1)], classes=["pedestrian"], keys=["k"]) == [1]
+    # A truck box nearer the pedestrian's track still goes to the truck's.
+    assert trk.step(0.2, [_box(cx=0.1)], classes=["truck"]) == [0]
+    assert [t.cls for t in trk.all_tracks()] == ["truck", "pedestrian"]
+    # Without classes the box takes the track, as before.
+    plain = MultiObjectTracker()
+    plain.step(0.0, [_box(cx=0.0)])
+    assert plain.step(0.1, [_box(cx=0.1)]) == [0]
+
+
+def test_a_class_less_track_takes_the_first_class_it_is_given():
+    trk = MultiObjectTracker()
+    trk.step(0.0, [_box(cx=0.0)], classes=[None])
+    assert trk.all_tracks()[0].cls is None
+    assert trk.step(0.1, [_box(cx=0.1)], classes=["car"]) == [0]
+    assert trk.all_tracks()[0].cls == "car"
+    assert trk.step(0.2, [_box(cx=0.2)], classes=["truck"]) == [1]
+    assert trk.step(0.3, [_box(cx=0.3)], classes=[None]) == [0]
+
+
+def test_the_class_gate_holds_against_a_member_price():
+    trk = MultiObjectTracker(member_cost=lambda det, trk: 0.0)
+    trk.step(0.0, [_box(cx=0.0)], members=[("a",)], classes=["car"])
+    assert trk.step(0.1, [_box(cx=0.1)], members=[("a",)], classes=["bus"]) == [1]
+
+
+def test_a_box_drifting_within_its_object_is_not_motion():
+    """Chen's test: a parked 4.5 m car seen rear-first, then side-on, has its
+    fitted box's centre slide 2 m along it; it moved only if further than
+    its own size."""
+    slide = np.column_stack([np.linspace(0.0, 2.0, 50), np.zeros(50)])
+    net, score = track_motion(slide, max_side_m=4.5)
+    assert net == pytest.approx(2.0, abs=0.1) and not is_moving(score)
+    drive = np.column_stack([np.linspace(0.0, 6.0, 50), np.zeros(50)])
+    assert is_moving(track_motion(drive, max_side_m=4.5)[1])
+    assert track_motion(slide[:1], 4.5) == (0.0, 0.0)

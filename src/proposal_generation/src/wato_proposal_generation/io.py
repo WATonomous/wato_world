@@ -44,6 +44,10 @@ REFINEMENT_SCHEMA = pa.schema(
         pa.field("verify_containment", pa.float64()),
         pa.field("n_verify_cluster_points", pa.int64()),
         pa.field("n_frustum_points", pa.int64()),
+        # Points the frame's DBSCAN bank clustered: the frame's non-ground
+        # rows, plus the neighbours' static returns with
+        # verification.aggregate_frames; null when no bank was built.
+        pa.field("n_bank_points", pa.int64()),
     ]
 )
 

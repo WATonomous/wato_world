@@ -2,9 +2,9 @@
 
 Per-track refinement of tracking's tracks: one box per parked vehicle from its
 points over every frame, one size, a corner anchor and a smoothed path per
-moving track (Phase 3, training-free), then SLF: a box shape fit to the
-track's camera masks and LiDAR points, which replaces the size where it
-explains the masks better. SLF runs in PyTorch on the GPU (a CPU path for
+moving track (Phase 3, training-free), then SLF: a box shape fit to a
+vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
+size where it explains the masks better. SLF runs in PyTorch on the GPU (a CPU path for
 tests and GPU-less hosts); a learned refiner (LabelFormer) and a car mesh
 prior for SLF come later. Measurements: `docs/label_refinement_measurements.md`.
 
@@ -16,31 +16,73 @@ whole, over one frame per instant (`tracks.per_instant`: the owned frame where
 both chunks of a shared span saw it), each frame against its own chunk's world
 sweeps, poses and ground grid (a parked box: its chunk with the most frames).
 
+A track's geometry comes only from its *confident* frames (`frames.confident_only`,
+on): those tracking marks `confident` in `tracks.parquet`, where Step F motion,
+a LiDAR-verified lift or a detector box backs the box. Confirmation keeps a
+confirmed track's whole life (MS3D++'s retroactive labelling, whose boxes come
+from LiDAR detectors), but a lift no LiDAR segment backs is boxed on whatever
+its mask's frustum hit first: the fence, shelter glass or railing in front of
+a car, or the wall behind a distant one. Such a frame adds no points to a
+parked box, no size, heading or path to a moving one, and is no SLF view; its
+row stays. Between confident frames it takes the track's path at its time;
+before the first or after the last, its own corner-anchored centre with the
+track's size and heading (no motion model bounds an extrapolation). A track
+with no confident frame (confirmation off) uses every frame.
+
 - **Parked vehicle** (car, truck, bus; 3D Auto Labeling's static path). Every
   frame sees the car from another side, and it doesn't move, so its points over
-  all frames are one cloud. They are gathered from each frame's non-ground
-  points inside the rectangle enclosing the track's boxes (those centred within
-  1 m of their median centre, grown by 0.3 m), deduplicated on a 5 cm grid,
-  and the largest group chained within 0.5 m is the car. One box is fit to it,
-  lowered to the ground, and used on every frame. With fewer than 30 points it
-  is refined like a moving track.
+  all frames are one cloud. They are gathered from each frame's returns
+  inside that frame's own box grown by 0.3 m (3DAL crops each frame's
+  object points by its box; one region can't fit every frame, since a parked
+  car's box centre drifts up to its size as its visible faces change), only
+  those the frame's lifted instance claims (`parked.points: lifted`: the
+  row's masklets' instance in semantic_lifting's `lifted_candidates`; 3DAL
+  segments the cropped points with a network here). Over hundreds of frames
+  in a row of parked cars, every non-ground return of the grown boxes
+  (`region`) took in the neighbours, which chained to the car: two cars came
+  out as one square box, turned 90°. A frame no lift supports (a
+  detector-only row) adds nothing. The pool is deduplicated on a 5 cm grid,
+  and the largest group chained within 0.5 m is the car. One box is fit to it
+  by Zhang et al.'s L-shape closeness criterion (`parked.fit`, as
+  proposal_generation's `box_fit`), lowered to the ground, and used on every
+  frame. With fewer than 30 points it
+  is refined like a moving track. Every confident frame's box is trusted: the
+  boxes too big for their class, which pooled a whole wall into one parked car
+  on the VLS-128 drive, are dropped before tracking (proposal_generation's
+  `size_gate`). Two opt-in gates here, both off, would apply OpenBox's
+  too-large gate again: `size_gate` distrusts frames too big for the track's
+  class (it judges boxes already lowered to the ground, and on nuScenes it
+  only removed real trucks' tall frames), and `parked.size_gate` refines a
+  track whose pooled box comes out too big as a moving one (OpenBox doesn't
+  gate its aggregated boxes)
+  ([measurements](../../docs/label_refinement_measurements.md), "Size gate").
 - **Every other track** (moving, unknown, parked pedestrians and two-wheelers:
   a standing person still moves).
   - One size: the 90th percentile of l, w, h over its denser half of frames
     (far frames see one face, so their boxes are small); the median for
     pedestrians, bicycles and motorcycles, whose high percentile is bleed.
-  - Heading from the velocity of a local linear fit over 1 s where the track
-    moves ≥ 0.5 m/s and that speed is ≥ 3 standard errors of the fit's
-    velocity, which also gives it a front (`heading_directed`); otherwise the
-    mean of its denser frames' headings, mod π. The second test rejects a
+  - One heading model per track. A frame where the track moves ≥ 0.5 m/s,
+    and that speed is ≥ 3 standard errors of a local linear fit's velocity
+    over 1 s, gives the heading from that velocity. The second test rejects a
     parked car's jitter: as its visible faces change, its box centre moves
     back and forth faster than 0.5 m/s, giving headings tens of degrees off.
+    A velocity heading obtuse to the previous one is turned by π (3DAL's
+    rule), and the front is the one most of those frames travel towards
+    (LabelFormer's majority vote), so a reversal keeps it. The track's other
+    frames take the heading interpolated in time between their moving
+    neighbours, held before the first and after the last (a vehicle turns
+    only while it moves), and the whole track is `heading_directed`. A track
+    with no such frame takes the mean of its denser frames' headings, mod π,
+    on every frame. Switching frame by frame between the two turned boxes by
+    tens of degrees and flipped their front at every switch.
   - Each frame's box is placed on the observed box's corner nearest the ego
     and extends away from it (OYSTER, CPD); along an axis the observed box
     already spans at full size, its centre is kept. A pedestrian's box keeps
     its observed centre: a person's returns surround it.
-  - Centres are smoothed by the same 1 s local linear fit;
-    `residual_smoothness` is the RMS distance it moved them. A mover's points
+  - Centres are smoothed by the same 1 s local linear fit over the confident
+    frames, a frame between them placed linearly between their smoothed
+    centres; `residual_smoothness` is the RMS distance it moved the confident
+    frames' centres. A mover's points
     are not stacked: 3DAL found aligning them by noisy boxes hurt.
 
 Every row of a track has one size. `confidence` is the median score of the
@@ -49,7 +91,13 @@ track's proposals, an uncalibrated ranking until labels calibrate it.
 ## SLF: a shape fit per track
 
 An adaptation of Segment, Lift and Fit (Li et al., ECCV 2024), with a rounded box for the shape, on
-tracks of `slf.classes` (all six classes):
+tracks of `slf.classes`: cars, trucks, buses, bicycles and motorcycles.
+Pedestrians are left out: proposal_generation's deformable boxes already
+extend each person's box to the class mean, and SLF only shrank them, which
+cost pedestrian IoU on both nuScenes scenes
+([measurements](../../docs/label_refinement_measurements.md), "SLF without
+pedestrians"). The pedestrian rules below apply only with `pedestrian` added
+back to `slf.classes`.
 
 - **Views.** The images in which one of the track's masklets has a mask, at
   the camera's pose at the image's own time; up to 16 spread over the track's
@@ -90,7 +138,13 @@ tracks of `slf.classes` (all six classes):
   pedestrian's fit is kept whatever the gain: its masks are a few pixels wide
   and its returns a sliver, and the prior gives the depth and width neither
   shows. Every kept fit needs a silhouette residual ≤ 0.8 and a median |SDF| ≤
-  0.3 m. `residual_silhouette` and `residual_lidar_fit` are the written box's
+  0.3 m, and must pass OpenBox's too-large gate (`slf.size_gate`: no side
+  over 1.5 × the class's nuScenes mean). SLF bounds a shape by its learned
+  shape space, which isn't implemented, so only `max_size_m` (20 m) bounds
+  the fit: a mask of something else stretches it there, as a storefront 95 m
+  away that YOLO called a bus did on the VLS-128 drive
+  ([measurements](../../docs/label_refinement_measurements.md), "SLF size
+  gate"). `residual_silhouette` and `residual_lidar_fit` are the written box's
   on the views, kept or not; null where SLF didn't run.
 
 Accepted positions and headings are written directly: another smoother or
@@ -113,13 +167,22 @@ tracking must have run. The bag is skipped if `refined_labels.parquet` exists
 unless `--force`. Each chunk gets `manifest_label_refinement.json`.
 `eval_refined.py` scores the owned refined boxes and the track boxes they came
 from against `gt_boxes.parquet`, side by side, each labelled instant once, in
-the chunk that owns it.
+the chunk that owns it. It also writes both sources' symptom profile
+(`wato_common.eval.symptoms`, `GLOSSARY.md`) under `symptoms`: heading modulo
+360° and flips, false positives as TIDE's Dupe / Loc / Bkg, jitter against the
+ground truth, overlapping boxes beside the ground truth's own rate, identity
+switches, and a half that needs no ground truth (track jitter, declared fronts
+and their agreement with BEVFusion, overlaps). A bag without ground truth gets
+that half only.
 
 ## Inputs and output
 
 Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.tracks`), the world sweeps
-(`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`, and
+(`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
+for the parked pool semantic_lifting's `lifted_instances.parquet` and
+`lifted_candidates` (`wato_common.artifacts.lifted_labels` /
+`lifted_candidates`), and
 for SLF perception_2d's masklets and masks (`wato_common.artifacts.masklets`),
 `frame_index.parquet` (`FrameIndex`) and `calibration.json`.
 The config's `frames.canonical_lidar` must be the one lidar_preprocessing ran

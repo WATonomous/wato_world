@@ -6,8 +6,9 @@ indices survive, including DBSCAN noise. Matching is independent per instance:
 no union, class gate, expansion cap, or exclusive-cluster allocation is added.
 
 SAL leaves min_samples, metric, backend, and ties unspecified. We use exact
-Euclidean XYZ DBSCAN, counting self, with core-only expansion. Input point
-order resolves border ties; published scale order resolves equal mask IoUs.
+Euclidean XYZ DBSCAN, counting self, with core-only expansion
+(_dbscan_kernel: every radius from one neighbour pass). Input point order
+resolves border ties; published scale order resolves equal mask IoUs.
 See docs/research/sal_scan_cluster_refinement.md for these choices and the
 adaptation from per-camera masks to this pipeline's merged instance labels.
 """
@@ -15,13 +16,10 @@ adaptation from per-camera masks to this pipeline's merged instance labels.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import chain
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
-from scipy.spatial import cKDTree
 
+from wato_proposal_generation._dbscan_kernel import multiscale_dbscan
 from wato_proposal_generation.config import ScanRefinementConfig
 
 
@@ -36,57 +34,6 @@ class RefinedMask:
     # replaced | iou_not_above_threshold | no_overlap | disabled; the separate
     # legacy adapter uses largest_group, never as a failed-match fallback.
     status: str
-
-
-def _dbscan(
-    xyz: np.ndarray, tree: cKDTree, radius_m: float, min_samples: int
-) -> np.ndarray:
-    """Standard DBSCAN as connected components of the core graph.
-
-    Counts include self. A DBSCAN cluster's cores are exactly a connected
-    component of the graph joining cores within radius_m, so components are
-    found in one sparse pass (no per-point Python expansion: on WATO frames
-    of ~13k returns the expansion loop cost ~0.1 s a scale). Borders receive
-    labels but never propagate; a sparse chain of non-core points therefore
-    cannot join two core components. Clusters are numbered by their lowest
-    core index and a border takes its lowest adjacent cluster, matching
-    ordered DBSCAN expansion over the input order.
-    """
-    core = tree.query_ball_point(xyz, radius_m, p=2, eps=0, return_length=True)
-    core = core >= min_samples
-    core_indices = np.flatnonzero(core)
-    labels = np.full(len(xyz), -1, np.int64)
-    if not core_indices.size:
-        return labels
-    core_tree = cKDTree(xyz[core_indices])
-    pairs = core_tree.query_pairs(radius_m, p=2, eps=0, output_type="ndarray")
-    n_core = len(core_indices)
-    graph = coo_matrix(
-        (np.ones(len(pairs), np.int8), (pairs[:, 0], pairs[:, 1])),
-        shape=(n_core, n_core),
-    )
-    _, component = connected_components(graph, directed=False)
-    # Renumber components by their lowest core index (expansion order).
-    _, first = np.unique(component, return_index=True)
-    rank = np.empty(len(first), np.int64)
-    rank[np.argsort(first)] = np.arange(len(first))
-    core_labels = rank[component]
-    labels[core_indices] = core_labels
-    border_indices = np.flatnonzero(~core)
-    # A non-core point has fewer than min_samples neighbors in the full scan,
-    # so these lists stay small.
-    hits = core_tree.query_ball_point(
-        xyz[border_indices], radius_m, p=2, eps=0, return_sorted=False
-    )
-    lengths = np.fromiter((len(h) for h in hits), np.int64, len(hits))
-    if lengths.any():
-        owner = np.repeat(border_indices, lengths)
-        adjacent = core_labels[np.fromiter(chain.from_iterable(hits), np.int64)]
-        lowest = np.full(len(xyz), np.iinfo(np.int64).max)
-        np.minimum.at(lowest, owner, adjacent)
-        attached = border_indices[lengths > 0]
-        labels[attached] = lowest[attached]
-    return labels
 
 
 @dataclass(frozen=True)
@@ -110,12 +57,44 @@ def build_bank(xyz: np.ndarray, radii_m: tuple[float, ...], min_samples: int) ->
     """
     if not len(xyz):
         return []
-    tree = cKDTree(xyz)
-    bank = []
-    for radius in radii_m:
-        labels = _dbscan(xyz, tree, radius, min_samples)
-        bank.append(Scale(radius, labels, np.bincount(labels[labels >= 0])))
-    return bank
+    labels = multiscale_dbscan(xyz, radii_m, min_samples)
+    return [
+        Scale(radius, row, np.bincount(row[row >= 0]))
+        for radius, row in zip(radii_m, labels)
+    ]
+
+
+def restrict(bank: Bank, n_rows: int) -> Bank:
+    """A bank built on the frame's rows followed by other scans' points
+    (CPD's multi-frame clustering), seen through the frame's own rows: each
+    scale's labels for rows [0, n_rows) and each cluster's size counted over
+    them. The other scans only decide which of the frame's returns belong
+    together; matches and frustum shares are judged on the frame's returns,
+    the only ones a seed or a frustum names. A cluster without a frame row
+    keeps its id at size 0 and is never matched (no seed row holds it)."""
+    out = []
+    for scale in bank:
+        if len(scale.labels) < n_rows:
+            raise ValueError(
+                f"bank labels {len(scale.labels)} rows, fewer than the frame's {n_rows}"
+            )
+        labels = scale.labels[:n_rows].copy()
+        sizes = np.bincount(labels[labels >= 0], minlength=len(scale.sizes))
+        out.append(Scale(scale.radius_m, labels, sizes))
+    return out
+
+
+def build_pooled_bank(
+    xyz: np.ndarray,
+    others: np.ndarray,
+    radii_m: tuple[float, ...],
+    min_samples: int,
+) -> Bank:
+    """CPD's multi-frame clustering: the bank of xyz (the frame's NON-GROUND
+    rows) pooled with other scans' points, seen through xyz's rows
+    (restrict)."""
+    pooled = np.concatenate([xyz, np.asarray(others, np.float64).reshape(-1, 3)])
+    return restrict(build_bank(pooled, radii_m, min_samples), len(xyz))
 
 
 def best_match(seed: np.ndarray, scale: Scale) -> tuple[float, int | None]:

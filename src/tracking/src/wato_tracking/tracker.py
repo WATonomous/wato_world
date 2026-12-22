@@ -5,8 +5,9 @@ GIoU, plus the cues tracking adds: independent detections match before detector
 additions, strong first within each tier, a
 shared lifted instance id lowers a pair's cost, tracks may coast until the
 chunk ends (config `association`), a low-scored detector-only box never
-starts a track (config `strong`), and, with `member_cost`, a box whose
-masklets look like a track's may continue it (appearance.py).
+starts a track (config `strong`), with `member_cost`, a box whose
+masklets look like a track's may continue it (appearance.py), and, with
+`class_consistent`, a box never continues a track of another class.
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ def run(
             can_birth=[d.can_birth for d in f.dets],
             priority=[int(d.detector_only) for d in f.dets],
             members=[d.masklets for d in f.dets] if member_cost else None,
+            classes=[d.proposal.cls for d in f.dets] if cfg.class_consistent else None,
         )
     return [
         [

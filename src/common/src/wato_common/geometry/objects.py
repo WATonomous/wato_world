@@ -10,12 +10,59 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.schemas import Box3D
+
+# Mean box size (length, width, height; metres) of each class on nuScenes:
+# CenterPoint's anchor sizes, which are within 1 % of the
+# statistical_box_size OpenBox (NeurIPS 2025) sizes and gates its lifted
+# boxes with (boxgen/configs/waymo.yaml at 987df20). One table for every
+# stage that needs a class's size: label_refinement's SLF prior and
+# ClassSizeGate.
+CLASS_MEAN_SIZE_M: dict[str, tuple[float, float, float]] = {
+    "car": (4.63, 1.97, 1.74),
+    "truck": (6.94, 2.51, 2.84),
+    "bus": (11.19, 2.94, 3.47),
+    "pedestrian": (0.73, 0.67, 1.77),
+    "bicycle": (1.70, 0.60, 1.28),
+    "motorcycle": (2.11, 0.77, 1.47),
+}
+
+
+class ClassSizeGate(BaseModel):
+    """OpenBox's too-large gate (NeurIPS 2025; boxgen/openbox_boxgen/
+    single_frame.py and deformable.py, ``too_big_ratio``): a box fit to one
+    object's points whose length, width or height exceeds ``max_ratio`` times
+    its class's mean is not that object, and OpenBox drops it. It catches a
+    camera mask's support bled onto the wall or the row of cars behind it.
+
+    Length is the box's longer BEV side and width the shorter, as OpenBox's
+    fit turns its box until it is longer than wide. The gate is applied to
+    the fit before its bottom is lowered to the ground, as OpenBox gates
+    before it snaps the bottom. A box of no class, or of a class without a
+    mean size, passes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # OpenBox's too_big_ratio. null disables the gate.
+    max_ratio: Optional[float] = Field(default=1.5, gt=0)
+    class_size_m: dict[str, tuple[float, float, float]] = Field(
+        default_factory=lambda: dict(CLASS_MEAN_SIZE_M)
+    )
+
+    def too_big(self, box: Box3D, cls: Optional[str]) -> bool:
+        if self.max_ratio is None or cls is None:
+            return False
+        mean = self.class_size_m.get(cls)
+        if mean is None:
+            return False
+        dims = (max(box.l, box.w), min(box.l, box.w), box.h)
+        return any(d > self.max_ratio * m for d, m in zip(dims, mean))
 
 
 def largest_group(xyz: np.ndarray, radius_m: float) -> np.ndarray:

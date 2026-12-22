@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+
+from wato_common.geometry.objects import CLASS_MEAN_SIZE_M, ClassSizeGate
 
 
 class FramesConfig(BaseModel):
@@ -15,19 +17,48 @@ class FramesConfig(BaseModel):
     # proposal_generation's frames.canonical_lidar): a track frame's points are
     # every sweep of its frame.
     canonical_lidar: Optional[str] = None
+    # A track's geometry comes only from its confident frames (tracking's
+    # TrackRow.confident: Step F motion, a LiDAR-verified lift or a
+    # detector box backs it): their points make a parked box, their boxes
+    # the size and heading, their centres the path, and only they are SLF
+    # views. Tracking's confirmation keeps a confirmed track's whole life
+    # (MS3D++'s retroactive labelling), whose per-frame boxes come from LiDAR
+    # detectors; a lift no LiDAR segment backs is boxed on whatever its
+    # mask's frustum hit, the fence or glass in front of a car or the wall
+    # behind a distant one. Its frames keep their rows: between confident
+    # frames they take the track's path there, before its first and after
+    # its last their own corner-anchored centre with the track's size and
+    # heading (no motion model bounds an extrapolation). A track with no
+    # confident frame (confirmation off) uses every frame.
+    confident_only: bool = True
 
 
 class ParkedConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # A parked track's points are gathered from every frame inside the
-    # rectangle enclosing all its boxes, grown by this much: each frame's box
-    # covers the face visible then, and the car doesn't move (3DAL).
-    region_margin_m: float = 0.3
-    # Only boxes centred within this of the track's median centre shape the
-    # rectangle: a parked track moved under 1 m, and one stray box (a frame
-    # where it took a neighbour's) would otherwise pull the neighbour in.
-    region_max_centre_offset_m: float = 1.0
+    # A parked track's points are each frame's points inside that frame's
+    # own box grown by this much, merged in the world (3DAL's static path
+    # crops each frame's object points by its box): each frame's box covers
+    # the face visible then, and the car doesn't move. Its boxes' centres
+    # drift up to the car's size as its visible faces change (tracking's
+    # motion test allows that), so no one region fits every frame. A frame
+    # whose box took a neighbour's points adds them only where they chain to
+    # the car (cluster_radius_m).
+    box_margin_m: float = 0.3
+    # Which of those points: "lifted", only the returns the frame's lifted
+    # instance (its row's masklets) claims (semantic_lifting's
+    # lifted_candidates), the training-free stand-in for 3DAL's foreground
+    # segmentation of the cropped points; "region", every non-ground return.
+    # Over hundreds of frames the grown boxes of a car in a row of parked
+    # cars take in its neighbours, which chain to it: the pool boxed two cars
+    # as one square and turned it 90° (docs/label_refinement_measurements.md,
+    # "Parked pool and L-shape fit"). With "lifted", a frame without a lifted
+    # instance (a detector-only row) adds no points.
+    points: Literal["lifted", "region"] = "lifted"
+    # The pooled box's fit (wato_common.tracking.fit_bev_box): "closeness",
+    # Zhang et al.'s L-shape criterion, or "area", the minimum-area rectangle,
+    # which a few returns off the car's faces turn.
+    fit: Literal["closeness", "area"] = "closeness"
     # Accumulated points are dense, so a short chain radius keeps the car and
     # leaves a neighbour parked a metre away.
     cluster_radius_m: float = 0.5
@@ -40,6 +71,16 @@ class ParkedConfig(BaseModel):
     # its neighbours' points; class-less tracks have no shape to trust.
     aggregate_classes: list[str] = Field(
         default_factory=lambda: ["car", "truck", "bus"]
+    )
+    # Opt-in (max_ratio null: off). OpenBox's too-large gate
+    # (wato_common.geometry.objects.ClassSizeGate) on the pooled box, before
+    # it is lowered to the ground, against the track's class: a pool that
+    # fails chained onto a neighbour or a wall, and the track is refined from
+    # its boxes instead (as a moving track). OpenBox gates only its per-frame
+    # fits; its aggregated static boxes are not gated
+    # (docs/label_refinement_measurements.md, "Size gate").
+    size_gate: ClassSizeGate = Field(
+        default_factory=lambda: ClassSizeGate(max_ratio=None)
     )
 
 
@@ -67,8 +108,10 @@ class MovingConfig(BaseModel):
     # on nuScenes), and growing the box away from the ego put it 0.2-0.3 m
     # behind them (docs/label_refinement_measurements.md).
     centred_classes: list[str] = Field(default_factory=lambda: ["pedestrian"])
-    # Heading from the smoothed velocity when the track moves at least this
-    # fast at that instant (VESPA's 0.5 m/s); slower, the boxes' own heading.
+    # A frame where the track moves at least this fast (VESPA's 0.5 m/s)
+    # gives the track's heading from its smoothed velocity; the track's other
+    # frames hold or interpolate it (refine.track_heading). A track with no
+    # such frame takes its boxes' own heading.
     heading_min_speed_mps: float = 0.5
     # ...and at least heading_speed_z standard errors of that velocity (the
     # local linear fit's): a speed the centres' jitter explains is no heading.
@@ -85,12 +128,15 @@ class SlfConfig(BaseModel):
     # SLF (slf.py): a box shape fit per track to its masks and LiDAR points,
     # replacing Phase 3's size where the fit passes the gates below.
     enabled: bool = True
+    # Not pedestrian: proposal_generation's deformable boxes already extend
+    # a person to the class mean, and SLF only shrank them, against the
+    # ground truth (docs/label_refinement_measurements.md, "SLF without
+    # pedestrians").
     classes: list[str] = Field(
         default_factory=lambda: [
             "car",
             "truck",
             "bus",
-            "pedestrian",
             "bicycle",
             "motorcycle",
         ]
@@ -142,14 +188,7 @@ class SlfConfig(BaseModel):
     weight_size_prior: float = 0.01
     size_prior_sigma: float = 0.25
     size_prior_m: dict[str, list[float]] = Field(
-        default_factory=lambda: {
-            "car": [4.63, 1.97, 1.74],
-            "truck": [6.94, 2.51, 2.84],
-            "bus": [11.19, 2.94, 3.47],
-            "pedestrian": [0.73, 0.67, 1.77],
-            "bicycle": [1.70, 0.60, 1.28],
-            "motorcycle": [2.11, 0.77, 1.47],
-        }
+        default_factory=lambda: {k: list(v) for k, v in CLASS_MEAN_SIZE_M.items()}
     )
     weight_offset: float = 0.01
     offset_sigma_m: float = 0.3
@@ -190,6 +229,15 @@ class SlfConfig(BaseModel):
     )
     max_residual_silhouette: float = 0.8
     max_residual_lidar_m: float = 0.3
+    # OpenBox's too-large gate (wato_common.geometry.objects.ClassSizeGate)
+    # on the fitted box, against the track's class: a fit with a side over
+    # max_ratio x the class's mean keeps Phase 3's box. SLF bounds a shape by
+    # its learned shape space, which isn't implemented here, so only
+    # max_size_m bounds the fit, and a mask of something else stretches it
+    # there: on the VLS-128 drive a storefront 95 m away that YOLO called a
+    # bus became a 20 m box. null disables it. Measurements:
+    # docs/label_refinement_measurements.md, "SLF size gate".
+    size_gate: ClassSizeGate = Field(default_factory=ClassSizeGate)
 
 
 class ComponentConfig(BaseModel):
@@ -199,6 +247,19 @@ class ComponentConfig(BaseModel):
     parked: ParkedConfig = Field(default_factory=ParkedConfig)
     moving: MovingConfig = Field(default_factory=MovingConfig)
     slf: SlfConfig = Field(default_factory=SlfConfig)
+    # Opt-in (max_ratio null: off). OpenBox's too-large gate
+    # (wato_common.geometry.objects.ClassSizeGate) on each frame's box,
+    # against the track's class: a frame whose box fails gives no points to a
+    # parked track's pool, no box to the size percentile and no SLF view; a
+    # track with no frame passing keeps every frame. The pooled box has its
+    # own gate (parked.size_gate). proposal_generation's gate already keeps
+    # such boxes out of tracks. This one judges boxes already lowered to the
+    # ground, and on nuScenes 0061 it, with the pool gate, only took real
+    # trucks' tall frames: truck IoU 0.48 -> 0.20
+    # (docs/label_refinement_measurements.md, "Size gate").
+    size_gate: ClassSizeGate = Field(
+        default_factory=lambda: ClassSizeGate(max_ratio=None)
+    )
 
 
 def load_config(path: str) -> ComponentConfig:

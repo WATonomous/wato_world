@@ -393,3 +393,140 @@ def test_verified_clusters_need_verification():
             support_method="verified_clusters",
             verification={"enabled": False},
         )
+
+
+def _aggregating(n: int, voxel_m: float = 0.0) -> ComponentConfig:
+    """Every neighbour return pooled unless voxel_m (CPD's sampling) is set."""
+    cfg = _verifying()
+    cfg.lifted.verification.aggregate_frames = n
+    cfg.lifted.verification.aggregate_voxel_m = voxel_m
+    return cfg
+
+
+def _geometry(rows):
+    return {
+        p.proposal_id: (p.cx, p.cy, p.cz, p.w, p.l, p.h, p.heading, p.cls) for p in rows
+    }
+
+
+def test_multi_frame_verification_pools_the_neighbours_and_keeps_the_boxes():
+    """aggregate_frames 1 on the two-frame chunk: each frame's bank clusters
+    its own rows with the other frame's static returns (all of them here: no
+    ground, no dynamic mask). The static cars still verify on their own rows,
+    and no box changes: verification never touches geometry."""
+    stage_chunk()
+    process_chunk(_aggregating(0), BAG, CHUNK)
+    single_rows = proposals.read(BAG, CHUNK)
+    single = {
+        (r["sweep_id"], r["instance_id"]): r
+        for r in read_rows(proposal_refinement_path(BAG, CHUNK))
+    }
+    process_chunk(_aggregating(1), BAG, CHUNK)
+    pooled_rows = proposals.read(BAG, CHUNK)
+    pooled = {
+        (r["sweep_id"], r["instance_id"]): r
+        for r in read_rows(proposal_refinement_path(BAG, CHUNK))
+    }
+    assert _geometry(pooled_rows) == _geometry(single_rows)
+    assert pooled.keys() == single.keys()
+    n_sweep = {s: lidar_points(s) for f in range(N_FRAMES) for s in _sweeps(f)}
+    for (sid, iid), r in pooled.items():
+        f = 0 if sid == sweep_id(0, "lidar_cc") else 1
+        own = sum(n_sweep[s] for s in _sweeps(f))
+        others = sum(n_sweep[s] for s in _sweeps(1 - f))
+        assert single[(sid, iid)]["n_bank_points"] == own
+        assert r["n_bank_points"] == own + others
+        assert r["lidar_verified"] is True and r["verify_containment"] == 1.0
+        # Sizes are counted on the frame's rows: never beyond the frame.
+        assert r["n_verify_cluster_points"] <= own
+
+
+def _sweeps(f):
+    return (sweep_id(f, "lidar_cc"), sweep_id(f, "lidar_ne"))
+
+
+def lidar_points(sid):
+    from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
+
+    return ProcessedSweeps.load(BAG, CHUNK).world(sid).n_points
+
+
+def test_multi_frame_verification_drops_the_other_frames_movers():
+    """Mark every return of frame 1 dynamic: frame 0's bank pools nothing
+    from it, frame 1's pools all of frame 0 (whose mask is empty)."""
+    from wato_common.artifacts import lidar_sweeps
+
+    stage_chunk()
+    for s in _sweeps(1):
+        lidar_sweeps.write_dynamic_mask(BAG, CHUNK, s, np.ones(lidar_points(s), bool))
+    process_chunk(_aggregating(1), BAG, CHUNK)
+    audit = read_rows(proposal_refinement_path(BAG, CHUNK))
+    n0 = sum(lidar_points(s) for s in _sweeps(0))
+    n1 = sum(lidar_points(s) for s in _sweeps(1))
+    for r in audit:
+        if r["sweep_id"] == sweep_id(0, "lidar_cc"):
+            assert r["n_bank_points"] == n0
+        else:
+            assert r["n_bank_points"] == n1 + n0
+
+
+def test_multi_frame_verification_voxel_samples_only_the_neighbours():
+    """CPD's voxel sampling thins the pooled neighbours, never the frame's own
+    rows (each is judged), and leaves every box as it is."""
+    from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
+    from wato_proposal_generation.frame_points import StaticNeighbours
+
+    stage_chunk()
+    process_chunk(_aggregating(1), BAG, CHUNK)
+    whole_rows = proposals.read(BAG, CHUNK)
+    process_chunk(_aggregating(1, voxel_m=0.1), BAG, CHUNK)
+    sampled_rows = proposals.read(BAG, CHUNK)
+    assert _geometry(sampled_rows) == _geometry(whole_rows)
+    sweeps = ProcessedSweeps.load(BAG, CHUNK)
+    frames = sweeps.frames("lidar_cc")
+    for r in read_rows(proposal_refinement_path(BAG, CHUNK)):
+        f = 0 if r["sweep_id"] == sweep_id(0, "lidar_cc") else 1
+        own = sum(lidar_points(s) for s in _sweeps(f))
+        others = StaticNeighbours(sweeps, frames, 1, voxel_m=0.1).around(f)
+        assert r["n_bank_points"] == own + len(others)
+        assert len(others) < sum(lidar_points(s) for s in _sweeps(1 - f))
+
+
+@pytest.mark.parametrize("method", ["scan_clusters", "largest_group"])
+def test_sal_refines_on_the_one_scan_while_verification_pools(monkeypatch, method):
+    """SAL clusters the scan alone (SAL App. A.1) even when verification
+    pools CPD's neighbours, so it gets a bank of its own; the other methods
+    are handed the verification bank (verified_clusters names its clusters),
+    the pooled one."""
+    from wato_proposal_generation import lifted
+    from wato_proposal_generation import pipeline as pipeline_mod
+
+    pooled, handed = [], []
+    real_pool, real_refine = pipeline_mod.build_pooled_bank, lifted.refine_support
+
+    def pool_spy(*args, **kwargs):
+        bank = real_pool(*args, **kwargs)
+        pooled.append(id(bank))
+        return bank
+
+    def refine_spy(fp, instances, cfg, bank=None, verdicts=None):
+        handed.append(id(bank))
+        return real_refine(fp, instances, cfg, bank=bank, verdicts=verdicts)
+
+    monkeypatch.setattr(pipeline_mod, "build_pooled_bank", pool_spy)
+    monkeypatch.setattr(lifted, "refine_support", refine_spy)
+    stage_chunk()
+    cfg = _aggregating(1)
+    cfg.lifted.support_method = method
+    process_chunk(cfg, BAG, CHUNK)
+    assert len(pooled) == len(handed) == N_FRAMES
+    # Frame by frame: both banks of a frame are alive at once (ids are
+    # reused across frames).
+    if method == "scan_clusters":
+        assert all(h != p for h, p in zip(handed, pooled))
+    else:
+        assert handed == pooled
+    for r in read_rows(proposal_refinement_path(BAG, CHUNK)):
+        f = 0 if r["sweep_id"] == sweep_id(0, "lidar_cc") else 1
+        own = sum(lidar_points(s) for s in _sweeps(f))
+        assert r["n_bank_points"] > own  # the verification bank's size

@@ -266,3 +266,30 @@ def _detect(*members):
 def test_confident_means_lidar_evidence_the_object_exists(members, confident):
     d = _detect(*members)
     assert d.confident is confident
+
+
+def test_a_box_of_another_class_starts_its_own_track():
+    """association.class_consistent: a pedestrian beside a parked truck
+    never continues the truck's track (AB3DMOT / SimpleTrack per class)."""
+    from wato_tracking import tracker
+    from wato_tracking.config import AssociationConfig
+    from wato_tracking.detections import DetFrame
+
+    truck = _det(0.0, cls="truck", pid="truck")
+    person = _det(0.3, cls="pedestrian", pid="person")
+    lidar = _det(0.1, cls=None, pid="classless")
+    run = [
+        DetFrame(0, 0, (truck,)),
+        DetFrame(1, 100_000_000, (person,)),
+        DetFrame(2, 200_000_000, (lidar,)),
+    ]
+    ids = [
+        [o.det.proposal.proposal_id for o in t]
+        for t in tracker.run(run, AssociationConfig())
+    ]
+    # The class-less box may continue either; it is nearer the truck's.
+    assert ids == [["truck", "classless"], ["person"]]
+    mixed = tracker.run(run, AssociationConfig(class_consistent=False))
+    assert [[o.det.proposal.proposal_id for o in t] for t in mixed] == [
+        ["truck", "person", "classless"]
+    ]
