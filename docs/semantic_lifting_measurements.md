@@ -247,10 +247,9 @@ relaxed).
 2-3°, NN's most clearly, and that misassigns points during lifting. A fix
 is a measured calibration supplied as data for this rig (with depth refit
 and every downstream stage rerun), not a default: the fitted rotations don't
-belong in generic code. The next measurement is independent static-scene
-correspondences across each camera's field of view. The epipolar estimates
-came from a local diagnostic that isn't in the repository;
-`calibration_audit` is.
+belong in generic code. The rotations adopted since are below. The
+epipolar estimates came from a local diagnostic that isn't in the
+repository; `calibration_audit` is.
 
 ```bash
 python -m wato_semantic_lifting.calibration_audit \
@@ -258,3 +257,45 @@ python -m wato_semantic_lifting.calibration_audit \
     --cache <dir>/cache --out <dir> [--candidate <calibration.json>] \
     [--check-min-inside 0.85]
 ```
+
+### Adopted: `calibration_rotfix_v2` (2026-11-15)
+
+This is a temporary rotation patch, not a certified calibration (its own
+`checks.notes`). The file is `calibration_rotfix_v2.json`, sha256
+`7b8eaf4c…`. It is not in the repository: it sits under the gitignored
+`data/artifacts/calibration_backend/`. Against the bag's recorded
+`/tf_static` calibration it changes camera rotations only (`ego_T_cam.R @
+Exp(rotvec)`). Positions, intrinsics and the LiDAR are unchanged:
+
+| Camera | Optical rotation vector x / y / z, ° | Source |
+|---|---|---|
+| NN, NE, EE, SE, SS, SW | as in the epipolar table above | the epipolar estimates |
+| NW | −1.40 / +1.85 / +0.95 (epipolar: −2.456 / +1.426 / −0.123) | not recorded |
+| WW | 0 | unchanged |
+
+How NW's rotation was chosen is recorded neither in the repository nor beside
+the file. The July 7 bag's `calibration.json` is this file, and its runs
+since use it (`docs/research/lidar_verified_lifting.md`,
+`docs/tracking_measurements.md`). From 2026-11-24 the car's `/tf_static`
+carries the same rotations relative to `lidar_cc` (`docs/sensor_setup.md`).
+
+**Held-out check** on `may_30_ring_road_test_5_3_with_eidos_mcap`. The file
+was built from the July 7 bag (its `calibration_version`) on 2026-11-15, and
+this recording was first prepared on 2026-11-21. Camera-independent
+objects were projected into perception_2d's masks: Step F's lidar_mos
+clusters, and BEVFusion vehicle boxes scoring ≥ 0.5. Each view's non-ground in-box points come from the
+image's first paired sweep, moved to the image's time. Containment is the
+share of the in-image points inside the best mask; IoU is that mask's box
+against the points' box. Means over 6,998 views, with a 95% bootstrap over
+2 s blocks:
+
+| | recorded | v2 | v2 − recorded |
+|---|---:|---:|---|
+| containment | 0.401 | 0.775 | +0.374 [+0.333, +0.418] |
+| box IoU | 0.302 | 0.533 | +0.232 [+0.207, +0.259] |
+
+Every changed camera improves, on lidar_mos objects alone too; WW is
+identical. The gain grows with range: +0.29 under 15 m, +0.50 beyond 30 m.
+The script and its output (`objcheck8.py`, `summ8.py`,
+`may30_v2run.parquet`) are in `pipeline_runs/may_30_ring_road_test_5_3/cal/`
+beside this checkout, not in the repository.

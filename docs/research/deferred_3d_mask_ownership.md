@@ -75,10 +75,6 @@ independent masks and deferred ownership and does not measure this change.
 
 ## Validation and remaining limits
 
-Host validation passed 544 tests across common, perception, lifting, proposals,
-tracking and label refinement, with three optional tests skipped. Ruff lint,
-formatting and whitespace checks passed for changed Python files.
-
 Regressions cover saved overlapping PNGs, a lower-scoring hypothesis that wins
 zero provisional labels, visibility filtering, bounded camera evidence,
 same-camera identity separation, candidate artifact validation, multi-scanner

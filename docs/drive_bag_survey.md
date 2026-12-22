@@ -29,8 +29,13 @@ Ingest compatibility is judged against the current code. `wato_ingest` accepts
 `Image` in `rgb8/bgr8/rgba8/bgra8` and `CompressedImage` in JPEG/PNG. It
 rejects Bayer and h264. `ingest.wato.yaml` maps the 8 `camera_pano_*` cameras
 (`ingest.wato_6cam.yaml`: the same without `ee`/`ww`)
-and the per-corner `lidar_*/velodyne_points`. It takes poses from eidos
+and, since 2026-11-13, only `/lidar_cc/velodyne_points` (the corner VLP-16s
+were ingested when this survey was made). It takes poses from eidos
 `/world_modeling/liso/odometry`.
+
+The survey covers the Drive folder as it was on 2026-10-26. Later
+recordings are not surveyed; the one the pipeline has run on is under
+"Since the survey".
 
 ## Recommended set
 
@@ -100,3 +105,12 @@ Notes:
 
   `mcap recover` (the CLI is already in the ingest image) rewrites such a
   file with a proper summary. Run it before ingesting one.
+
+## Since the survey
+
+- `pano_lidar_cc_20261124_124947` (2026-11-24): `lidar_cc` is a Velodyne
+  VLS-128 from this date, so it needs `--profile wato_vls128`
+  (`docs/lidar_preprocessing_measurements.md`, "VLS-128"). Only split `_2`
+  (218 s, 2,102 clouds) has been run, on MapAnything poses
+  (`pano_lidar_cc_20261124_124947_2_mapanything`; `docs/sensor_setup.md`,
+  "VLS-128 extrinsics").

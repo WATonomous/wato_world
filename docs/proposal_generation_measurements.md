@@ -1,17 +1,20 @@
 # proposal_generation: measurements behind the defaults
 
-The largest-group radius and runtime measurements below describe the earlier
-cleanup, which remains the default. Lifted geometry also supports opt-in
-SAL-style full non-ground scan matching;
-the algorithm, explicit assumptions, and current validation are documented in
-[sal_scan_cluster_refinement.md](research/sal_scan_cluster_refinement.md).
-The earlier radius ablation does not validate the new DBSCAN settings.
+The measurements behind proposal_generation's defaults. The behaviour itself
+is in the component README. The sections up to "Camera-overlay alignment"
+(2026-11-08) are on `sensors_2026_07_07_23_01_24_2_with_eidos_mcap`, all 11
+chunks, `proposal_generation.wato.yaml`, unless stated, as it was ingested
+then: one `lidar_cc` VLP-32C sweep plus one `lidar_ne` VLP-16 sweep a frame,
+8 pano cameras. It has been ingested with `lidar_cc` only since 2026-11-13.
+Later sections name their own bags. The largest-group radius and runtime
+figures describe `largest_group`, still the default lifted cleanup. The
+opt-in SAL scan-cluster matching, its assumptions and its validation are in
+[sal_scan_cluster_refinement.md](research/sal_scan_cluster_refinement.md);
+the radius ablation doesn't validate its DBSCAN settings.
 
-The measurements behind proposal_generation's defaults and what its first run
-produced. The behaviour itself is in the component README. Everything here is
-`sensors_2026_07_07_23_01_24_2_with_eidos_mcap` (WATO rig without `lidar_nw`:
-frames of one `lidar_cc` VLP-32C sweep plus one `lidar_ne` VLP-16 sweep; 8 pano
-cameras), all 11 chunks, `proposal_generation.wato.yaml`, unless stated.
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
 
 ## Fusion: per-frame overlap is small
 

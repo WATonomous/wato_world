@@ -52,9 +52,9 @@ LiDAR — the model sees:
   velocity; thresholds are proposal_generation's, so they change without a
   GPU re-run.
 
-On WATO (no ground truth yet), the rebuilt frame and the earlier sweeps each
-raise agreement with camera-lifted objects (0.46 against 0.40 in the car's
-frame and 0.32 with one sweep); adding the VLP-16 `lidar_ne` collapses it
+On WATO (not scored against ground truth), the rebuilt frame and the
+earlier sweeps each raise agreement with camera-lifted objects (0.46 against
+0.40 in the car's frame and 0.32 with one sweep); adding the VLP-16 `lidar_ne` collapses it
 (0.04), so `points.lidars` stays the canonical LiDAR.
 
 ## The box conventions
