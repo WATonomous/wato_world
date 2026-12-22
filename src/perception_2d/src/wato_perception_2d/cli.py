@@ -99,7 +99,7 @@ def embed_cmd(bag_id: str, chunk_id: str | None, config_path: str, force: bool) 
 
     Recomputes the appearance descriptors tracking's ReID reads from the
     masks on disk, without re-running the detector or SAM2: for a bag tracked
-    before the file existed.
+    with embeddings.enabled off, the default (this command ignores it).
     """
     from wato_perception_2d.pipeline import embed
 

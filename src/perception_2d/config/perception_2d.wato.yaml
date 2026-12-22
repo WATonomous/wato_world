@@ -230,9 +230,12 @@ depth:
 
 # One DINOv2 appearance descriptor per masklet per embedded image
 # (masklet_embeddings.npz), for `tracking`'s ReID: the patch tokens under the
-# mask, averaged (models/embeddings.py). every_k_frames: every k-th image of a
-# camera; 0 turns the pass off.
+# mask, averaged (models/embeddings.py). Off, since nothing else reads them and
+# tracking's `appearance` is off; with that on, turn this on too or run
+# `watod run perception_2d embed`, which ignores `enabled`. every_k_frames:
+# every k-th image of a camera.
 embeddings:
+  enabled: false
   model: "dinov2_vitl14"
   every_k_frames: 1
 

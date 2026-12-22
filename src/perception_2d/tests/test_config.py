@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from wato_perception_2d.config import (
+    ComponentConfig,
     MaskRefinementConfig,
     SegmentationConfig,
     load_config,
@@ -24,6 +25,17 @@ def test_wato_config_is_the_default_plus_the_ego_mask():
     assert wato["ego_mask"]["polygons"]
     del base["ego_mask"], wato["ego_mask"]
     assert wato == base
+
+
+def test_descriptors_are_opt_in():
+    # Only tracking's appearance reads them, and it is off by default.
+    for cfg in (
+        ComponentConfig(),
+        load_config(str(CONFIG_DIR / "perception_2d.yaml")),
+        load_config(str(CONFIG_DIR / "perception_2d.wato.yaml")),
+    ):
+        assert not cfg.embeddings.enabled
+        assert cfg.embeddings.every_k_frames == 1  # what `embed` runs with
 
 
 def test_invalid_correction_range_is_rejected():

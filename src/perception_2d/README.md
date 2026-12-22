@@ -30,8 +30,10 @@ WATO bags (`ingest.wato*.yaml`) take the rig's config, which adds the car's
 ego mask: `--config /ws/src/perception_2d/config/perception_2d.wato.yaml`.
 
 `embed` writes `masklet_embeddings.npz` for chunks already tracked, from their
-masks on disk, without the detector or SAM2 (minutes per chunk): for a bag
-tracked before the file existed, or after a change to the descriptor. It
+masks on disk, without the detector or SAM2 (minutes per chunk): needed before
+turning on tracking's `appearance`, since a run writes no descriptors by
+default (`embeddings.enabled`, which `embed` ignores), or after a change to
+the descriptor. It
 leaves masks, tables and the chunk's manifest as they are.
 
 A chunk whose output parquets exist is skipped. Each camera's masklets are
@@ -119,8 +121,10 @@ Three passes; depth and tracking never share VRAM:
    active mask memory and PNG writes until detector support or absent-mask
    checks end them. The existing OOM window retries still apply.
 
-3. **Embeddings** (`models/embeddings.py`), from the masks pass 2 wrote: one
-   appearance descriptor per masklet per image (every
+3. **Embeddings** (`models/embeddings.py`; `embeddings.enabled`, off by
+   default, because only tracking's `appearance` reads them and it is off; the
+   pass took 6.5-7.7 min of a 41 min WATO chunk).
+   From the masks pass 2 wrote: one appearance descriptor per masklet per image (every
    `embeddings.every_k_frames`-th image of a camera), for `tracking`'s ReID.
    The descriptor is Foreground Feature Averaging
    ([Kotar et al.](https://arxiv.org/abs/2311.00750); the code path of
@@ -132,7 +136,8 @@ Three passes; depth and tracking never share VRAM:
    ones included: tracking compares two masklets by their closest pair, which
    separates nearby same-class objects far better than a mean per masklet
    (`docs/tracking_measurements.md`, "Appearance"). The descriptors are
-   written before the tables that mark the chunk complete.
+   written before the tables that mark the chunk complete. A run with them off
+   deletes the chunk's old file, which described the masks it replaced.
 
 **One entry per image.** `frame_index` repeats an image once per sweep it is
 nearest to (~4.9× on WATO, ~1.7× on nuScenes); both passes read it through
@@ -270,7 +275,7 @@ In `data/artifacts/raw/<bag_id>/chunks/<chunk_id>/`:
 | Artifact | Owner |
 |---|---|
 | `tracklets_2d.parquet`, `detections_2d.parquet`, `masks_2d/<masklet_id>/<camera_seq:06d>.png` | `wato_common.artifacts.masklets` (consumers use `MaskletIndex`) |
-| `masklet_embeddings.npz` | `wato_common.artifacts.masklets` (`read_embeddings`): one unit-norm float16 descriptor per (masklet, embedded image), with the model and pooling that made it; absent with `embeddings.every_k_frames: 0` |
+| `masklet_embeddings.npz` | `wato_common.artifacts.masklets` (`read_embeddings`): one unit-norm float16 descriptor per (masklet, embedded image), with the model and pooling that made it; absent unless `embeddings.enabled` or `embed` wrote it |
 | `depth_2d/<cam_id>/<camera_seq:06d>.npz` | `wato_common.artifacts.depth`: a missing file means no usable depth; a 0 pixel means no measurement |
 | `manifest_perception_2d.json` | Provenance incl. pinned model revisions, hashed inputs |
 | `mask_quality/<cam_id>.json` | Perception-local mask diagnostics, only with `segmentation.mask_quality` (`mask_quality.py`) |
@@ -366,7 +371,7 @@ the host:
   tracked as a truck.
 - An object occluded for longer than `drop_lost_after_frames` comes back as a
   new masklet; only `tracking` can rejoin it, by its 3D boxes or, with
-  tracking's `appearance` on, by the descriptors.
+  tracking's `appearance` on, by the descriptors (`embed` first).
 - **Birth gate.** `untracked_area` also refuses a real car under a large mask
   of junk (sky, road) until detector support ends that mask (about a second);
   back-fill then recovers the car's earlier images. No published 2D rule

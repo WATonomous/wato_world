@@ -186,7 +186,7 @@ def test_enabled_without_descriptors_names_the_step_to_run(tmp_path, monkeypatch
     cfg = ComponentConfig()
     assert bag_appearance(cfg, "b", ["0000"]) == ({}, None)  # off by default
     cfg.appearance.enabled = True
-    with pytest.raises(FileNotFoundError, match="embed"):
+    with pytest.raises(FileNotFoundError, match="perception_2d embed --bag"):
         bag_appearance(cfg, "b", ["0000"])
 
 

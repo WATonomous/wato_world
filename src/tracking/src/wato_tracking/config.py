@@ -118,8 +118,9 @@ class AppearanceConfig(BaseModel):
     # Appearance ReID from perception_2d's masklet descriptors (appearance.py):
     # two boxes whose masklets look alike, within the association's distance
     # gate, may be one object whatever their overlap, at BoT-SORT's cost
-    # min(geometric, d_cos / 2). Needs masklet_embeddings.npz on every chunk
-    # (perception_2d, or its `embed` command on a bag tracked earlier).
+    # min(geometric, d_cos / 2). Needs masklet_embeddings.npz on every chunk,
+    # which perception_2d writes only with its embeddings.enabled or its
+    # `embed` command; tracking raises before any chunk without it.
     # Off: on the nuScenes GT scenes it changes little, because most ID
     # switches there are between two tracks alive at once, which no ReID
     # joins (docs/tracking_measurements.md).

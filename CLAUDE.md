@@ -79,7 +79,8 @@ subclass (`segmentation.dam4sam`: update spacing 2 images, SAMURAI's RAM gate),
 never by editing the vendored files. A box starts a track only past
 `tracking.birth_gate` (SAM2MOT's untracked area against tracked masks, or SAM 3's
 mask IoU), and each later birth is back-filled backwards from its prompt
-(`tracking.backfill_frames`). A third pass writes one DINOv2 appearance
+(`tracking.backfill_frames`). A third pass, off by default
+(`embeddings.enabled`, which `embed` ignores), writes one DINOv2 appearance
 descriptor per masklet per image (`masklet_embeddings.npz`, mask-pooled patch
 tokens) from the saved masks; `./watod run perception_2d embed` redoes only
 that pass. CUDA runs need SAM2's compiled `sam2._C` hole-filling kernel,
@@ -323,7 +324,9 @@ doesn't load; the trim-bag end-to-end test skips).
   `wato_common.artifacts.masklets.read_embeddings`; rows of different
   model or pooling don't compare. tracking's `appearance` (off by default)
   uses them in the re-link under a threshold calibrated on the bag's own
-  masklet pairs. When changing the descriptor, its use or the default, read
+  masklet pairs. Nothing else reads the file, so perception_2d doesn't write
+  it by default: run `embed` before turning `appearance` on, or tracking
+  raises. When changing the descriptor, its use or the default, read
   `src/tracking/README.md` ("Appearance") and the measurement behind it in
   `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
   and a tracking rerun.

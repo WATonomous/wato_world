@@ -138,9 +138,10 @@ per image, `masklet_embeddings.npz`) add what the two masklets look like:
 It is off by default because it does not pay yet on the scenes with ground
 truth: most ID switches there are between two tracks alive at once on one
 object, which no re-identification joins (`docs/tracking_measurements.md`,
-"Appearance"). A bag tracked before the descriptors existed gets them from
-`./watod run perception_2d embed --bag <bag_id>`; tracking raises without
-them. Descriptors are chunk-local like every id, so linking across chunks
+"Appearance"). perception_2d therefore doesn't write the descriptors by
+default. To turn appearance on, run `./watod run perception_2d embed --bag
+<bag_id>` first, or perception_2d with `embeddings.enabled: true`; tracking
+raises before its first chunk if any chunk has none. Descriptors are chunk-local like every id, so linking across chunks
 does not use them.
 
 ## Run

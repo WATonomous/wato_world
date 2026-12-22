@@ -262,12 +262,16 @@ class DepthConfig(BaseModel):
 
 class EmbeddingConfig(BaseModel):
     """DINOv2 appearance descriptors per masklet per embedded image, read by
-    `tracking`'s ReID (models/embeddings.py)."""
+    `tracking`'s ReID and nothing else (models/embeddings.py)."""
 
     model_config = ConfigDict(extra="allow")
 
+    # Whether a run writes them. Off while tracking's appearance is: tracking
+    # raises if it is turned on without them, and the `embed` command writes
+    # them whatever this says.
+    enabled: bool = False
     model: str = "dinov2_vitl14"
-    every_k_frames: int = 1  # every k-th image of a camera; 0: no descriptors
+    every_k_frames: int = Field(default=1, ge=1)  # every k-th image of a camera
 
 
 # Cache of {synonym(lowercased): canonical class}, keyed by prompts_path, so
