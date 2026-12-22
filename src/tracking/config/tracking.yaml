@@ -12,7 +12,10 @@ tracking:
     max_coast_s: null                # null: coast until the chunk ends (Immortal Tracker)
     instance_bonus: 1.0              # same lifted instance as the track's last box
     instance_opens_shape_gates: true # ...is held only to max_centre_dist_m
-    class_consistent: true           # never match a box to a track of another class (AB3DMOT, SimpleTrack)
+    # true: never match a box to a track of another class (AB3DMOT, SimpleTrack).
+    # Off until class is stable per track: a class flickering car / truck
+    # breaks the track (ID switches 23 -> 93 on the labelled WATO chunk).
+    class_consistent: false
 
   duplicates:                        # CenterPoint circle NMS per frame
     enabled: true

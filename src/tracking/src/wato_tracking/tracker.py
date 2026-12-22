@@ -7,7 +7,7 @@ shared lifted instance id lowers a pair's cost, tracks may coast until the
 chunk ends (config `association`), a low-scored detector-only box never
 starts a track (config `strong`), with `member_cost`, a box whose
 masklets look like a track's may continue it (appearance.py), and, with
-`class_consistent`, a box never continues a track of another class.
+`class_consistent` (off by default), a box never continues a track of another class.
 """
 
 from __future__ import annotations

@@ -39,7 +39,7 @@ TensorRT) on every frame, with the inputs offline allows (nuScenes' training
 frame, earlier sweeps, images at nuScenes geometry); proposal_generation has
 its sources (Step F clusters, lifted instances, detection_3d's boxes as
 `fusion_detector`, fusion; no LiDAR-only detector); tracking has a v0 (tracks
-per chunk with SimpleTrack's GIoU cost within a class, never-terminating tracks and
+per chunk with SimpleTrack's GIoU cost, never-terminating tracks and
 CenterPoint's circle NMS on vehicles, re-linked after the pass by
 Offline-Poly's STWO, then linked across chunks; a parked / moving state per
 track; appearance ReID from perception_2d's masklet descriptors built in and

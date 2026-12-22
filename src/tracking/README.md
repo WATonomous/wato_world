@@ -42,12 +42,16 @@ step; then the chunks' tracks are linked and judged:
   strong before weak within each tier (SimpleTrack); a box with the
   track's last key costs less; and such a box is held only to a 2 m centre
   distance, since a one-sided box's overlap swings as its visible face
-  changes. A box never continues a track of another known class
-  (`class_consistent`; AB3DMOT and SimpleTrack track each class on its own,
-  CenterPoint makes such a pair infeasible), however well it fits: a
-  pedestrian's track beside a parked truck had taken the truck's box. A
-  class-less box may continue any track, and a class-less track takes the
-  first class it is given. A missed track coasts until the chunk ends
+  changes. Class is ignored by default. With `association.class_consistent`
+  (opt-in) a box never continues a track of another known class, however well
+  it fits (AB3DMOT and SimpleTrack track each class on its own, CenterPoint
+  makes such a pair infeasible); a class-less box may continue any track, and
+  a class-less track takes the first class it is given. It exists because a
+  pedestrian's track beside a parked truck took the truck's box for 61 frames.
+  It is off because a vehicle whose class flickers between car and truck then
+  breaks at every change: ID switches 23 → 93 on the labelled WATO chunk,
+  mostly on two objects (`docs/tracking_measurements.md`, "Class gate"). Turn
+  it on once class is stable per track. A missed track coasts until the chunk ends
   (Immortal Tracker); only matched frames are output. `association.cost:
   chen` restores Chen et al.'s cost and gates, Step F's.
 - **Re-linking** (`relink.py`, Offline-Poly's STWO), after the forward pass:
