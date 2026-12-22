@@ -23,6 +23,10 @@ detection:
   #                      discovery.backend: fixed.
   #   "grounding_dino" → open-vocabulary GroundingDINO, text-prompted by the
   #                      taxonomy (or by Florence-2 discovery).
+  #   "sam3"           → SAM 3 image mode, one noun phrase per class
+  #                      (sam3.prompts). Requires discovery.backend: fixed.
+  #   "ensemble"       → each ensemble.members backend boxes every keyframe;
+  #                      a box is kept by their vote (ensemble block below).
   backend: "yolo"
 
   yolo:
@@ -42,6 +46,32 @@ detection:
       motorcycle: motorcycle
       bus: bus
       truck: truck
+
+  sam3:
+    # Pinned weights (model_registry: sam3; scripts/fetch_models.py with an HF
+    # token: facebook/sam3 is gated). Loaded by path.
+    checkpoint: "/data/models/sam3.pt"
+    score_threshold: 0.5  # query x presence score; Sam3Processor's default
+    # Taxonomy class → the noun phrase it is prompted with (one prompt each).
+    prompts:
+      car: car
+      truck: truck
+      bus: bus
+      motorcycle: motorcycle
+      bicycle: bicycle
+      pedestrian: person
+
+  ensemble:
+    # Members, each configured by its own block above. Boxes are grouped and
+    # fused as Weighted Boxes Fusion does (Solovyev et al.; highest score
+    # first, same class, IoU > iou_threshold; score-weighted mean corners,
+    # mean score); the vote is Casado-Garcia & Heras's (ECAI 2020):
+    # unanimous = every member boxed it, consensus = ceil(m/2) did,
+    # affirmative = any did. With two members only unanimous asks for
+    # agreement.
+    members: ["yolo", "sam3"]
+    vote: "unanimous"
+    iou_threshold: 0.5    # Casado-Garcia & Heras's (WBF's default is 0.55)
 
   # grounding_dino — HuggingFace checkpoint ("...-tiny" is lighter/faster).
   model: "IDEA-Research/grounding-dino-base"
@@ -139,7 +169,7 @@ tracking:
   # tracked car and a box on one car of a mask bled over two are refused at
   # any detector score:
   #   untracked_area: SAM2MOT's object addition, more than
-  #     birth_untracked_fraction (its 0.5) of the box lies outside every
+  #     birth_untracked_fraction (the paper gives no value in v1-v3, "e.g., 0.7" in v4; ours is 0.5) of the box lies outside every
   #     tracked mask;
   #   mask_iou: SAM 3's rule, SAM2's image mask for the box has IoU below
   #     birth_max_mask_iou (its 0.1) with every tracked mask (one extra image

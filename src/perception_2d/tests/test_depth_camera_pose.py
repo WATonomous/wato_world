@@ -47,7 +47,7 @@ def _run(monkeypatch, frame: CameraFrame, per_sweep=None):
     )
     ego_T_cam = np.eye(4)
     ego_T_cam[2, 3] = 1.5
-    pipeline._align_and_write_depth(
+    pipeline._align_depth(
         ComponentConfig(),
         "bag",
         "0000",
@@ -107,7 +107,7 @@ def test_depth_alignment_uses_the_raw_image_lens_model(monkeypatch):
         distortion_model="plumb_bob",
     )
     disparity = np.arange(1, 65, dtype=np.float32).reshape(8, 8)
-    pipeline._align_and_write_depth(
+    pipeline._align_depth(
         cfg, "bag", "0000", "cam_front", _frame(np.eye(4)), disparity, camera, deque()
     )
     # x/z=2, k1=.25: distorted x=4, pixel (5,2). Bare K gives (3,2).

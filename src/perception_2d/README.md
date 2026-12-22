@@ -12,7 +12,8 @@ Fetch the weights on the host first, into `${MODELS_ROOT}` (default
 `./data/models`, mounted read-only at `/data/models`):
 
 ```bash
-python3 src/perception_2d/scripts/fetch_models.py [--skip depth_anything_v2]
+python3 src/perception_2d/scripts/fetch_models.py [--skip depth_anything_v2] \
+    [--hf-token <token> | --skip sam3]    # facebook/sam3 is gated
 ```
 
 Then, after ingest and lidar_preprocessing:
@@ -21,18 +22,29 @@ Then, after ingest and lidar_preprocessing:
 ./watod run perception_2d --bag <bag_id> [--chunk <chunk_id>] [--force]
 ./watod run perception_2d viz --bag <bag_id> [--chunk <chunk_id> --cam <cam_id>]
 ./watod run perception_2d embed --bag <bag_id> [--chunk <chunk_id>] [--force]  # descriptors only
+./watod run perception_2d depth --bag <bag_id> [--chunk <chunk_id>]   # depth only
 ./watod run perception_2d ego-mask --bag <bag_id> [--config <yaml>]   # see "Ego mask"
 ./watod run perception_2d compare --bag <bag_id> --baseline <root>    # see "Comparing two runs"
 ./watod test perception_2d
 ```
 
 WATO bags (`ingest.wato*.yaml`) take the rig's config, which adds the car's
-ego mask: `--config /ws/src/perception_2d/config/perception_2d.wato.yaml`.
+ego mask and boxes with SAM 3 (`detection.backend: sam3`, "Detector backends"):
+`--config /ws/src/perception_2d/config/perception_2d.wato.yaml`.
 
 `embed` writes `masklet_embeddings.npz` for chunks already tracked, from their
 masks on disk, without the detector or SAM2 (minutes per chunk): for a bag
 tracked before the file existed, or after a change to the descriptor. It
 leaves masks, tables and the chunk's manifest as they are.
+
+`depth` reruns only the depth pass for chunks already tracked, refitting to
+the LiDAR anchors on disk (minutes per chunk): after lidar_preprocessing
+reran on a corrected calibration (`ingest freeze-calibration --from-file`,
+then `lidar_preprocessing --force`). The masks come from the images alone
+(the tracking pass reads the calibration only to skip a camera without one),
+so they stay, with tables and descriptors; each chunk's old depth maps are
+removed first (a frame whose fit fails writes none) and its manifest is
+rewritten.
 
 A chunk whose output parquets exist is skipped. Each camera's masklets are
 checkpointed, so an aborted run resumes per camera. `--force` discards those
@@ -52,7 +64,10 @@ Three passes; depth and tracking never share VRAM:
    every sweep the image matched, projected with the ego pose at the image's
    own `camera_timestamp_ns`, through the shared full-intrinsic/lens
    [camera model](../../docs/camera_geometry_contract.md). With too few anchors, a recent frame's fit is
-   reused; a frame with no usable fit is not written.
+   reused; a frame with no usable fit is not written. The CPU work runs beside
+   the GPU: the next batch decodes while DA-V2 runs, one thread fits each
+   camera's frames in order (the reuse window is sequential state), and a pool
+   compresses and writes.
 2. **Tracking.** The detector runs every `redetect_every_k` images. A box
    matching a track (box IoU with its mask bbox ≥ `iou_match_threshold`)
    **supports** it. The rest, highest score first and less repeats of a better
@@ -61,7 +76,7 @@ Three passes; depth and tracking never share VRAM:
    that keyframe (`birth_gate`):
    - `untracked_area` (default, [SAM2MOT](https://arxiv.org/abs/2504.04519)'s
      object addition): the box starts a track only if more than
-     `birth_untracked_fraction` (its 0.5) of it lies outside every tracked
+     `birth_untracked_fraction` (the paper gives no value in v1–v3 and "e.g., 0.7" in v4; ours is 0.5) of it lies outside every tracked
      mask;
    - `mask_iou` ([SAM 3](https://arxiv.org/abs/2511.16719), App. C.3): SAM2's
      image mask for the box must have IoU below `birth_max_mask_iou` (its 0.1)
@@ -143,8 +158,9 @@ at the image's own time. Every frame-counted setting counts images.
 Model loading and inference are fail-loud: a detector, SAM2, DINOv2 or DA-V2
 failure stops the run instead of leaving a camera with fewer masklets or no
 descriptors, both of which look like a finished chunk. SAM2 and the detector are
-import-checked, and the SAM2, YOLO and DINOv2 weights load-checked on the CPU,
-before each chunk's depth pass, so a missing checkpoint fails in seconds.
+import-checked, the SAM2, YOLO and DINOv2 weights load-checked on the CPU and
+SAM 3's checkpoint checked to exist, before each chunk's depth pass, so a
+missing checkpoint fails in seconds.
 
 ## Mask propagation backend
 
@@ -241,15 +257,40 @@ python3 /ws/src/perception_2d/scripts/diagnose_masks.py \
 
 ## Detector backends
 
-`detection.backend` picks the box source; both return the same boxes:
+`detection.backend` picks the box source; each returns the same kind of boxes:
 
-- **`yolo`** (default): Ultralytics YOLO26-x, COCO weights, closed-set.
+- **`yolo`** (default; `perception_2d.wato.yaml` uses `sam3`): Ultralytics
+  YOLO26-x, COCO weights, closed-set.
   `detection.yolo.class_map` maps COCO onto the taxonomy; a taxonomy class
   nothing maps to is never detected (logged at startup). It needs
   `discovery.backend: fixed`. AGPL-3.0.
 - **`grounding_dino`**: open-vocabulary, text-prompted by the taxonomy or by
   Florence-2 discovery (`discovery.backend: florence2`). Its scores depend on
   which other words share the prompt.
+- **`sam3`**: SAM 3's image mode (`models/sam3_detector.py`), one noun phrase
+  per taxonomy class (`detection.sam3.prompts`; `pedestrian` is prompted as
+  `person`) on one image encoding per keyframe, a box kept at score (query ×
+  presence) ≥ `score_threshold` (0.5, its processor's default); bfloat16 as
+  Meta's example runs it. It needs `discovery.backend: fixed`. On the Nov 24
+  WATO drive it boxes the real vehicles YOLO does and almost none of the junk
+  YOLO started tracks on (bins, a tire, sign bases, a storefront as `bus`), but
+  starts its own on container-sized things (storage containers and a dumpster
+  as `truck`, dark garage openings as `car`, scored 0.51–0.60): the labels
+  carry about as many false instants, in fewer tracks. It takes ~13× YOLO's
+  time per keyframe; its weights (`facebook/sam3`) are gated
+  ([measurements](../../docs/perception_2d_measurements.md), "Detector" and
+  "`detection.backend: sam3` end to end").
+  SAM 3's own video tracker is not used: SAM2 / DAM4SAM tracks its boxes.
+- **`ensemble`**: every `detection.ensemble.members` backend (YOLO and SAM 3
+  by default, each with its own block and score threshold) boxes each
+  keyframe, and a box is kept by a vote over the members that found it
+  (`models/ensemble.py`). Boxes are grouped and fused as Weighted Boxes
+  Fusion does (highest score first, same class, IoU > `iou_threshold`, 0.5;
+  score-weighted mean corners, mean score), and the vote is Casado-García &
+  Heras's: `unanimous` (all members; with two, the only vote that asks for
+  agreement), `consensus` (⌈m/2⌉) or `affirmative` (any). Why: on the Nov 24
+  drive YOLO's and SAM 3's junk are disjoint, and the real vehicles are
+  boxed by both. It costs both detectors' time.
 
 The taxonomy is the six classes COCO covers: car, truck, bus, motorcycle,
 bicycle, pedestrian. Traffic cones and barriers are left out: COCO has neither,
