@@ -36,15 +36,17 @@ class AssociationConfig(BaseModel):
     # the shape gates (or the GIoU gate) exist to stop jumps to a neighbour,
     # which the shared identity already rules out.
     instance_opens_shape_gates: bool = True
-    # A box is never matched to a track of another known class, whatever its
-    # cost, instance or appearance: AB3DMOT and SimpleTrack track each class
+    # Opt-in: a box is never matched to a track of another known class, whatever
+    # its cost, instance or appearance: AB3DMOT and SimpleTrack track each class
     # on its own, and CenterPoint's tracker makes a pair of different classes
     # infeasible. A class-less box (lidar_mos only) may continue any track,
     # and a class-less track takes the first class it is given. Without it, a
     # pedestrian's track beside a parked truck took the truck's box for 61
     # frames on the VLS-128 drive (docs/tracking_measurements.md, "Class
-    # gate").
-    class_consistent: bool = True
+    # gate"). Off because the class flickers per frame upstream: on the
+    # labelled WATO chunk it broke tracks whose class alternates car / truck
+    # (ID switches 23 -> 93). Turn it on once class is stable per track.
+    class_consistent: bool = False
 
 
 class DuplicateGroup(BaseModel):

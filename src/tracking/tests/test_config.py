@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from wato_tracking.config import ConfirmationConfig, load_config
+from wato_tracking.config import AssociationConfig, ConfirmationConfig, load_config
 
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "tracking.yaml"
 
@@ -19,6 +19,13 @@ def test_the_shipped_config_loads_with_confirmation_on_at_ms3d_counts():
         c.min_confident_other,
     ) == (7, 3, 1)
     assert c == ConfirmationConfig()
+
+
+def test_the_association_class_gate_is_opt_in():
+    # A flickering upstream class breaks tracks (docs/tracking_measurements.md,
+    # "Class gate"); the YAML and the model default must agree on it.
+    assert load_config(str(CONFIG)).association.class_consistent is False
+    assert AssociationConfig().class_consistent is False
 
 
 @pytest.mark.parametrize(

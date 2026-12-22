@@ -285,11 +285,12 @@ def test_a_box_of_another_class_starts_its_own_track():
     ]
     ids = [
         [o.det.proposal.proposal_id for o in t]
-        for t in tracker.run(run, AssociationConfig())
+        for t in tracker.run(run, AssociationConfig(class_consistent=True))
     ]
     # The class-less box may continue either; it is nearer the truck's.
     assert ids == [["truck", "classless"], ["person"]]
-    mixed = tracker.run(run, AssociationConfig(class_consistent=False))
+    # Off by default: class doesn't bar a match.
+    mixed = tracker.run(run, AssociationConfig())
     assert [[o.det.proposal.proposal_id for o in t] for t in mixed] == [
         ["truck", "person", "classless"]
     ]

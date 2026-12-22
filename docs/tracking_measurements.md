@@ -531,7 +531,8 @@ them, a pedestrian's track beside a parked truck took the truck's lifted
 box for 61 frames. Its class voted pedestrian, and it was refined at
 7.0 × 3.4 × 4.2 m.
 
-`association.class_consistent` (on) never matches a box to a track of
+`association.class_consistent` (on when this was measured, off since
+2026-12-22: last part of this section) never matches a box to a track of
 another known class, the per-class association of AB3DMOT and SimpleTrack
 (one tracker per class) and of CenterPoint (a pair of different classes is
 infeasible). A class-less box (lidar_mos only) may continue any track, and
@@ -568,3 +569,16 @@ doesn't compare classes. The truck and the pedestrian beside it are now two
 tracks. The pedestrian (188 frames) has no LiDAR-verified frame of its own,
 so confirmation drops it: the old track's 32 confident frames were all
 the truck's.
+
+**Off by default since 2026-12-22.** On the one labelled WATO chunk
+(2026-07-07 bag, chunk 0005: 28 s, 45 objects, 43 of them cars, 5,804 scored
+boxes; refined labels, SLF off, 2 m matching) the gate takes ID switches from
+23 to 93 and AssA from 0.773 to 0.750. Recall is unchanged at 86.7% and
+IoU ≥ 0.5 moves −0.2 points [−0.6, 0.0]. Most of the added switches are two
+objects whose class alternates between car and truck from frame to frame: each
+change ends the track. nuScenes didn't show it, having few such objects.
+
+The case the gate was written for, a pedestrian's track taking a parked
+truck's box, is therefore possible again. The labelled chunk has no
+pedestrians, so it doesn't measure that side. Turn the gate back on once each
+track's class is stable before association.
