@@ -13,6 +13,14 @@ it came from. One visualization_msgs/MarkerArray topic per layer that exists:
   /wato_world/refined_labels           label_refinement's boxes, coloured by
                                        class, with an arrow where the heading
                                        has a front
+  /wato_world/gt_boxes/<source>        imported ground truth (gt_boxes), one
+                                       topic per source (annotator, ...);
+                                       coloured by class, ignore regions
+                                       grey, with an arrow at the front
+
+gt_boxes rows carry a time, not a sweep: each is drawn at the frame with
+that reference time, so only labels on the pipeline's frames are drawn (the
+annotator labels exactly those; nuScenes keyframes are frames too).
 
 One message per frame and layer: a DELETEALL per namespace, then a
 translucent CUBE ("boxes"), a TEXT_VIEW_FACING label ("labels") and, for a
@@ -84,8 +92,16 @@ from wato_common.artifact_store import (
     chunks_index_path,
     local_path,
 )
-from wato_common.artifacts import depth, masklets, proposals, refined_labels, tracks
+from wato_common.artifacts import (
+    depth,
+    gt_boxes,
+    masklets,
+    proposals,
+    refined_labels,
+    tracks,
+)
 from wato_common.artifacts.calibration import Calibration
+from wato_common.artifacts.gt_boxes import GtBox
 from wato_common.artifacts.proposals import Proposal
 from wato_common.artifacts.refined_labels import RefinedBox
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
@@ -99,6 +115,7 @@ from wato_ingest.inputs.trim import resolve_mcap_file, topic_regex
 TOPIC_ROOT = "/wato_world/"
 TRACKS = "tracks"
 REFINED = "refined_labels"
+GT = "gt_boxes"
 MARKER_ARRAY = "visualization_msgs/msg/MarkerArray"
 COMPRESSED_IMAGE = "sensor_msgs/msg/CompressedImage"
 JPEG_FORMAT = "rgb8; jpeg compressed bgr8"  # image_transport's, as WATO records
@@ -171,6 +188,10 @@ def topic(layer: str) -> str:
 
 def proposal_layer(provenance: str) -> str:
     return f"proposals/{provenance}"
+
+
+def gt_layer(source: str) -> str:
+    return f"{GT}/{source}"
 
 
 def class_rgb(cls: Optional[str]) -> tuple[float, float, float]:
@@ -284,6 +305,38 @@ def refined_items(rows: list[RefinedBox]) -> list[Drawn]:
     ]
 
 
+def gt_items(rows: list[GtBox], sweep_at: dict[int, int]) -> list[Drawn]:
+    """Each ground-truth box at the frame whose reference time is its
+    timestamp (sweep_at: reference time -> sweep_id); a box at no frame's
+    time is left out."""
+    out = []
+    for g in rows:
+        if g.timestamp_ns not in sweep_at:
+            continue
+        flags = " ".join(
+            x
+            for x in (
+                g.motion_state or "",
+                f"vis={g.visibility}" if g.visibility is not None else "",
+                "unsure" if g.unsure else "",
+            )
+            if x
+        )
+        out.append(
+            Drawn(
+                layer=gt_layer(g.source),
+                sweep_id=sweep_at[g.timestamp_ns],
+                t_ns=g.timestamp_ns,
+                box=box_of(g),
+                text=f"{g.instance_id} {g.source_class}\n{flags}".rstrip(),
+                rgb=UNCLASSED_RGB if g.ignore_region else class_rgb(g.cls),
+                directed=not g.ignore_region,
+                key=g.instance_id,
+            )
+        )
+    return out
+
+
 def chunk_frames(
     chunk_id: str,
     items: list[Drawn],
@@ -337,8 +390,8 @@ def chunk_windows(
 
 def load_frames(bag_id: str, chunk_id: Optional[str] = None) -> list[DebugFrame]:
     """The bag's frames with every layer that exists (proposals, tracks,
-    refined labels), each instant from the chunk that owns it, or every frame
-    of chunk_id."""
+    refined labels, ground truth), each instant from the chunk that owns it,
+    or every frame of chunk_id."""
     windows = chunk_windows(bag_id, chunk_id)
     wanted = list(windows)
     missing = [c for c in wanted if not proposals.exists(bag_id, c)]
@@ -360,10 +413,24 @@ def load_frames(bag_id: str, chunk_id: Optional[str] = None) -> list[DebugFrame]
         for d, r in zip(refined_items(rows), rows):
             if r.chunk_id in items:
                 items[r.chunk_id].append(d)
+    if gt_boxes.exists(bag_id):
+        rows = gt_boxes.read(bag_id)
+        for c in wanted:
+            sweep_at = {d.t_ns: d.sweep_id for d in items[c]}
+            lo, hi = windows[c]
+            items[c] += gt_items(
+                [g for g in rows if lo <= g.timestamp_ns < hi], sweep_at
+            )
     present = {d.layer for ds in items.values() for d in ds}
-    layers = [
-        proposal_layer(p) for p in proposals.PROVENANCES if proposal_layer(p) in present
-    ] + [layer for layer in (TRACKS, REFINED) if layer in present]
+    layers = (
+        [
+            proposal_layer(p)
+            for p in proposals.PROVENANCES
+            if proposal_layer(p) in present
+        ]
+        + [layer for layer in (TRACKS, REFINED) if layer in present]
+        + [gt_layer(s) for s in gt_boxes.SOURCES if gt_layer(s) in present]
+    )
     out: list[DebugFrame] = []
     for c in wanted:
         out += chunk_frames(c, items[c], PoseLookup.load(bag_id, c), windows[c], layers)

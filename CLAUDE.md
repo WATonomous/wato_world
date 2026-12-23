@@ -412,7 +412,8 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `--static-topic`, or there is no common window.
 - **`debug-bag` (ingest) merges the bag's boxes into a copy of the source bag**
   as `visualization_msgs/MarkerArray` topics (`/wato_world/proposals/<provenance>`,
-  `/wato_world/tracks`, `/wato_world/refined_labels`), in the ego frame at
+  `/wato_world/tracks`, `/wato_world/refined_labels`,
+  `/wato_world/gt_boxes/<source>`: the annotator's after `export-labels`), in the ego frame at
   each frame's reference time (the bag has no usable TF for the pipeline's
   world frame); each instant from the chunk that owns it, or one `--chunk`
   over its decoded window. `--masks` / `--depth` add perception_2d's masklets
