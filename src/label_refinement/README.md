@@ -2,9 +2,9 @@
 
 Per-track refinement of tracking's tracks: one box per parked vehicle from its
 points over every frame, one size, a corner anchor and a smoothed path per
-moving track (Phase 3, training-free), then SLF: a box shape fit to a
-vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
-size where it explains the masks better. SLF runs in PyTorch on the GPU (a CPU path for
+moving track (Phase 3, training-free). SLF, off by default, is a box shape fit
+to a vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
+size where it explains the masks better. It runs in PyTorch on the GPU (a CPU path for
 tests and GPU-less hosts); a learned refiner (LabelFormer) and a car mesh
 prior for SLF come later. Measurements: `docs/label_refinement_measurements.md`.
 
@@ -98,6 +98,16 @@ Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.
 
 ## SLF: a shape fit per track
+
+**Off by default** (`slf.enabled: false`). A fit is kept only if it explains the
+masks better than Phase 3's box by `min_silhouette_gain` 0.15, and the true
+boxes don't pass that: on the labelled WATO chunk the hand-labelled boxes'
+silhouette residual is 0.38 against 0.36 for Phase 3's, and 1 of 42 gains
+0.15. So few fits are kept, and passing says little about a fit. It comes back
+on when labelled boxes score clearly better on the acceptance measure than the
+boxes they would replace
+([measurements](../../docs/label_refinement_measurements.md), "SLF off by
+default"). With `slf.enabled: true` it works as follows.
 
 An adaptation of Segment, Lift and Fit (Li et al., ECCV 2024), with a rounded box for the shape, on
 tracks of `slf.classes`: cars, trucks, buses, bicycles and motorcycles.
@@ -206,5 +216,5 @@ its points), `percentile` or `slf`.
 
 Configuration: `config/label_refinement.yaml` and `.wato.yaml` (the canonical
 LiDAR only; a test fails on any other drift); every field is documented in
-[`config.py`](src/wato_label_refinement/config.py). `slf.enabled: false` gives
-Phase 3 alone; `slf.device` picks the GPU (`auto`) or the CPU.
+[`config.py`](src/wato_label_refinement/config.py). `slf.enabled: true` adds
+SLF to Phase 3; `slf.device` picks the GPU (`auto`) or the CPU.

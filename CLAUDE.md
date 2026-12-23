@@ -49,9 +49,10 @@ default (bags run before them need a rerun from semantic_lifting);
 `wato_common.tracking` keeps Chen's cost as the default
 for Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
-smoothed path per moving track, then SLF's box shape and heading fit per
-vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
-kept only within OpenBox's size gate (no learned shape space bounds it);
+smoothed path per moving track; SLF's box shape and heading fit per vehicle
+or two-wheeler track to its masks and points, PyTorch on the GPU, is off by
+default until its acceptance test ranks labelled boxes above the current ones:
+`docs/label_refinement_measurements.md`, "SLF off by default");
 pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
 NotImplementedError. Each implemented component's README is its
 reference.

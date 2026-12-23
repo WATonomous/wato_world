@@ -29,7 +29,7 @@ label_refinement:
     smooth_window_s: 1.0
 
   slf:                           # a box shape fit per track to its masks and points
-    enabled: true
+    enabled: false               # its acceptance test turns down the truth too (README, "SLF")
     classes: [car, truck, bus, bicycle, motorcycle]  # not pedestrian: deformable boxes size them (config.py)
     device: auto                 # CUDA if torch sees a GPU, else CPU
     max_views: 16                # images with the track's mask, spread over its life

@@ -437,7 +437,7 @@ def _stage_camera():
 def test_slf_gives_the_mover_the_width_its_lidar_never_saw():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
     _stage_camera()
-    run(ComponentConfig(), bag_id=BAG)
+    run(ComponentConfig(slf=SlfConfig(enabled=True)), bag_id=BAG)
     moving = [b for b in refined_labels.read(BAG) if b.track_id == "0000-1"]
     m = moving[N // 2]
     # Phase 3 left it 0.3 m wide (no frame saw more than the near side).

@@ -20,3 +20,10 @@ def test_wato_profile_is_the_default_with_the_rigs_canonical_lidar():
     assert wato.frames.canonical_lidar == "lidar_cc"
     assert wato.model_copy(update={"frames": default.frames}) == default
     assert default == ComponentConfig()
+
+
+def test_slf_is_off_until_its_acceptance_test_ranks_true_boxes_first():
+    for name in ("label_refinement.yaml", "label_refinement.wato.yaml"):
+        assert not load_config(str(CONFIG_DIR / name)).slf.enabled
+    on = ComponentConfig.model_validate({"slf": {"enabled": True}})
+    assert on.slf.enabled and on.slf.classes
