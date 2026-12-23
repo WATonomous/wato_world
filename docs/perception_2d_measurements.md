@@ -17,6 +17,236 @@ pano camera at 1280×1024; timings are on an RTX 5070 Ti.
   tracks it for the rest of the clip (a 161-frame masklet on the debug clip).
   GroundingDINO did not fire on it.
 
+## Detector: COCO YOLO vs nuImages R-CNNs, YOLOE and SAM 3 (2026-11-26/27)
+
+The Nov 24 VLS-128 drive (`pano_lidar_cc_20261124_124947_2`) with the shipped
+config. Its odd-shaped output vehicles traced back to their masklets, hand
+labelled from contact sheets (one reviewer):
+
+- 7 junk objects that YOLO started a car / truck / bus track on: garbage
+  bins, a tire, a concrete lump, a dark post, a sign board, a black sign base,
+  and a storefront ~95 m away with display cars under its canopy, called a
+  `bus` (Nov 24 track 0002-86);
+- 12 real vehicles that are hard to see (behind a fence, shelter glass or a
+  railing, a roof over the car ahead, 80-160 m away);
+- 8 real vehicles in clear view.
+
+Detectors: YOLO26-x through `models/yolo_detector.py` (the pipeline's call,
+`conf` 0.25); mmdetection3d's nuImages Cascade Mask R-CNN R-50
+(COCO-20e, 52.8 nuImages box AP) and HTC X-101-64x4d DCN (57.3), run in
+mmdet 3.3 / mmcv 2.1 with mmdetection3d's nuImages test scale (1600, 900);
+YOLOE-26x-seg (Ultralytics 8.4, `set_classes` with the taxonomy: car, truck,
+bus, motorcycle, bicycle, person; MobileCLIP2 text encoder; imgsz 1280); and
+SAM 3 image mode (facebookresearch/sam3 at 31cb7e6, `facebook/sam3` at
+3c879f3, one text prompt per class as above, its 1008 px square input,
+bfloat16 as its example runs it; score = query × presence).
+A detection supports a mask when a vehicle box (car, truck, bus; nuImages
+also trailer, construction vehicle) has IoU ≥ 0.5 with the mask's bounding
+box (`iou_match_threshold`). Scripts and outputs were in the session
+scratchpad, not the repo.
+
+Every other image of each masklet (the keyframes; share of them boxed,
+mean over masklets, and the worst masklet):
+
+| | YOLO @0.25 | Cascade @0.3 | HTC @0.3 | YOLO ∪ HTC | YOLOE @0.25 | SAM 3 @0.5 |
+|---|---|---|---|---|---|---|
+| junk | 0.04 | 0.03 | 0.04 | 0.07 | 0.10 | 0.01 |
+| junk objects ever boxed (all images, IoU ≥ 0.3) | 7 / 7 | | 4 / 7 | | 4 / 7 | 1 / 7 |
+| hard vehicles | 0.80 (worst 0.04) | 0.67 | 0.75 (worst 0.00) | 0.92 (worst 0.74) | 0.66 | 0.79 (worst 0.00) |
+| clear vehicles | 0.91 | 0.91 | 0.88 | 0.93 | 0.74 (worst 0.00) | 0.91 |
+| ms / image (RTX 4090) | 35 | 47 | 113 | | 35 | ~450 (6 prompts) |
+
+On nuScenes (both GT scenes, the 6 cameras at the 79 annotated instants, 460
+images): the ground-truth 3D boxes projected at each image's pose (hull of
+the corners), a target if the frame's LiDAR has a return inside it (the
+devkit's filter); out-of-taxonomy classes (barriers, cones, construction
+vehicles) and boxes without a return are ignore regions. Projected hulls are
+looser than the visible object and many targets are mostly occluded, so
+absolute scores are low for every detector; IoU ≥ 0.3:
+
+| AP50 (IoU ≥ 0.3) | vehicle | car | truck | bus | pedestrian | two-wheeler |
+|---|---|---|---|---|---|---|
+| YOLO26-x | 0.53 | 0.45 | 0.63 | 0.79 | 0.39 | 0.12 |
+| YOLOE-26x | 0.45 | 0.33 | 0.59 | 0.80 | 0.26 | 0.14 |
+| SAM 3 | 0.58 | 0.51 | 0.70 | 0.87 | 0.37 | 0.17 |
+| HTC (nuImages, in-domain) | 0.57 | 0.55 | 0.77 | 0.78 | 0.48 | 0.20 |
+
+At the operating thresholds SAM 3 @0.5 has YOLO @0.25's vehicle precision
+(0.40) with more recall (0.72 vs 0.70) and 1.7 vs 1.6 false boxes an image.
+
+- **Junk lives on the keep-alive, not on repeated boxes.** YOLO boxes each
+  junk object in 1-4 of its 21-81 images (all images, mask IoU ≥ 0.3), at
+  0.31-0.48 except the sign board. That is enough to start a track, and
+  `support_min_area` (1%) exempts these small masks from losing keep-alive,
+  so they last 20-80 frames.
+- **nuImages rejects some junk, not all.** HTC never boxes the tire, the
+  lump or the post; it boxes the sign base (≤ 0.56), the grey structure
+  (bus 0.66, the storefront), the sign board and, in one frame, a car-like
+  shape at the image edge beside the bins (0.93).
+- **The two miss different vehicles.** HTC finds the 160 m truck in 81% of
+  keyframes (YOLO 4%) and misses the car whose roof shows over the car ahead
+  (0% vs 96%: its boxes don't match the visible part). On 160 random images
+  both give ~4.9 vehicle boxes per image; of 30 sampled boxes only YOLO gave,
+  about 10 are the ego rack (dropped by the ego mask) and most others small
+  distant cars on the road; of 30 only HTC gave, most are parked or
+  partly hidden cars behind fences, about 6 junk (a hedge, a porch, blurs).
+- **YOLOE is worse than YOLO** on both: fewer vehicles and pedestrians on
+  nuScenes, one clear WATO car never boxed, and the storefront a `bus` in 19
+  of its 23 images (YOLO 4).
+- **SAM 3 rejects the junk at YOLO's recall.** At its default 0.5 it boxes
+  none of the bins, tire, lump, post, sign base or storefront in any image
+  (their best scores 0.10-0.33; the storefront 0.23); the sign board, whose
+  masklet drifts onto a real car, in 13 of 64. Hard and clear vehicles: the
+  same shares as YOLO. Of 30 sampled boxes on the random images only YOLO
+  gave, about 9 are the ego rack, 5 junk (a grey utility cabinet as `truck`,
+  an office trailer, dark blobs) and 15 small distant cars SAM 3 scores
+  under 0.5; of the 26 only SAM 3 gave, most are real (vehicles behind a
+  construction fence, partly hidden parked cars), about 6 junk (blurs, a
+  sign) and a few red construction machines as car / truck. It is ~13×
+  YOLO's time per image.
+- **SAM 3 / 3.1 video** (each its own detector, tracker and temporal rules
+  at their defaults; `facebook/sam3` 3c879f3, `facebook/sam3.1` daa6319) on
+  the 23 clips holding the labelled masklets, whole clips in one session
+  (`eval_runs/2026-11-27_sam3`, scripts there). Out of the box both run out
+  of a 24 GB RTX 4090 at WATO density. Profiled frame by frame, two settings
+  are the cause, neither documented upstream: SAM 3.1's detector runs 16
+  frames a batch (`batched_grounding_batch_size`; ~18.7 GiB peak on a busy
+  60-frame window, 4 peaks at ~7.5 GiB at the same speed), and the per-frame
+  output mask cache (`cached_frame_outputs`) stays on the GPU, growing
+  ~31 MB a frame (a 457-frame clip ran out at frame 352; kept on the CPU it
+  finishes at a 13.8 GiB peak, outputs identical on a test clip). The
+  tracker's `offload_output_to_cpu_for_eval` and
+  `trim_past_non_cond_mem_for_eval` changed nothing. With both changes and
+  `max_num_objects` 64 (never more than 21 in a frame) every clip runs whole
+  (peaks 17-18 GiB). Share of the labelled keyframes covered (a video object
+  whose mask box has IoU ≥ 0.5 with the labelled mask's):
+
+  | | YOLO @0.25 | SAM 3 image @0.5 | SAM 3.1 video | SAM 3.1 video, car | SAM 3 video, car |
+  |---|---|---|---|---|---|
+  | junk objects ever covered | 3 / 7 | 1 / 7 | 1 / 7 | 1 / 7 | 1 / 7 |
+  | hard vehicles | 0.80 | 0.79 | 0.54 | 0.54 | 0.73 |
+  | clear vehicles | 0.91 | 0.91 | 0.76 | 0.71 | 0.83 |
+  | s per image and prompt | | | 0.13 | | 0.26 |
+
+  SAM 3.1's multiplex tracker loses vehicles its own detector boxes in
+  dense traffic: of 223 such keyframes, 78 have no object there, 95 an
+  object over a part of the vehicle (a window, a corner of the van seen over
+  the car ahead: 0.98 → 0.10 on that one) and 50 one masklet over a row of
+  two or three cars; 58% of those vehicles score 0.50-0.65 on the image
+  detector, under SAM 3.1's `new_det_thresh` 0.65 for starting a masklet.
+  SAM 3's per-object tracker covers the van whole (1.00) and stays near its
+  detector; the only junk either covers is the sign board, whose labelled
+  masklet drifts onto a real car. The labelled masklets are the current
+  pipeline's, so these shares measure agreement with it, not recall. Of 24
+  keyframes drawn at random where SAM 3 video (car) matches none of a real
+  vehicle's mask (221 such), the current mask is right and SAM 3 missed the
+  vehicle in 11 (6 behind a fence or dark on grass, 5 mostly hidden behind a
+  nearer SUV with only a sliver showing), SAM 3's box covers the vehicle and
+  a neighbour or a sign in 6, the current mask is a fragment or has drifted
+  in 3, and 4 are the 160 m blob, unjudgeable
+  (`eval_runs/2026-11-27_sam3/out/disagree_sam3video.jpg`). The
+  sam3 repo at 31cb7e6 (its HEAD on 2026-11-27) passes
+  `offload_state_to_cpu` to the multiplex model's `init_state`, which
+  rejects it; the test drops the argument.
+- nuImages not adopted: neither YOLO nor HTC alone separates junk from
+  hard vehicles. Their union boxes every hard vehicle in ≥ 74% of keyframes and each junk
+  object in ≤ 20%, which is the regime SAM 3's masklet detection score assumes
+  (a masklet is shown while matched in at least half its frames); the small
+  distant cars that made `support_min_area` necessary (boxed at 3-40% of
+  keyframes, "Masks on a full bag") are not in this sample. nuImages weights
+  carry the nuScenes non-commercial terms.
+
+## `detection.backend: sam3` end to end (2026-11-28)
+
+Both nuScenes GT scenes, perception_2d through label_refinement with the
+shipped defaults, `detection.backend` `yolo` vs `sam3` the only difference,
+each arm in its own artifact root from one frozen copy of the source
+(`eval_runs/2026-11-27_sam3/e2e`; perception_2d in an image with the sam3
+package at 31cb7e6 for both arms). Scored at 2 m (`eval_proposals.py`,
+`eval_tracks.py`, `eval_refined.py`):
+
+| scene | arm | masklets | fused R / P | HOTA | IDF1 | IDSW | true / false tracks | refined R / P | car R | ped R |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0061 | yolo | 573 | 0.315 / 0.707 | 0.363 | 0.408 | 14 | 44 / 18 | 0.332 / 0.847 | 0.619 | 0.218 |
+| 0061 | sam3 | 605 | 0.315 / 0.708 | 0.356 | 0.399 | 12 | 45 / 18 | 0.321 / 0.839 | 0.619 | 0.203 |
+| 1100 | yolo | 168 | 0.603 / 0.855 | 0.654 | 0.692 | 5 | 29 / 3 | 0.600 / 0.887 | 0.704 | 0.597 |
+| 1100 | sam3 | 153 | 0.600 / 0.864 | 0.657 | 0.705 | 8 | 30 / 3 | 0.601 / 0.900 | 0.730 | 0.588 |
+
+- **A near-tie on nuScenes.** nuScenes has little of the junk SAM 3 rejects
+  on WATO, so this checks for harm: proposals match to the third decimal,
+  scene-1100's refined labels lose 6 false boxes, and both scenes lose a
+  little pedestrian recall; on 0061 motorcycles go 0.50 → 0.36 and bicycles
+  0.16 → 0.22.
+- eval_refined's car median IoU on 0061 reads 0.600 → 0.475, but every
+  car-class refined box is identical between the arms (83 instants matched
+  to the same ground-truth cars, median IoU 0.591 in both): the eval matches
+  across classes by score, ~20% of its 99 car hits are other classes' boxes
+  near zero IoU, and a few of those differ, so the median lands across the
+  gap. Same hits, class accuracy and size errors.
+
+On the Nov 24 WATO drive (chunks 0000 and 0002, which hold the junk objects;
+`perception_2d.wato.yaml` with `backend: sam3` against the shipped YOLO run,
+whose effective config differs only by the new `sam3` block):
+
+| | YOLO (shipped) | sam3 |
+|---|---|---|
+| car masklets, 0000 / 0002 | 519 / 536 | 440 / 436 |
+| pedestrian masklets | 178 / 145 | 178 / 149 |
+| sign base, concrete lump, bins, storefront `bus`: share of their keyframes with a masklet | 1.00 each | 0.00 each |
+| clear car / car behind a construction fence / 160 m blob | 1.00 / 1.00 / 1.00 | 1.00 / 0.71 / 0.08 |
+
+- 181 YOLO vehicle masklets have no sam3 counterpart (no sampled mask
+  matched at box IoU ≥ 0.5) and 48 the reverse. Of 24 drawn from each:
+  YOLO-only about 13 junk (hedge and wall blobs, a dumpster and an electrical
+  cabinet as `truck`, signs) and 10 real, mostly small distant cars it
+  scores 0.27-0.47; sam3-only about 11 real (behind fences, partly hidden)
+  and 9 junk (a dark doorway, hedge blobs, a storage container).
+- What reaches the labels: 26 of the 181 supported a kept track of the
+  shipped run. About 18 are junk and carry most of those tracks' instants —
+  the sign base as `truck` (63), the storefront `bus` (30), the lump (21),
+  bins, three dumpsters, a red container, hedge blobs, two people as `car`
+  (~300 instants) — and about 8 are real, most of them one car behind the
+  construction fence (~40 instants).
+- Downstream stages were not rerun for these two chunks; the shares above
+  are against the shipped run's masklets, and they miss the junk only SAM 3
+  makes (next).
+
+The whole split, all eight chunks, perception_2d through label_refinement
+with `perception_2d.wato.yaml` (`backend: sam3`), against the 2026-11-27
+outputs (YOLO, otherwise the same source and configs:
+`eval_runs/2026-11-28_nov24_sam3`, `compare.py`, `scripts/only_tracks_3d.py`):
+
+| | YOLO | sam3 |
+|---|---|---|
+| masklets (car / truck / bus / pedestrian) | 4060 (3198 / 212 / 31 / 608) | 3514 (2725 / 154 / 22 / 599) |
+| labelled junk objects with a masklet on > half their keyframes | 7 / 7 | 1 / 7 (a sign board, 0.76) |
+| labelled hard / clear cars, same | 12 / 12, 8 / 8 | 11 / 12 (not the 160 m blob), 8 / 8 |
+| lifted rows, LiDAR-verified share | 68153, 0.483 | 65663, 0.504 |
+| kept tracks (car / truck / bus / pedestrian / class-less) | 499 (350 / 34 / 8 / 84 / 22) | 476 (335 / 30 / 8 / 76 / 26) |
+| oversized refined tracks, longest | 31, 20.0 m (the storefront `bus`) | 25, 13.0 m |
+
+- The labelled objects were drawn from YOLO's masklets, so YOLO matches all
+  of them by construction and none of SAM 3's own junk is in the set.
+- **False labels move, they don't shrink.** Kept tracks supported by vehicle
+  masklets only one run has, checked in 3D against the other run (an owned
+  row of a kept track within 2 m at the same instant) and then by eye:
+  - only in the YOLO run: 13 junk tracks, 344 owned instants (a McDonald's
+    sign as `truck`, the storefront `bus`, a tire, bins, a dumpster, a sign
+    on a pole, a hedge, a mask hopping between parked cars), and one 103-instant
+    box on a bucket truck's boom beside the track both runs have on its body;
+  - only in the SAM 3 run: about 8 junk tracks, ~510 instants: a dumpster or
+    hoarding behind a construction fence as `truck` in two chunks (178 + 94),
+    one storage container as two `truck` tracks (113 + 36), dark garage and
+    underground-parking openings as `car` (36 + 8 + ~28), a track that starts
+    on bins (~49). SAM 3 scores them 0.51-0.60, just over its 0.5 threshold.
+  - No real vehicle is tracked by only one run, except one 50-instant blob far
+    down the road in the YOLO run that can't be judged.
+- SAM 3's junk is fewer, larger objects: container-sized, static and LiDAR
+  verified, so each lives long. YOLO's is many small ones. Neither run
+  boxes the other's junk (0 of those instants are covered by the other run).
+- Cost: perception_2d took 22-28 min a chunk with SAM 3 (8 chunks 3 h 8 min,
+  on a 4090 shared with another user's 6.4 GB process).
+
 ## Mask propagation backend: stock SAM2 vs DAM4SAM (2026-11-05)
 
 Both nuScenes GT scenes run end to end with each `segmentation.backend`,

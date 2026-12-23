@@ -8,14 +8,14 @@ Large + SAM2 + DINOv2 don't fit together on ~6 GB):
     (1/d = scale·disp + shift, RANSAC) → depth_2d/<cam>/<frame>.npz. DA-V2 is
     then unloaded.
   PASS 2 — tracking, per camera stream: the detector (detection.backend:
-    YOLO26 or GroundingDINO; vocabulary from discovery.backend) boxes
+    YOLO26, GroundingDINO or SAM 3; vocabulary from discovery.backend) boxes
     keyframes, SAM2's video predictor masks and tracks each box, DINOv2 embeds
     each masklet → tracklets_2d.parquet + detections_2d.parquet + mask PNGs.
 
 Model loading and inference are fail-loud: a detector, SAM2 or DINOv2 failure
 stops the run rather than leaving a camera with fewer masklets or no
-embeddings. SAM2 + the detector are import-checked, and the SAM2, YOLO and
-DINOv2 weights load-checked, before the depth pass. Cross-camera identity is
+embeddings. SAM2 + the detector are import-checked, and the SAM2, YOLO, SAM 3
+and DINOv2 weights load-checked, before the depth pass. Cross-camera identity is
 left to the `tracking` component.
 """
 
@@ -26,6 +26,7 @@ import os
 import pickle
 import shutil
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional, Union
 
 from tqdm.auto import tqdm
@@ -76,6 +77,7 @@ from wato_perception_2d.models.detector import (
     detector_importable,
 )
 from wato_perception_2d.models.discovery import Florence2Discovery
+from wato_perception_2d.models.ensemble import EnsembleDetector
 from wato_perception_2d.models import embeddings
 from wato_perception_2d.models.embeddings import check_model as check_dino_model
 from wato_perception_2d.models.yolo_detector import (
@@ -84,13 +86,26 @@ from wato_perception_2d.models.yolo_detector import (
     yolo_importable,
 )
 from wato_perception_2d.models.sam2_tracker import track_camera
+from wato_perception_2d.models.sam3_detector import (
+    Sam3Detector,
+    check_prompts,
+    installed_sam3_commit,
+    sam3_importable,
+)
 
 log = logging.getLogger(__name__)
 
 # A (text_prompt, canonical_class) concept fed to the detector.
 Concept = tuple[str, str]
-# Either box source; both expose detect(image_rgb, concepts) -> list[Detection].
-Detector = Union[GroundingDinoDetector, YoloDetector]
+# Any box source; each exposes detect(image_rgb, concepts) -> list[Detection].
+Detector = Union[GroundingDinoDetector, YoloDetector, Sam3Detector, EnsembleDetector]
+
+
+def _member_backends(cfg: ComponentConfig) -> list[str]:
+    """The detector backends a run uses: the ensemble's members, else the one
+    ``detection.backend``."""
+    det = cfg.detection
+    return list(det.ensemble.members) if det.backend == "ensemble" else [det.backend]
 
 
 def _default_device() -> str:
@@ -199,7 +214,7 @@ def _write_depth_artifact(
     )
 
 
-def _align_and_write_depth(
+def _align_depth(
     cfg: ComponentConfig,
     bag_id: str,
     chunk_id: str,
@@ -208,11 +223,14 @@ def _align_and_write_depth(
     disparity: np.ndarray,
     calib: CameraCalibration,
     fallback_window: deque,
-) -> None:
-    """LiDAR-align one frame's DA-V2 disparity to metric depth and write it.
+) -> Optional[tuple[np.ndarray, dict]]:
+    """LiDAR-align one frame's DA-V2 disparity to metric depth: (metric
+    depth, fit) to write, or None on FitStatus.FAILED (a missing frame means
+    no usable depth).
 
-    The caller runs DA-V2 (batched); this is the per-frame sequential tail.
-    Writes nothing on FitStatus.FAILED (a missing frame means no usable depth).
+    The caller runs DA-V2 (batched); this is the per-frame sequential tail:
+    frames of a camera must come in order, since a fit too poorly anchored
+    reuses the last good one (fallback_window).
     The world-frame static points are projected with the frame's own pose
     (CameraFrame.world_T_ego, at the image's time); a frame without one gets
     no anchors.
@@ -258,16 +276,15 @@ def _align_and_write_depth(
         if fit_params["fit_status"] == depth.FitStatus.OK:
             fallback_window.append((fit_params["scale"], fit_params["shift"]))
 
-    if fit_params["fit_status"] != depth.FitStatus.FAILED:
-        metric_depth = disparity_to_depth(
-            disparity,
-            fit_params["scale"],
-            fit_params["shift"],
-            out_dtype=cfg.depth.output_dtype,
-        )
-        _write_depth_artifact(
-            bag_id, chunk_id, cam_id, frame.camera_seq, metric_depth, fit_params
-        )
+    if fit_params["fit_status"] == depth.FitStatus.FAILED:
+        return None
+    metric_depth = disparity_to_depth(
+        disparity,
+        fit_params["scale"],
+        fit_params["shift"],
+        out_dtype=cfg.depth.output_dtype,
+    )
+    return metric_depth, fit_params
 
 
 def _partial_dir(bag_id: str, chunk_id: str) -> str:
@@ -403,7 +420,7 @@ def _check_tracking_weights(cfg: ComponentConfig, detector: Detector) -> None:
             f"SAM2 checkpoint {cfg.segmentation.checkpoint!r} not found. Fetch it "
             "with scripts/fetch_models.py."
         )
-    if isinstance(detector, YoloDetector):
+    if isinstance(detector, (YoloDetector, Sam3Detector, EnsembleDetector)):
         detector.load()
     if cfg.embeddings.every_k_frames > 0:
         check_dino_model(cfg.embeddings.model)
@@ -455,18 +472,18 @@ def _process_chunk(
             f"{n_images} frames need tracking. Install the `sam2` package and "
             "fetch facebook/sam2.1-hiera-large into the HF cache."
         )
-    backend_ok, backend_pkg = (
-        (yolo_importable, "ultralytics")
-        if cfg.detection.backend == "yolo"
-        else (detector_importable, "transformers")
-    )
-    if not backend_ok():
-        raise RuntimeError(
-            f"chunk {chunk_id}: the {cfg.detection.backend} detector backend "
-            f"(`{backend_pkg}`) is not importable but {n_images} frames need "
-            f"detection. Install {backend_pkg} and fetch the checkpoint "
-            "(scripts/fetch_models.py)."
-        )
+    for backend in _member_backends(cfg):
+        backend_ok, backend_pkg = {
+            "yolo": (yolo_importable, "ultralytics"),
+            "sam3": (sam3_importable, "sam3"),
+        }.get(backend, (detector_importable, "transformers"))
+        if not backend_ok():
+            raise RuntimeError(
+                f"chunk {chunk_id}: the {backend} detector backend "
+                f"(`{backend_pkg}`) is not importable but {n_images} frames need "
+                f"detection. Install {backend_pkg} and fetch the checkpoint "
+                "(scripts/fetch_models.py)."
+            )
     _check_tracking_weights(cfg, detector)
     check_sam2_cuda_extension(device)
 
@@ -526,52 +543,106 @@ def _run_depth_pass(
 
     DA-V2 is built here (not in run()) and unloaded in the finally block so it
     never co-resides with the tracker. Frames within a camera are pushed through
-    the backbone ``cfg.depth.batch_size`` at a time (they share one resolution);
-    the LiDAR alignment that follows each batch stays strictly sequential, so the
-    fallback-window state is identical to per-frame processing.
+    the backbone ``cfg.depth.batch_size`` at a time (they share one resolution).
+    The CPU work runs beside the GPU instead of between its batches: the next
+    batch's images decode while DA-V2 runs, one thread aligns each camera's
+    frames strictly in order (the fallback window is sequential state, so the
+    fits equal per-frame processing), and a pool compresses and writes.
     """
     depth_model = DepthAnythingV2(model_size=cfg.depth.model, device=None)
     batch_size = max(1, cfg.depth.batch_size)
-    try:
-        for cam_id, cam_frames in frames_by_cam.items():
-            calib = calibration.get(cam_id)
-            if calib is None:
-                continue  # no calibration → the tracking pass skips it too
-            fallback_window: deque[tuple[float, float]] = deque(
-                maxlen=cfg.depth.fallback_window
+    pending_writes: deque[Future] = deque()
+
+    def align_batch(cam_id, calib, frames, disparities, fallback_window, writer):
+        for frame, disparity in zip(frames, disparities):
+            out = _align_depth(
+                cfg,
+                bag_id,
+                chunk_id,
+                cam_id,
+                frame,
+                disparity,
+                calib,
+                fallback_window,
             )
-            with tqdm(
-                total=len(cam_frames),
-                desc=f"{chunk_id}/{cam_id} depth",
-                unit="frame",
-                leave=False,
-            ) as pbar:
-                for start in range(0, len(cam_frames), batch_size):
-                    batch_frames = cam_frames[start : start + batch_size]
-                    images: list[np.ndarray] = []
-                    kept_frames: list[CameraFrame] = []
-                    for frame in batch_frames:
-                        image = _load_image(frame.image_path)
-                        if image is None:
-                            continue
-                        images.append(image)
-                        kept_frames.append(frame)
-                    if images:
-                        disparities, _ = depth_model.infer_batch(
-                            images, batch_size=batch_size
+            if out is not None:
+                pending_writes.append(
+                    writer.submit(
+                        _write_depth_artifact,
+                        bag_id,
+                        chunk_id,
+                        cam_id,
+                        frame.camera_seq,
+                        *out,
+                    )
+                )
+
+    def load_batch(batch_frames):
+        loaded = [(f, _load_image(f.image_path)) for f in batch_frames]
+        return [(f, im) for f, im in loaded if im is not None]
+
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=1) as decoder,
+            ThreadPoolExecutor(max_workers=1) as aligner,
+            ThreadPoolExecutor(max_workers=4) as writer,
+        ):
+            for cam_id, cam_frames in frames_by_cam.items():
+                calib = calibration.get(cam_id)
+                if calib is None:
+                    continue  # no calibration → the tracking pass skips it too
+                fallback_window: deque[tuple[float, float]] = deque(
+                    maxlen=cfg.depth.fallback_window
+                )
+                batches = [
+                    cam_frames[i : i + batch_size]
+                    for i in range(0, len(cam_frames), batch_size)
+                ]
+                aligned: deque[Future] = deque()
+                with tqdm(
+                    total=len(cam_frames),
+                    desc=f"{chunk_id}/{cam_id} depth",
+                    unit="frame",
+                    leave=False,
+                ) as pbar:
+                    next_batch = (
+                        decoder.submit(load_batch, batches[0]) if batches else None
+                    )
+                    for k in range(len(batches)):
+                        batch = next_batch.result()
+                        next_batch = (
+                            decoder.submit(load_batch, batches[k + 1])
+                            if k + 1 < len(batches)
+                            else None
                         )
-                        for frame, disparity in zip(kept_frames, disparities):
-                            _align_and_write_depth(
-                                cfg,
-                                bag_id,
-                                chunk_id,
-                                cam_id,
-                                frame,
-                                disparity,
-                                calib,
-                                fallback_window,
+                        if batch:
+                            disparities, _ = depth_model.infer_batch(
+                                [im for _, im in batch], batch_size=batch_size
                             )
-                    pbar.update(len(batch_frames))
+                            aligned.append(
+                                aligner.submit(
+                                    align_batch,
+                                    cam_id,
+                                    calib,
+                                    [f for f, _ in batch],
+                                    disparities,
+                                    fallback_window,
+                                    writer,
+                                )
+                            )
+                        # Bounded backlogs: a few batches of disparities and
+                        # depth maps in memory, never the whole camera.
+                        while len(aligned) > 2:
+                            aligned.popleft().result()
+                        while len(pending_writes) > 8 * batch_size:
+                            pending_writes.popleft().result()
+                        pbar.update(len(batches[k]))
+                    # The camera's fallback window is done with before the
+                    # next camera starts.
+                    while aligned:
+                        aligned.popleft().result()
+            while pending_writes:
+                pending_writes.popleft().result()
     finally:
         # Drop DA-V2 from VRAM before the tracking pass builds the detector/SAM2.
         depth_model.unload()
@@ -817,6 +888,46 @@ def embed(
         )
 
 
+def redo_depth(
+    cfg: ComponentConfig,
+    *,
+    bag_id: str,
+    chunk_id: Optional[str] = None,
+    config_path: Optional[str] = None,
+) -> None:
+    """Rewrite the metric depth of chunks already tracked (PASS 1 alone).
+
+    Depth is fitted to LiDAR anchors, so it moves when lidar_preprocessing
+    reruns on a corrected calibration (``ingest --calibration``); masks,
+    masklet tables and descriptors come from the images alone (the tracking
+    pass reads the calibration only to skip a camera without one) and stay as
+    they are. Each chunk's old depth maps are removed first, since a frame
+    whose fit now fails writes none; its manifest is rewritten.
+    """
+    if not cfg.depth.enabled:
+        raise ValueError("depth.enabled is false: there is no depth to redo")
+    chunks = load_chunks(bag_id)
+    if chunk_id:
+        chunks = [c for c in chunks if c["chunk_id"] == chunk_id]
+    if not chunks:
+        raise FileNotFoundError(f"no chunk {chunk_id or ''} for bag {bag_id!r}")
+    device = _default_device()
+    calib = Calibration.load(bag_id)
+    calibration = {cam_id: calib.camera(cam_id) for cam_id in calib.cameras}
+    for chunk in chunks:
+        cid = chunk["chunk_id"]
+        if not _chunk_complete(bag_id, cid):
+            raise FileNotFoundError(
+                f"chunk {cid}: not tracked yet (run perception_2d first)"
+            )
+        frames_by_cam = FrameIndex.load(bag_id, cid).by_camera()
+        shutil.rmtree(local_path(depth_2d_dir(bag_id, cid)), ignore_errors=True)
+        log.info("chunk %s: redoing depth", cid)
+        _run_depth_pass(cfg, bag_id, cid, frames_by_cam, calibration)
+        clear_lidar_caches(bag_id, cid)
+        _write_chunk_manifest(bag_id, cid, config_path, cfg, device)
+
+
 def _write_empty(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> None:
     if cfg.embeddings.every_k_frames > 0:
         _write_embeddings(cfg, bag_id, chunk_id, [], {}, "cpu")
@@ -826,13 +937,30 @@ def _write_empty(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> None:
 def build_detector(cfg: ComponentConfig, fixed_concepts: list[Concept]):
     """The configured per-keyframe box source (``detection.backend``).
 
-    Both backends expose ``detect(image_rgb, concepts) -> list[Detection]``. The
+    Every backend exposes ``detect(image_rgb, concepts) -> list[Detection]``. The
     detector is built here but loads its weights lazily on the first detect() —
     in the tracking pass, after the depth pass — so it stays out of VRAM during
     depth. Configuration mismatches are rejected here, before any chunk runs.
     """
     det = cfg.detection
-    if det.backend == "grounding_dino":
+    if det.backend == "ensemble":
+        if len(set(det.ensemble.members)) != len(det.ensemble.members):
+            raise ValueError(
+                f"detection.ensemble.members {det.ensemble.members} lists a "
+                "backend twice; it would vote with itself"
+            )
+        return EnsembleDetector(
+            {b: _build_member(cfg, b, fixed_concepts) for b in det.ensemble.members},
+            iou_threshold=det.ensemble.iou_threshold,
+            vote=det.ensemble.vote,
+        )
+    return _build_member(cfg, det.backend, fixed_concepts)
+
+
+def _build_member(cfg: ComponentConfig, backend: str, fixed_concepts: list[Concept]):
+    """One detector backend from its block of ``detection``."""
+    det = cfg.detection
+    if backend == "grounding_dino":
         return GroundingDinoDetector(
             model_id=det.model,
             box_threshold=det.box_threshold,
@@ -842,10 +970,24 @@ def build_detector(cfg: ComponentConfig, fixed_concepts: list[Concept]):
         )
     if cfg.discovery.backend != "fixed":
         raise ValueError(
-            "detection.backend: yolo has a fixed (COCO) vocabulary and can't be "
-            f"prompted by discovery.backend: {cfg.discovery.backend}. Use "
-            "discovery.backend: fixed, or detection.backend: grounding_dino for "
-            "open-vocabulary detection."
+            f"detection backend {backend} is prompted by a fixed class → "
+            "prompt map and can't take discovery.backend: "
+            f"{cfg.discovery.backend}. Use discovery.backend: fixed, or "
+            "detection.backend: grounding_dino for open-vocabulary discovery."
+        )
+    if backend == "sam3":
+        uncovered = check_prompts(det.sam3.prompts, fixed_concepts)
+        if uncovered:
+            log.warning(
+                "detection.backend sam3: no detection.sam3.prompts entry for "
+                "taxonomy classes %s — they will never be detected",
+                sorted(uncovered),
+            )
+        return Sam3Detector(
+            det.sam3.checkpoint,
+            prompts=det.sam3.prompts,
+            score_threshold=det.sam3.score_threshold,
+            device=None,
         )
     misnamed, unused, uncovered = check_class_map(det.yolo.class_map, fixed_concepts)
     taxonomy = sorted({c for _, c in fixed_concepts})
@@ -919,6 +1061,11 @@ def _write_chunk_manifest(
                 "effective_config": cfg.model_dump(mode="json"),
                 "mask_propagation": propagation_provenance(
                     cfg.segmentation.backend, device
+                ),
+                **(
+                    {"sam3_commit": installed_sam3_commit()}
+                    if "sam3" in _member_backends(cfg)
+                    else {}
                 ),
             },
             filename=common_manifest.component_manifest_name("perception_2d"),
