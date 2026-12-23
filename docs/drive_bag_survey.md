@@ -30,7 +30,8 @@ Ingest compatibility is judged against the current code. `wato_ingest` accepts
 rejects Bayer and h264. `ingest.wato.yaml` maps the 8 `camera_pano_*` cameras
 (`ingest.wato_6cam.yaml`: the same without `ee`/`ww`)
 and the per-corner `lidar_*/velodyne_points`. It takes poses from eidos
-`/world_modeling/liso/odometry`.
+`/world_modeling/liso/odometry_incremental`; the survey only looked for
+`liso/odometry`, so check a bag with `inspect-bag` first.
 
 ## Recommended set
 

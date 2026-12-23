@@ -551,7 +551,7 @@ Intervals are 95 %, paired, the wider of resampling objects and 3.5 s blocks.
 | 2D IoU against SAM 3's boxes, no labels used | 0.649 | +0.009 [+0.002, +0.018] | +0.023 [+0.009, +0.040] |
 | recall, centre, yaw | | unchanged | unchanged |
 
-SLF off in the table. With it on (the default, YOLO masks) IoU ≥ 0.5 gains 2.2
+SLF off in the table. With SLF on (its default), on YOLO masks, IoU ≥ 0.5 gains 2.2
 [+0.4, +4.5] over 67.5 % and IoU ≥ 0.7 +0.0 [−0.5, +0.6]. nuScenes, vehicle
 median IoU, SLF off: 0061 0.595 → 0.600 (own everywhere 0.596), 1100 0.437 →
 0.457 (0.452); recall, precision and identity switches unchanged.

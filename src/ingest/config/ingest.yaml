@@ -49,6 +49,7 @@ pose_requirements:
 #   lidars.*         sensor_msgs/PointCloud2 (one topic per physical LiDAR)
 #   pose             nav_msgs/Odometry, geometry_msgs/PoseStamped or
 #                    geometry_msgs/PoseWithCovarianceStamped
+#   pose_corrected   same types; optional, only compared with pose (config.py)
 #   tf_static        tf2_msgs/TFMessage
 # `info` and `tf_static` feed calibration.json and may be left out when
 # passing --calibration <file>.
@@ -65,7 +66,8 @@ topics:
     LIDAR_TOP: /LIDAR_TOP
   # nuScenes carries its static transforms on /tf.
   tf_static: /tf
-  # nav_msgs/Odometry, map frame, child_frame_id=base_link.
+  # nav_msgs/Odometry, map frame, child_frame_id=base_link. The bag has no
+  # second pose stream to compare it with (topics.pose_corrected).
   pose: /odom
 
 # ---------------------------------------------------------------------------
