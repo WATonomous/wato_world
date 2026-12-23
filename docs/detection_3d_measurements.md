@@ -184,7 +184,8 @@ mapped, and in how many brightness × distance cells the mapped one is worse.
 
 It holds between recordings and roughly between surfaces. The exception is
 dark upright surfaces (near reading under 27) at 13-17 m: the VLP-32C reads
-them about 1.5 × the HDL-32E and the mapped reading is about half of it.
+them about 1.5 × the HDL-32E and the mapped reading is about half of it. More
+than that is off: see "Why people get weaker".
 
 **It fits this car's unit, not every VLP-32C.** Argoverse 2's cars carry the
 same model. On four of its logs (checking only, nothing fit) a road patch that
@@ -267,7 +268,56 @@ ones, looked at in the images, are all real cars the labels lack.
 `0004`-`0006` (898 boxes), the detector's mean score there goes 0.253 → 0.239
 halved → 0.220 mapped, and the share at 0.3 or more 44.0 → 39.5 %
 (−4.5 [−11.3, +1.8]). The final labels lose one of eight pedestrian tracks, a
-weak one of 71 boxes, 52 of them unverified lifts.
+weak one of 71 boxes, 52 of them unverified lifts. The other eight July 7
+chunks (score 0.3 or more at a lifted box, intervals paired by object):
+
+| | boxes, objects | unchanged | mapped |
+|---|---|---|---|
+| people | 5,486, 133 | 51.0 | 49.2, −1.8 [−5.1, +0.7] |
+| people, `0010` | 794, 19 | 35.5 | 22.8, −12.7 [−22.0, −1.4] |
+| bicycles | 286, 12 | 22.4 | 36.7, +14.3 [+1.3, +34.5] |
+| cars | 51,944, 1,196 | 45.2 | 55.2, +10.1 [+6.1, +14.6] |
+
+**Why people get weaker: the curve is too dark off the ground.** Our scanner
+reads most road 1.8-2.0 × brighter at 13-17 m than at 7-13 m, and things off
+the ground about the same. One curve fit mostly on road maps both. Median
+brightness of people's returns, July 7 ÷ nuScenes' labelled ones:
+
+| | 10-13 m | 13-17 | 17-22 | 22-28 | 28-36 | 36-54 |
+|---|---|---|---|---|---|---|
+| unchanged | 1.27 | 1.94 | 3.12 | 2.97 | 2.44 | 1.63 |
+| mapped | 0.87 | 0.79 | 0.56 | 0.56 | 0.65 | 0.84 |
+| two curves (below) | 0.95 | 1.03 | 1.04 | 0.90 | 0.85 | 0.83 |
+
+**Two curves were tried and not used.** One for ground returns and one for
+everything else, fit on 0061, 1077 and 1100 and the same July 7 chunks, off the
+ground on every fixed 0.4 m spot. On held-out halves they are closer to the
+HDL-32E (typical factor off, unchanged → this curve → two curves): off the
+ground 2.1 → 1.47 → 1.25 and 2.6 → 1.32 → 1.28, ground 2.9 → 1.28 → 1.23 and
+3.4 → 1.26 → 1.23. The rule was set before any score was seen: use them unless
+clearly worse at finding cars. They are. "Off-ground only" uses that curve for
+every return; the detector barely tells it from both, so the final labels were
+run with it:
+
+| against this curve | this curve | two curves | off-ground only |
+|---|---|---|---|
+| detector, `0005`, score ≥ 0.3 | 88.0 | 84.2, −3.8 [−5.2, −2.7] | 84.0, −4.0 [−5.9, −2.6] |
+| and IoU ≥ 0.7 | 64.2 | 66.8, +2.7 [+0.4, +4.9] | 67.4, +3.3 [+0.9, +5.6] |
+| average precision, 2 m | 0.981 | 0.968 | 0.966 |
+| people, eight chunks, score ≥ 0.3 | 49.2 | 50.3, +1.1 [+0.5, +2.2] | |
+| people, `0010` | 22.8 | 25.2, +2.4 [+0.3, +4.0] | 25.8, +3.0 [+0.6, +4.7] |
+| cars, eight chunks | 55.2 | 52.2, −3.0 [−3.9, −2.2] | |
+| final labels, `0005`: found | 91.2 | | 90.4, −0.8 [−1.7, −0.2] |
+| found, under 0.5 m/s | 90.3 | | 85.4, −4.9 [−11.7, −0.8] |
+| IoU ≥ 0.5 | 79.2 | | 79.4, +0.2 [−1.0, +1.1] |
+| IoU ≥ 0.7, as drawn | 29.2 | | 30.9, +1.7 [−0.4, +3.8] |
+| IoU ≥ 0.7, published sizes | 65.1 | | 67.2, +2.1 [0.0, +4.5] |
+| mean IoU, published sizes | 0.708 | | 0.713 |
+
+So this curve finds more cars, likely because it maps them darker, at the cost
+of box fit and people. Even at the right
+brightness people on `0010` stay well below unchanged input (35.5), so
+brightness on the training scale does not explain all of that loss.
 
 **It holds on another date.** The curve as fit, nothing refit, on 40 s of
 driving from April 6, three months before:
@@ -296,7 +346,8 @@ read alike up close, which nothing here can test. Its brightness is passed
 through (an empty `AsTrained`).
 
 **Limits.** One recording, scene-0061, sets the training scanner's side: 1100
-barely moves. Equal readings within 10 m are assumed, not shown. Nothing was
+barely moves. Equal readings within 10 m are assumed, not shown: people at 7-10 m
+read 0.82 × [0.48, 1.07] nuScenes', too few to tell. Nothing was
 measured past 54 m, where the detector's input ends. An earlier fit stopped at
 36 m and held its last value beyond; it found more cars (92.1 %) with boxes
 0.2 m too long, because the HDL-32E gets brighter again out there.
