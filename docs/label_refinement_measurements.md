@@ -569,6 +569,101 @@ but not in the world frame the box is in. Ground kept per time, or poses
 without steps, would fix that; choosing own bottoms everywhere on this evidence
 would fit the rule to one recording's pose fault.
 
+## Whole-track estimate (2026-12-22)
+
+`estimate.enabled`: one estimate per vehicle track from the detector's boxes,
+the returns and the ground, in place of the size, anchor and smoothing steps.
+Off by default: it is better at IoU 0.5 and worse at 0.7.
+
+proposal_generation to label_refinement on chunks 0004-0006 of the 2026-07-07
+drive, scored on chunk 0005 as in "Box bottoms", SLF off. Step-free poses are
+`liso/odometry_incremental` (`docs/ingest_measurements.md`).
+
+| | today's steps | estimate | change |
+|---|---|---|---|
+| IoU ≥ 0.5, step-free poses | 72.4 % | 75.4 % | +3.1 [−0.2, +6.9] |
+| IoU ≥ 0.7, step-free poses | 39.9 % | 33.8 % | −6.1 [−12.5, +1.0] |
+| IoU ≥ 0.5, recorded poses | 68.8 % | 73.4 % | +4.7 [+0.7, +8.4] |
+| IoU ≥ 0.7, recorded poses | 39.9 % | 33.3 % | −6.6 [−12.7, +0.1] |
+| 2D IoU against SAM 3's boxes, no labels used, step-free | 0.704 | 0.715 | +0.011 [−0.006, +0.028] |
+| the same, recorded poses | 0.657 | 0.682 | +0.025 [−0.003, +0.053] |
+| median centre error, step-free | 0.181 m | 0.229 m | worse |
+| 90th percentile yaw error, step-free | 10.9° | 6.9° | better |
+| IoU ≥ 0.5, step-free poses, SLF on | 72.3 % | 75.1 % | +2.8 [−0.3, +6.6] |
+| IoU ≥ 0.7, step-free poses, SLF on | 39.9 % | 33.8 % | −6.1 [−12.5, +1.1] |
+
+By group, step-free poses:
+
+| | boxes | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|---|
+| 15-30 m | 1,506 | 92.7 → 97.8 [+0.6, +12.4] | 60.9 → 57.3 [−11.1, +2.3] |
+| past 30 m | 3,558 | 59.8 → 60.9 [−2.2, +5.0] | 29.5 → 20.9 [−15.2, −3.2] |
+| over 100 returns | 1,481 | 94.1 → 99.8 [+0.7, +10.4] | 57.1 → 55.2 [−16.5, +16.1] |
+| under 20 returns | 1,955 | 45.3 → 45.4 [−2.9, +4.4] | 19.7 → 11.5 [−15.9, −2.0] |
+| no detector box in the frame | 1,076 | 64.7 → 62.2 [−8.4, +5.0] | 26.4 → 14.7 [−19.3, −5.1] |
+| stationary | 469 | 24.3 → 36.9 [+0.0, +29.7] | 3.4 → 5.1 [+0.0, +4.0] |
+
+43 of the 45 objects are cars; one truck and one bus say nothing about theirs.
+
+**The labels lean towards today's steps at 0.7.** They were drafted from an
+earlier run's boxes, and 892 of them (11 objects) kept that draft's size
+within 2 mm. There 0.7 falls 77.6 → 51.7 [−40.7, −12.2]; on the 4,912 whose
+size was changed by hand, 33.0 → 30.5 [−8.8, +4.8], and 0.5 gains 69.4 → 73.1
+[−0.0, +8.5]. A draft is kept because it looked right, so this is a reason to
+doubt the size of the loss, not to dismiss it.
+
+**nuScenes**, vehicles, against its own annotations, SLF off. The detector is
+on (`fusion_detector.enabled`, off in the shipped nuScenes config) and was
+trained on both scenes.
+
+| | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|
+| 0061 (279 boxes, 19 objects) | 43.4 → 44.4 [−1.7, +5.7] | 11.5 → 6.5 [−22.1, +9.6] |
+| 1100 (234 boxes, 14 objects) | 19.2 → 18.8 [−3.0, +2.8] | 3.0 → 4.7 [+0.3, +4.3] |
+
+- Pedestrians, estimated the same way: 0061 7.0 → 6.1 [−4.8, +2.2], 1100
+  11.0 → 5.7 [−19.1, +4.0] at IoU 0.5. They keep today's steps. The two scenes
+  have 8 two-wheeler tracks, too few to judge; they keep them too.
+- With no detector at all, estimating from the returns alone was worse: 0061
+  cars 29.4 → 23.1 at 0.5 and 18.1 → 0.0 at 0.7. A track without a detector
+  box therefore keeps today's steps.
+
+### Noise
+
+A hand-set noise did better, and isn't shipped. The prototype gave both
+sources about 0.3 m on every face and scored +5 to +7 at IoU 0.5 and +6 at 0.7
+on the same chunk. Its gain came from two errors cancelling: on WATO the
+detector's boxes are about 0.3 m too long and the returns stop short by about
+as much, so weighing them equally lands near the middle. Nothing in the data
+says that weighting is right.
+
+What was tried to measure the noise instead, all without labels:
+
+| noise from | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|
+| today's steps, on the same tracks | 70.8 | 40.2 |
+| expectation-maximization on every scale | 71.6 | 31 |
+| disagreement, weights divided by the errors' correlation time | 37.6 | |
+| disagreement split evenly, errors correlated in time | 70.5 | 33.5 |
+| the same, returns only a bound on unseen faces | 71.2 | 21.3 |
+| **the same, returns' error on unseen faces by their number (shipped)** | 73.8 | 34.5 |
+
+Expectation-maximization puts all its trust in whichever source agrees best
+with itself. The shipped one was chosen for its reasoning before it was
+scored, but it is the last of five, so its own gain is a little flattered.
+
+**Sensitivity.** Halving or doubling any one scale, or every correlation time,
+moves IoU 0.5 within 70.5-75.5 and 0.7 within 30.9-37.0 (74.3 and 35.2 as
+measured). Neither end reaches today's 40.2 at 0.7: no value of the noise is
+the missing piece.
+
+**What is missing** is a third source. The detector and the returns disagree
+about the far side of a car, and their difference can't say which is biased.
+On nuScenes 1100 the back of one car, seen for 389 frames with 638 returns a
+frame, spans 1.7 m of length where the detector says 4.7. An even split blames
+the detector for half of that. The camera's silhouettes see both ends, and
+would settle it.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

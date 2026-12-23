@@ -27,8 +27,9 @@ from wato_common.schemas import REFINED_TRACK_SCHEMA, RefinedTrackRow
 
 AGGREGATE = "aggregate"
 PERCENTILE = "percentile"
+ESTIMATE = "estimate"
 SLF = "slf"
-SIZE_SOURCES = (AGGREGATE, PERCENTILE, SLF)
+SIZE_SOURCES = (AGGREGATE, PERCENTILE, ESTIMATE, SLF)
 
 
 @dataclass(frozen=True)
