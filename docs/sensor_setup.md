@@ -91,7 +91,9 @@ policy on 2026-11-13: eight top cameras and `lidar_cc` only. It has run with
 
 BEVFusion's boxes are read only by proposal_generation, after motion clusters
 and lifted instances exist. Motion classification, depth, mask tracking and
-lifting never see them. A matched detection adds provenance and nothing else.
+lifting never see them. A matched detection adds provenance, and its own box,
+directed heading, velocity and score beside the object's (`det_*` columns);
+the object's box, class, score and support stay as they were.
 An unmatched one adds an object only at score ≥ 0.6 with ≥ 5 non-ground
 points. The rules are in `src/proposal_generation/README.md`
 (`fusion_detector`). tracking ranks independent boxes first and never counts

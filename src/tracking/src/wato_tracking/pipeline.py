@@ -72,7 +72,7 @@ def track_chunk(
 ) -> list[list[Observation]]:
     """The chunk's tracks, each its observations in time order. member_cost:
     the chunk's entry of bag_appearance, None without appearance."""
-    rows = proposals.read(bag_id, chunk_id)
+    rows = io.load_proposals(bag_id, chunk_id)
     if cfg.confirmation.enabled:
         _require_verdicts(bag_id, chunk_id, rows)
     det_frames = detections.frames(rows, cfg.strong, cfg.duplicates)
@@ -133,6 +133,7 @@ def _frame(
         confident=o.det.confident,
         supporting_cam_ids=p.supporting_cam_ids,
         supporting_masklet_ids=p.supporting_masklet_ids,
+        detector=p.detector,
     )
 
 

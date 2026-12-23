@@ -12,9 +12,10 @@ matched is fused on its own, class-less if it has no class, so every object
 either source found has a fused row.
 
 A fusion_detector box (detector.py) then joins the object it shares the most
-points with, by the same rule, one to one. It is recorded as supporting
-provenance; the object's geometry, class, score and point count remain those
-of the motion/lifted sources. An unmatched detector box can supply a new
+points with, by the same rule, one to one. The object's geometry, class, score
+and point count remain those of the motion/lifted sources; the model's own box,
+score and velocity are carried beside them (Proposal.detector), as evidence
+nothing in fusion or tracking weighs. An unmatched detector box can supply a new
 object when fusion_detector.add_unmatched is set.
 """
 
@@ -216,6 +217,7 @@ def fuse(
                 p,
                 member_proposal_ids=p.member_proposal_ids
                 + (detector[joined[k]].proposal.proposal_id,),
+                detector=detector[joined[k]].proposal.detector,
             )
     if add_unmatched_detector:
         taken = set(joined.values())
