@@ -147,8 +147,11 @@ class SlfConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # SLF (slf.py): a box shape fit per track to its masks and LiDAR points,
-    # replacing Phase 3's size where the fit passes the gates below.
-    enabled: bool = True
+    # replacing Phase 3's size where the fit passes the gates below. Off:
+    # hand-labelled boxes explain the masks no better than Phase 3's do, so
+    # min_silhouette_gain can't tell a good fit from a bad one
+    # (docs/label_refinement_measurements.md, "SLF off by default").
+    enabled: bool = False
     # Not pedestrian: proposal_generation's deformable boxes already extend
     # a person to the class mean, and SLF only shrank them, against the
     # ground truth (docs/label_refinement_measurements.md, "SLF without
