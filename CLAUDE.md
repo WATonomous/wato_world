@@ -159,7 +159,9 @@ and labels (semantic_lifting per chunk, then proposal_generation once D–F and
 its detection are done); tracking and label_refinement follow on the bag.
 Each chunk's work is the stage's own `--chunk` run; `--sequential` restores one
 stage at a time. Every stage skips work whose outputs
-exist (ingest: each chunk's `manifest.json`; lidar_preprocessing's bag-level
+exist and were made with the settings and inputs it has now, and otherwise
+stops naming what changed (`wato_common.made_from`, below; `--accept-existing`
+records outputs older than that check, computing nothing) (ingest: each chunk's `manifest.json`; lidar_preprocessing's bag-level
 steps: outputs newer than their inputs, so they are never forced), so
 `--force <stage>` re-runs that stage and every later one. `--profile <name>` takes each stage's
 `<stage>.<name>.yaml`, falling back to the longest existing prefix (`wato_6cam`
@@ -360,6 +362,15 @@ doesn't load; the trim-bag end-to-end test skips).
   `src/tracking/README.md` ("Appearance") and the measurement behind it in
   `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
   and a tracking rerun.
+- **Outputs are reused only if this run would make the same ones.** Each
+  component records in its manifest (`made_from`) the parsed settings and input
+  identities behind each part of its outputs, and checks them before skipping;
+  a new setting that can't change an output goes in the component's
+  `_UNRELATED`, and a new input in its `_recipe`. Upstream outputs are named by
+  the run that made them, never by their manifest's hash: Step F rewrites
+  lidar_preprocessing's manifest after its readers ran. A manifest
+  that can't be saved fails the run (`ManifestWriteError`). Call `made_from.begin`
+  before overwriting, so an interrupted remake is not taken for a finished one.
 - **Sensor physics lives in `sensor_model.py`** (profiles `vlp32c`, `vlp16`,
   `hdl32e`, `vls128`), never in YAML. Rig geometry does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
@@ -554,8 +565,8 @@ current lock as constraints (`-c`) so nothing already pinned moves.
 **Provenance** (`wato_common/`): `provenance.py` reads `WATO_GIT_COMMIT`,
 `WATO_GIT_DIRTY`, `WATO_BUILD_TIME`, `WATO_BASE_IMAGE` and the hash of
 `/opt/watonomous/requirements.lock.txt`; `manifest.py` writes one manifest per
-(bag, chunk) per component with content-hashed inputs (> 64 MB: size + mtime),
-so a changed input marks the outputs stale. ingest writes `manifest.json`;
+(bag, chunk) per component with content-hashed inputs (> 64 MB: size + mtime);
+what decides whether outputs are reused is its `made_from`. ingest writes `manifest.json`;
 lidar_preprocessing, perception_2d, semantic_lifting, detection_3d,
 proposal_generation, tracking and label_refinement write
 `manifest_<component>.json` (semantic_lifting, detection_3d and

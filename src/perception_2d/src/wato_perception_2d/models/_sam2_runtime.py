@@ -31,14 +31,17 @@ BACKENDS = ("sam2", "dam4sam")
 def installed_sam2_commit() -> Optional[str]:
     """The commit the installed `sam-2` package was built from (its PEP 610
     direct_url.json; docker/perception_2d.Dockerfile's SAM2_COMMIT is the one
-    pin), or None when sam2 isn't installed from git."""
+    pin), or None when sam2 isn't installed from git or its record can't be read."""
     try:
         text = importlib.metadata.distribution("sam-2").read_text("direct_url.json")
     except importlib.metadata.PackageNotFoundError:
         return None
     if not text:
         return None
-    return json.loads(text).get("vcs_info", {}).get("commit_id")
+    try:
+        return json.loads(text).get("vcs_info", {}).get("commit_id")
+    except ValueError:
+        return None
 
 
 def propagation_provenance(backend: str, device: str) -> dict:

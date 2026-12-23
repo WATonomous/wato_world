@@ -93,7 +93,6 @@ class IngestConfig(BaseModel):
 
     chunk_seconds: float
     chunk_overlap_seconds: float
-    reference_clock: str
     max_cam_offset_ms: float
     pose_requirements: PoseRequirements
     # rosbag2 storage plugin ("mcap", "sqlite3").  Empty = detect from the bag,
@@ -102,7 +101,6 @@ class IngestConfig(BaseModel):
     topics: TopicMap
     ego_frame: str
     quality_thresholds: dict[str, float]
-    upstream_versions: dict[str, str] = Field(default_factory=dict)
 
 
 def load_config(path: str) -> IngestConfig:

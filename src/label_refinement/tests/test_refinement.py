@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from wato_common.artifact_store import (
+    chunk_root,
     lidar_proc_dir,
     lidar_proc_index_path,
     local_path,
@@ -39,6 +40,8 @@ from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_common.geometry.objects import ClassSizeGate
 from wato_common.io.parquet_io import write_table
+from wato_common import made_from, manifest
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import (
     POSES_SCHEMA,
     PROCESSED_SWEEPS_SCHEMA,
@@ -943,6 +946,17 @@ def test_frames_without_lidar_evidence_are_untrusted():
     assert trusted_frames(PHASE3, none, "car").all()
 
 
+def test_labels_made_with_other_settings_are_not_reused():
+    _stage()
+    run(PHASE3, bag_id=BAG)
+    other = PHASE3.model_copy(deep=True)
+    other.slf.max_views += 1  # SLF is off
+    run(other, bag_id=BAG)
+    other.moving.size_percentile = 80.0
+    with pytest.raises(OutdatedOutputsError, match="size_percentile was 90.0"):
+        run(other, bag_id=BAG)
+
+
 ESTIMATED = PHASE3.model_copy(
     update={"estimate": EstimateConfig(enabled=True, outlines=False, workers=1)}
 )
@@ -1028,6 +1042,28 @@ def test_a_track_without_a_detector_box_is_not_estimated():
     assert refined_labels.read(BAG) == before
 
 
+@pytest.mark.parametrize("points", ["lifted", "region"])
+def test_an_estimate_made_before_a_lifting_rerun_is_not_reused(points):
+    """It leaves out what other objects claim, whichever returns a parked
+    track's own box is fit to."""
+
+    def rerun_lifting():
+        made = {made_from.OUTPUTS: made_from.Recipe({})}
+        path = f"{chunk_root(BAG, CHUNK)}/manifest_semantic_lifting.json"
+        record = made_from.record("semantic_lifting", BAG, CHUNK, made)
+        manifest.save(local_path(path), record)
+
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    cfg.parked.points = points
+    rerun_lifting()
+    run(cfg, bag_id=BAG)
+    run(cfg, bag_id=BAG)
+    rerun_lifting()
+    with pytest.raises(OutdatedOutputsError, match="semantic_lifting"):
+        run(cfg, bag_id=BAG)
+
+
 def test_the_estimate_needs_tracks_that_carry_detector_boxes():
     _stage()
     path = local_path(tracks_path(BAG))
@@ -1038,3 +1074,19 @@ def test_the_estimate_needs_tracks_that_carry_detector_boxes():
     run(PHASE3, bag_id=BAG)  # the default doesn't read them
     with pytest.raises(ValueError, match="re-run tracking"):
         run(ESTIMATED, bag_id=BAG, force=True)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _stage()
+    blocked = local_path(
+        f"{chunk_root(BAG, "0000")}/manifest_label_refinement.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_label_refinement.json.*IsADirectoryError"
+    ):
+        run(PHASE3, bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(PHASE3, bag_id=BAG)

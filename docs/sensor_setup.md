@@ -108,8 +108,8 @@ frozen-input on/off comparison against those labels.
 ## Regenerating saved labels
 
 Ingest rejects reuse when completed chunks contain different camera/LiDAR
-topics. Detection rejects reuse when its resolved inference configuration
-differs or is absent from an older manifest. Rebuild the changed components
+topics, and every stage rejects reuse of outputs made with other settings or
+inputs ("Reusing outputs" in the root README). Rebuild the changed components
 before using deploy images; development services bind the current sources.
 Sensor changes require ingest and every downstream stage to rerun:
 

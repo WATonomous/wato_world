@@ -84,7 +84,11 @@ labels 77% of in-mask points instead of 57%, mostly cars at 20–50 m.
 ./watod run semantic_lifting --bag <bag_id> [--chunk <chunk_id>] [--force]
 ```
 
-Chunks whose `lifted_stats.parquet` exists are skipped unless `--force`. Each
+Chunks whose `lifted_stats.parquet` exists are skipped unless `--force`, and
+stop the run when made with other settings or inputs ("Reusing outputs" in the
+root README). A chunk with masks but no depth maps, or with fewer maps for a
+camera than the depth pass wrote, stops the run naming the `perception_2d
+depth` command: lifted without them it would hold no objects. Each
 chunk gets `manifest_semantic_lifting.json` (wato_common.manifest): config,
 build provenance, and hashed inputs — the per-sweep world NPZs, masks and
 depth maps through their producers' manifests and indexes. The earlier

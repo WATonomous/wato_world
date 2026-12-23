@@ -9,14 +9,16 @@ from __future__ import annotations
 import logging
 import os
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from tqdm import tqdm
 
+from wato_common import made_from
 from wato_common.artifact_store import chunks_index_path, local_path, manifest_path
 from wato_common.artifacts import gt_boxes
 from wato_common.artifacts.calibration import Calibration
 from wato_common.io.parquet_io import read_rows
+from wato_common.provenance import file_sha256
 from wato_ingest.annotate import store as label_store
 from wato_ingest.artifacts import frame_index, manifest, quality
 from wato_ingest.config import IngestConfig
@@ -82,6 +84,61 @@ def _check_existing_sensors(
             )
 
 
+def _bag_size(bag_path: str) -> str | None:
+    """The recording as compared: a copy keeps its size but not its mtime, and
+    hashing tens of gigabytes would cost more than the check is worth. None
+    when it isn't there: a finished chunk is skipped without its recording."""
+    if os.path.isdir(bag_path):
+        files = [os.path.join(d, f) for d, _, fs in os.walk(bag_path) for f in fs]
+    elif os.path.exists(bag_path):
+        files = [bag_path]
+    else:
+        return None
+    return f"{sum(os.path.getsize(f) for f in files)} bytes"
+
+
+def _recipe(
+    cfg: IngestConfig, bag_path: str, calibration_source: str | None
+) -> made_from.Recipe:
+    """An input that isn't given (no recording, no --calibration) isn't
+    compared: a re-run without --calibration keeps the authored one."""
+    inputs = {
+        "recording": _bag_size(bag_path),
+        "calibration": calibration_source and file_sha256(calibration_source),
+    }
+    return made_from.Recipe.of(
+        cfg,
+        {k: v for k, v in inputs.items() if v is not None},
+        # Only tags for a person in quality.json; no stage reads them.
+        ignore=("quality_thresholds",),
+    )
+
+
+def _settle_ingested(
+    bag_id: str,
+    recipe: made_from.Recipe,
+    only_chunk: str | None,
+    accept_existing: bool,
+    config_path: str,
+) -> None:
+    """Check the chunks this run won't decode again."""
+    index = local_path(chunks_index_path(bag_id))
+    rows = read_rows(chunks_index_path(bag_id)) if os.path.exists(index) else []
+    made_from.settle(
+        "ingest",
+        bag_id,
+        [
+            r["chunk_id"]
+            for r in rows
+            if only_chunk in (None, r["chunk_id"])
+            and chunk_ingested(bag_id, r["chunk_id"])
+        ],
+        lambda _: {made_from.OUTPUTS: recipe},
+        accept_existing=accept_existing,
+        config_path=config_path,
+    )
+
+
 def _check_labels_frame(bag_id: str, cfg: IngestConfig) -> None:
     """Labels are world coordinates, so re-ingesting under another pose topic
     would leave them in a frame that no longer exists, with nothing to show it."""
@@ -114,6 +171,7 @@ def run_bag(
     calibration_source: str | None = None,
     only_chunk: str | None = None,
     force: bool = False,
+    accept_existing: bool = False,
 ) -> list[ChunkRunResult]:
     """Run ingest end-to-end for a single bag.
 
@@ -133,11 +191,24 @@ def run_bag(
     Without `force`, a bag whose every chunk is ingested is skipped before
     anything is written (so a re-run can't replace an authored calibration
     with the bag's), and otherwise a chunk with a manifest is not decoded
-    again. Returns the chunks ingested by this call.
+    again. Either way a finished chunk made with other settings, another
+    recording or another authored calibration raises (wato_common.made_from).
+    accept_existing: ingest nothing; record finished chunks that predate the
+    record of what made them as made with ``cfg``. Returns the chunks ingested
+    by this call.
     """
     _check_labels_frame(bags.derive_bag_id(bag_path, bag_id), cfg)
     if not force:
         _check_existing_sensors(bags.derive_bag_id(bag_path, bag_id), cfg, only_chunk)
+        _settle_ingested(
+            bags.derive_bag_id(bag_path, bag_id),
+            _recipe(cfg, bag_path, calibration_source),
+            only_chunk,
+            accept_existing,
+            config_path,
+        )
+    if accept_existing:
+        return []
     if not force and bag_ingested(bags.derive_bag_id(bag_path, bag_id), only_chunk):
         log.info(
             "bag %s already ingested — skipping (use --force)",
@@ -182,6 +253,9 @@ def run_bag(
         if not chunk_rows:
             raise ValueError(f"chunk_id {only_chunk} not found")
 
+    made = _recipe(cfg, bag_path, calibration_source)
+    if calibration_source is None:
+        made = replace(made, inputs={**made.inputs, "calibration": "the recording's"})
     results: list[ChunkRunResult] = []
     steps_per_chunk = 5
     bar = tqdm(
@@ -195,6 +269,7 @@ def run_bag(
             log.info("chunk %s already ingested — skipping (use --force)", c.chunk_id)
             bar.update(steps_per_chunk)
             continue
+        made_from.begin("ingest", bag_id, c.chunk_id)
         # Poses first: a pose stream that fails the density / frame
         # requirements aborts the bag before the expensive image + LiDAR decode.
         bar.set_description(f"ingest {c.chunk_id} poses")
@@ -243,6 +318,9 @@ def run_bag(
             bag_path=bag_path,
             config_path=config_path,
             extra={
+                **made_from.record(
+                    "ingest", bag_id, c.chunk_id, {made_from.OUTPUTS: made}
+                ),
                 "topic_check": {
                     "found_camera_images": topic_check.found_camera_image_topics,
                     "found_camera_infos": topic_check.found_camera_info_topics,
