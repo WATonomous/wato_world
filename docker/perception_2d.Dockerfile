@@ -55,6 +55,9 @@ ENV UV_HTTP_TIMEOUT=900
 #               standalone groundingdino package)
 #               ultralytics==8.4.175  (YOLO26, the closed-set detector backend
 #               — pure PyTorch, no custom ops; AGPL-3.0)
+#               ftfy wcwidth pycocotools  (+ the `sam3` git install below:
+#               detection.backend sam3; timm, iopath, regex and
+#               huggingface_hub, its other deps, are already locked)
 #   depth       depth-anything-v2 opencv-python-headless matplotlib
 #   tracker     hydra-core iopath  (+ the `sam2` git install below)
 #   reid        xformers==0.0.31   (memory-efficient attention for DINOv2
@@ -103,3 +106,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get -qq autoremove -y && apt-get -qq clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
     && python3 -c 'import torch; from sam2 import _C; assert callable(_C.get_connected_componnets)'
+
+# SAM 3 (detection.backend: sam3) via Meta's official `sam3` package, pinned to
+# an exact commit: no PyPI release of the code measured, and `main` moves.
+# --no-deps: its dependencies are in the lock above. It declares numpy<2 and
+# runs on the locked numpy 2.5.3, as perception_2d already does (see the lock's
+# drift notes). Pure Python, no CUDA build. The weights (facebook/sam3) are
+# gated and fetched by scripts/fetch_models.py. License: SAM License (Meta).
+ARG SAM3_COMMIT=31cb7e624e4fe95301b1be1d4e809111593d2e45
+RUN uv pip install --system --break-system-packages --no-deps --no-cache \
+        "sam3 @ git+https://github.com/facebookresearch/sam3.git@${SAM3_COMMIT}" \
+    && python3 -c 'from sam3 import build_sam3_image_model'
