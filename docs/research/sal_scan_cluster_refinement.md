@@ -2,6 +2,10 @@
 
 Research checked 2026-11-06. Scope: the geometric refinement in SAL's pseudo-label engine, with implementation choices explicitly separated below.
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 ## Verified source behavior
 
 SAL builds a DBSCAN cluster ensemble from each scan after ground removal using Patchwork++. Algorithm 1 builds that ensemble before its camera loop: its input is the scan, rather than each lifted instance's selected points. [Appendix A.1](https://arxiv.org/html/2403.13129#A1.SS1)
@@ -59,8 +63,6 @@ Under `support_method: scan_clusters`, `lifted.refinement.enabled: false` retain
 `proposal_refinement.parquet` records every instance/frame match: support method, best scale/component and IoU, status, seed/refined/addition/removal counts, final emission, and final counts when emitted. Best-candidate metadata is retained even for a rejected match. It is component-local diagnostics, written before the proposals completion marker and included in the manifest. It does not export per-point membership or independently verified point accuracy.
 
 ## Validation and remaining limits
-
-Final pinned-image checks: `./watod test proposal_generation -q` passed 60 proposal tests and 195 common tests; `./watod test tracking -q` passed 14 tracking tests and the same 195 common tests. Each image skipped the optional `test_progress` module because `tqdm` is absent. Ruff and `git diff --check` passed. No dependency or lockfile changes were needed.
 
 Behavioral tests cover unlabelled-point recovery and contamination removal; strict threshold equality; original fallback including noise/disconnected support; multiscale selection and ties; self-counting and coincident-return multiplicity; sparse-border chains versus dense-core chains; cross-scale overlaps; missing ground; stable sweep point indices; original-confidence preservation; small-seed recovery before the box floor; artifact round trips and legacy compatibility; and tracking's seed evidence gate. A staged full pipeline verifies static recovery through input loading, fitting, audit output, and unmatched fusion.
 

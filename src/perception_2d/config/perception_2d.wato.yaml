@@ -43,7 +43,7 @@ detection:
     # by path — never by name, which would download whatever upstream ships.
     checkpoint: "/data/models/yolo26x.pt"
     conf: 0.25            # min box confidence
-    iou: 0.7              # NMS IoU
+    iou: 0.7              # NMS IoU; unused by YOLO26 (end-to-end, no NMS)
     imgsz: 1280           # inference size; WATO frames are 1280x1024
     # COCO class → taxonomy class; anything unmapped is dropped, and a taxonomy
     # class nothing maps to is never detected (logged at startup). COCO labels a

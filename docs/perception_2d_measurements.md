@@ -4,9 +4,18 @@ The measurements behind perception_2d's defaults. The behaviour
 itself is in the component README. "The debug clip" is 181 frames of one WATO
 pano camera at 1280×1024; timings are on an RTX 5070 Ti.
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 ## Detector backends
 
 - YOLO26-x takes ~30 ms per keyframe at `imgsz: 1280`.
+- `detection.yolo.iou` does nothing with YOLO26: the model is end-to-end, and
+  ultralytics 8.4.175's `non_max_suppression` takes its branch for such models,
+  keeping rows above `conf` (class filter, `max_det`) and returning before any
+  IoU suppression (`ultralytics/utils/nms.py`). Overlapping boxes reach the
+  tracker as they are; the birth gate decides whether one starts a track.
 - Ultralytics treats a numpy image as BGR. Passing the pipeline's RGB frames
   straight through measurably changed detections on a WATO frame (a fire hydrant
   and a stop sign were lost, every score shifted), so `detect()` converts.
@@ -457,7 +466,7 @@ are not worse: 1.2% fragments against 7.1% for tracks born inside, and the same
 8× between samples more often (16% vs 4%), as objects entering the view do. So
 births at the border are not suppressed.
 
-Traffic cones and barriers, the two taxonomy classes COCO lacks: the pinned
+Traffic cones and barriers, the two nuScenes classes COCO lacks: the pinned
 GroundingDINO prompted with only `traffic cone . barrier .` over 1992 sampled
 images (every 30th per camera) gave 252 cone and 1065 barrier detections ≥ 0.25.
 The top barrier hits were sound walls, fences and the ego rack; no temporary

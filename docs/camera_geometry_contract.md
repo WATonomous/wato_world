@@ -49,6 +49,12 @@ the new image. Ingest rejects unnormalized CameraInfo binning/ROI and
 unsupported rectification transforms/stereo baselines. These need an authored
 `--calibration` describing the stored images.
 
+A bag that recorded only rectified images can't take new raw intrinsics: its
+pixels were already warped with the old ones. An extrinsic correction keeps
+its rectified K. New intrinsics come from a checkerboard calibration on the
+car's `image_raw` (wato_monorepo `camera_calib/DEVELOPING.md`) and apply to
+recordings made after it.
+
 Invalid forward points return NaN pixels, zero depth and false visibility.
 Finite off-image points retain coordinates/depth but have false visibility
 when bounds are requested. Inverse projection rejects nonfinite pixels and
@@ -65,7 +71,9 @@ coordinates in float64.
 The zero-offset initial model reproduces Phase 3's smoothed positions.
 Accepted fits export exactly the evaluated positions for every track frame,
 including those without a selected image. There is no second smoothing or
-ground resampling after acceptance. Heading and bottom remain Phase 3's.
+ground resampling after acceptance. The bottom remains Phase 3's; the heading
+is Phase 3's plus SLF's fitted correction for vehicles and two-wheelers
+(`src/label_refinement/README.md`, "Heading").
 
 This is a rounded-box SLF adaptation; see the
 [primary-source review](research/slf_projection_implementation_review.md).

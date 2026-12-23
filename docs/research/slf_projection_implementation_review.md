@@ -29,7 +29,7 @@ These are regression findings from this change's implementation and tests, not c
 
 ## Adaptations and remaining limitations
 
-The current model deliberately fits one rounded-box size and shared planar offset per track, with Phase 3 heading and bottom fixed, robust SDF point loss, class size priors, and min-SDF silhouettes. These differ from the method above; they are not evidence of additional projection errors.
+The model reviewed here fit one rounded-box size and shared planar offset per track, with Phase 3 heading and bottom fixed, robust SDF point loss, class size priors, and min-SDF silhouettes. It has since added a fitted heading correction for vehicles and two-wheelers and dropped pedestrians from SLF; `src/label_refinement/README.md` describes the current model. These differ from the method above; they are not evidence of additional projection errors.
 
 The omitted first-intersection constraint leaves a possible front/back surface ambiguity. Points selected only from enlarged observed boxes can also omit genuine object returns or retain contaminants. These are limitations requiring targeted probes before changing the model; this review does not establish either as the cause of a particular track failure.
 

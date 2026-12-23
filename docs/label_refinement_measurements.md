@@ -7,6 +7,10 @@ stationary), tracks from tracking's defaults. Owned frames only, matched within
 2 m at the annotated instants. "Tracked" is the track's box as proposed;
 errors are medians on matched boxes, prediction − ground truth.
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 ## Before and after
 
 Tracks from the current defaults (proposal_generation's fragment filter
@@ -537,7 +541,7 @@ All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:
 vehicles boxed from their accumulated points (482 before linking, when a
 parked car across a seam was two tracks with half the points each). SLF fit
 2,423 tracks in 742 s (0.3 s each, building the views most of it) and kept
-374. No ground truth yet.
+374. Not scored against ground truth.
 
 | WATO, SLF | fits | kept | silhouette residual, kept / not | kept l / w / h, Phase 3 → SLF |
 |---|---|---|---|---|

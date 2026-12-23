@@ -3,11 +3,16 @@
 BEVFusion (the car's `resnet50_trt11_int8`, TensorRT 10.16, RTX 4090) run
 offline by detection_3d. Measured 2026-11-09 on branch `bzheng/bevfusion`.
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 **Caveat on nuScenes.** Both nuScenes scenes this repo has, 0061 and 1100,
 are in nuScenes' `train` split (nuscenes-devkit `splits.py`), which the
 checkpoint was trained on. Their scores check the adapter and bound what the
 model can do; they are not held-out accuracy. The held-out mini scenes are
-0103 and 0916 (`mini_val`), not yet converted. WATO has no ground truth yet.
+0103 and 0916 (`mini_val`), not yet converted. WATO's only ground truth, the
+annotator's labels for July 7 chunk 0005, is not scored here yet.
 
 ## The box conventions, against nuScenes ground truth
 
@@ -131,8 +136,38 @@ hashed per frame). No two runs agree on any box row. Of the ~465 boxes at
 score ≥ 0.6, 11–18 appear in one run and not another, and a matched box's
 score moves by up to 0.10; the differences between two runs of one code are
 as large as between the old and new code. The camera encoder alone is
-deterministic; `docs/sensor_setup.md` attributes the full model's repeat
+deterministic; the GPU input audit below attributes the full model's repeat
 variation to its stochastic LiDAR voxelization. `fusion_detector` boxes, and the proposals
 and tracks built on them, therefore differ slightly between reruns of one
 bag. Scripts and per-run tables: `data/artifacts/eval_runs/2026-11-22_speedups/`
 (`verify_det_inputs.py`, `det_diff.py`).
+
+## GPU input audit (2026-11-11)
+
+The rebuilt detection image and TensorRT 10.16 engines ran three real frames
+of the July bag on an RTX 4090. Each call received `(8, 900, 1600, 3)` images,
+eight calibration matrices and eight timestamps, with only `lidar_cc` input
+sweep IDs. The frames used 17,983 / 35,933 / 53,911 points from 1 / 2 / 3
+centre sweeps and produced 200 raw boxes each.
+
+The isolated camera encoder returned `(8, 32, 88, 80)` features. Repeated
+identical inference had zero feature difference. Ablating each view changed
+that view's features (maximum absolute delta 2.69–5.03) and changed the other
+seven views by exactly zero. All eight full-model ablations exceeded five
+times the repeat score variation in the saved report. Full-model inference
+includes stochastic LiDAR voxelization; an earlier SW repeat fell below that
+conservative threshold. The deterministic encoder probe establishes per-view
+processing independently of final detection changes on a particular frame.
+
+The machine-readable report was
+`data/artifacts/eval_runs/bevfusion_8cam_cc_inputs.json`, gitignored and no
+longer on disk. Reproduce it inside the detection image after ingest and
+LiDAR preprocessing:
+
+```bash
+python3 /ws/src/detection_3d/scripts/audit_inputs.py \
+  --bag sensors_2026_07_07_23_01_24_2_with_eidos_mcap \
+  --config /ws/src/detection_3d/config/detection_3d.wato.yaml \
+  --frames 3 --ablate-cameras \
+  --out /data/artifacts/eval_runs/bevfusion_8cam_cc_inputs.json
+```

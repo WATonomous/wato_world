@@ -6,6 +6,10 @@ cloud within one voxel of a static-map surface, scored with
 `scripts/compare_seg_dynamic.py`. There are no labels, so these are proxies, not
 accuracy.
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 ## Returns on the vehicle itself (2026-11-16)
 
 Raw sweeps in the sensor frame, 20 per chunk:

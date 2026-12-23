@@ -9,6 +9,10 @@ the cited source's own statement. The design was built on 2026-11-17 and
 is on by default after gate A; its nuScenes and WATO results are under
 "Design".
 
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
+
 ## Summary
 
 Most false boxes on WATO are a camera mask attached to the wrong LiDAR
@@ -68,9 +72,9 @@ or the background behind through a gap. `largest_group` then keeps the
 largest 2 m-connected part of whatever was claimed, and any ≥ 5 points make
 a box. The opt-in `scan_clusters` path keeps the original seed when no
 cluster matches (SAL's rule, written for segmentation), so it boxes the same
-points. The earlier diagnosis of foreground cars labelling background
-(`docs/lifting_background_diagnosis.md`) found the same mechanism behind a
-calibration error; with calibration fixed, occlusion and range produce it
+points. An earlier diagnosis of foreground cars labelling background
+(July 7 chunk 0005, PANO_NN, 2026-11-09) found the same mechanism behind a
+camera rotation error; with calibration fixed, occlusion and range produce it
 on their own.
 
 ## How published pipelines handle it

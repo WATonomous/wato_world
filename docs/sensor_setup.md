@@ -82,69 +82,23 @@ fitted on one 218 s recording; the car's URDF still holds the recorded values.
 
 ## Existing July bag artifacts
 
-The existing `sensors_2026_07_07_23_01_24_2_with_eidos_mcap` output directory
-has **not** been regenerated under this sensor policy. Its ingest manifest
-and calibration record eight top cameras plus `lidar_cc` and `lidar_ne`.
-Its earlier BEVFusion run used six cameras, omitting EE/WW, with centre-LiDAR
-points only. Changing YAML does not change these saved outputs.
-
-On chunk 0000 before this change, 4,814 of 8,608 fused proposals included a
-BEVFusion detection and took its geometry; 1,223 were detector-only. Only
-eight of those detector-only rows reached score 0.6. These counts describe
-the old run and policy, rather than quality estimates or predictions for
-eight-camera inference.
+`sensors_2026_07_07_23_01_24_2_with_eidos_mcap` was re-ingested under this
+policy on 2026-11-13: eight top cameras and `lidar_cc` only. It has run with
+`calibration_rotfix_v2` since 2026-11-15
+(`docs/semantic_lifting_measurements.md`, "Adopted: `calibration_rotfix_v2`").
 
 ## Supplemental detector policy
 
-Motion clusters and camera-lifted instances are produced before reading
-BEVFusion proposals. Detection priors do not feed motion classification,
-depth, mask tracking, lifting or lifted support refinement.
-
-- Matched detections add source provenance. The existing object's box,
-  class, score, point count and camera support remain unchanged.
-- Matched detector scores do not make weak independent evidence strong.
-  Detector and camera lifting are never counted as two independent sources.
-- Unmatched detections add recall only at score ≥ 0.6 and with at least five
-  current-frame non-ground points. These are the existing detector birth
-  confidence and lifted support minimum, not calibrated WATO thresholds.
-- Duplicate suppression and track association give motion/lifted observations
-  priority over detector-only additions, including weak independent boxes.
-- Raw detector boxes and each source's proposals remain available for
-  separate evaluation. Refinement still uses the resulting tracks, masks and
-  observed points, so detector-only additions can create new label tracks.
-
-This bounds detector influence without claiming accuracy gains. WATO ground
-truth evaluation and a frozen-input enabled/disabled comparison remain
-necessary to quantify the eight-view detector's added recall and false positives.
-
-## GPU input audit (2026-11-11)
-
-The rebuilt detection image and TensorRT 10.16 engines ran three real frames
-of the July bag on an RTX 4090. Each call received `(8, 900, 1600, 3)` images,
-eight calibration matrices and eight timestamps, with only `lidar_cc` input
-sweep IDs. The frames used 17,983 / 35,933 / 53,911 points from 1 / 2 / 3
-centre sweeps and produced 200 raw boxes each.
-
-The isolated camera encoder returned `(8, 32, 88, 80)` features. Repeated
-identical inference had zero feature difference. Ablating each view changed
-that view's features (maximum absolute delta 2.69–5.03) and changed the other
-seven views by exactly zero. All eight full-model ablations exceeded five
-times the repeat score variation in the saved report. Full-model inference
-includes stochastic LiDAR voxelization; an earlier SW repeat fell below that
-conservative threshold. The deterministic encoder probe establishes per-view
-processing independently of final detection changes on a particular frame.
-
-Machine-readable report:
-`data/artifacts/eval_runs/bevfusion_8cam_cc_inputs.json` (local, untracked).
-Reproduce inside the detection image after ingest and LiDAR preprocessing:
-
-```bash
-python3 /ws/src/detection_3d/scripts/audit_inputs.py \
-  --bag sensors_2026_07_07_23_01_24_2_with_eidos_mcap \
-  --config /ws/src/detection_3d/config/detection_3d.wato.yaml \
-  --frames 3 --ablate-cameras \
-  --out /data/artifacts/eval_runs/bevfusion_8cam_cc_inputs.json
-```
+BEVFusion's boxes are read only by proposal_generation, after motion clusters
+and lifted instances exist. Motion classification, depth, mask tracking and
+lifting never see them. A matched detection adds provenance and nothing else.
+An unmatched one adds an object only at score ≥ 0.6 with ≥ 5 non-ground
+points. The rules are in `src/proposal_generation/README.md`
+(`fusion_detector`). tracking ranks independent boxes first and never counts
+detector + lift as two sources (`src/tracking/README.md`, "Detections"). The
+eight-view detector's added recall and false positives are unmeasured: that
+needs scoring against WATO ground truth (the annotator's July 7 chunk 0005
+labels) and a frozen-input on/off comparison.
 
 ## Regenerating saved labels
 
@@ -160,5 +114,4 @@ Sensor changes require ingest and every downstream stage to rerun:
   --profile wato --force ingest
 ```
 
-Use a new `--bag-id` if the old output set must remain available. A full bag
-relabeling run was not part of the GPU input audit above.
+Use a new `--bag-id` if the old output set must remain available.

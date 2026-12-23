@@ -6,7 +6,13 @@ nuScenes ground truth (`gt_boxes.parquet`, imported from the converted bags):
 scene-0061 (ego driving; 42 objects with a motion state) and scene-1100 (ego
 stationary; 25), each one chunk, proposals from `proposal_generation.yaml`.
 Matching is within 2 m at the annotated instants (37 and 38 of them, 2 Hz).
-WATO has no ground truth yet; it is scored by the instance-split proxy.
+WATO is scored by the instance-split proxy. Its only ground truth, the
+annotator's labels for July 7 chunk 0005 (555 instants, 6,021 boxes in
+`gt_boxes`, 2026-12-03), scores the class gate below ("Class gate").
+
+Paths under `data/artifacts/eval_runs/` name local, gitignored run
+directories that no longer exist; the text records what their scripts and
+tables showed.
 
 ## Association, duplicates and re-linking
 
