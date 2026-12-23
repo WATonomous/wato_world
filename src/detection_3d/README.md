@@ -31,6 +31,10 @@ LiDAR — the model sees:
   close points as in training, unless lidar_preprocessing's own
   `remove_close_m` (nuScenes profile: 1.0 m) already dropped them from every
   world sweep; the detector's input then differs from training there.
+  `detection_3d.wato_vls128.yaml` sets `past_sweeps: 0`: one VLS-128 sweep is
+  ~177k points inside the voxel box (ten VLP-32C sweeps ~180k), a second would
+  pass the engine's 300k budget and `assemble_points` cuts the oldest points in
+  array order, an angular sector of that sweep.
 - **Images at nuScenes geometry.** The model's camera input is a 1600×900
   image it resizes by 0.48 and crops from the bottom. The car resizes WATO's
   1280×1024 by 0.55, so the crop starts at row 558 — at or below every

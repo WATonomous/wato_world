@@ -15,20 +15,17 @@ of the dynamic set (measurements: docs/lidar_preprocessing_measurements.md):
 from __future__ import annotations
 
 import logging
+import os
 
 import numpy as np
 from tqdm import tqdm
 
 from wato_lidar_preprocessing.config import ComponentConfig
 from wato_lidar_preprocessing.ray_traversal import (
+    ShardedLogOdds,
     accumulate_cov,
-    apply_global_map_boost,
-    build_hit_shield,
-    compute_normals,
-    extract_log_odds_arrays,
+    compute_normal_table,
     make_cov_dicts,
-    make_log_odds_dicts,
-    update_sweep_log_odds,
 )
 from wato_lidar_preprocessing.sensor_model import SensorModel
 from wato_lidar_preprocessing.voxel import voxel_indices
@@ -46,6 +43,16 @@ CLASS_AMBIGUOUS = 1  # evidenced + has_hits + p_dynamic ≤ p_occ < p_static
 CLASS_UNDER_EVIDENCED = 2  # has_hits but n_obs < min_observations
 CLASS_FREE_ONLY = 3  # traversed but never hit (n_hits == 0)
 CLASS_DYNAMIC = 4  # evidenced + has_hits + p_occ < p_dynamic_threshold
+
+# Ray-traversal threads per process (ShardedLogOdds); None = every CPU.
+_threads: int | None = None
+
+
+def set_threads(n: int | None) -> None:
+    """Threads the log-odds pass uses in this process: the pipeline gives each
+    of its worker processes a share of the CPUs."""
+    global _threads
+    _threads = None if n is None else max(1, int(n))
 
 
 def frame_groups(meta_rows: list[dict], canonical_lidar: str | None) -> list[list[int]]:
@@ -106,7 +113,6 @@ def build_log_odds_grid(
     (unique_keys, lo, n_obs, n_hits). origin_cache feeds Pass 2's near-range
     dynamic gate (cfg.dynamic_min_range_m).
     """
-    log_odds_dict, n_obs_dict, n_hits_dict = make_log_odds_dicts()
     cov_dicts = make_cov_dicts()
 
     voxel_size = cfg.voxel_size_m
@@ -193,89 +199,101 @@ def build_log_odds_grid(
         accumulate_cov(xyz, ground_mask, origin, voxel_size, cov_dicts)
 
     # Estimate one surface normal per planar, sufficiently-observed voxel.
-    normal_dicts = compute_normals(cov_dicts, min_pts=cfg.min_observations)
+    normal_table = compute_normal_table(cov_dicts, min_pts=cfg.min_observations)
+    del cov_dicts
 
     # --- Sub-pass 1b: ray traversal, one frame at a time, with the incidence
-    # gate, the frame's hit shield, and the global prior. ---------------------
+    # gate, the frame's hit shield, and the global prior. The grid is split
+    # over threads by voxel key; each voxel's updates keep the sequential
+    # order, so the result is the single-threaded kernel's, bit for bit. ------
+    grid = ShardedLogOdds(_threads or os.cpu_count() or 1)
     groups = frame_groups(meta_rows, cfg.frame_sync.canonical_lidar)
-    for group in tqdm(groups, desc=f"classify chunk {chunk_id} pass 1b", unit="frame"):
-        # Every scanner's non-ground returns in this frame shield their voxel
-        # and its neighbours from the frame's own carving (build_hit_shield).
-        hit_parts = [
-            sweep_keys[i]
-            if ground_mask_cache[i] is None
-            else sweep_keys[i][~ground_mask_cache[i]]
-            for i in group
-        ]
-        shield = build_hit_shield(np.unique(np.concatenate(hit_parts)))
+    try:
+        for group in tqdm(
+            groups, desc=f"classify chunk {chunk_id} pass 1b", unit="frame"
+        ):
+            # Every scanner's non-ground returns in this frame shield their
+            # voxel and its neighbours from the frame's own carving.
+            hit_parts = [
+                sweep_keys[i]
+                if ground_mask_cache[i] is None
+                else sweep_keys[i][~ground_mask_cache[i]]
+                for i in group
+            ]
+            hit_keys = np.unique(np.concatenate(hit_parts))
 
-        for i in group:
-            row = meta_rows[i]
-            keys = sweep_keys[i]
-            if keys.shape[0] == 0:
-                continue
-            sweep_origin = origin_cache[i]
-            ground_mask = ground_mask_cache[i]
-            if xyz_cache[i] is not None:
-                xyz = xyz_cache[i]
-            else:
-                xyz, _, _, _ = load_world_full(row["world_path"])
+            origins, endpoints, grounds = [], [], []
+            for i in group:
+                row = meta_rows[i]
+                keys = sweep_keys[i]
+                if keys.shape[0] == 0:
+                    continue
+                if xyz_cache[i] is not None:
+                    xyz = xyz_cache[i]
+                else:
+                    xyz, _, _, _ = load_world_full(row["world_path"])
+                origins.append(origin_cache[i])
+                endpoints.append(xyz)
+                grounds.append(ground_mask_cache[i])
 
             # Ground rays are traversed for their free-space evidence but add
-            # no +l_occ at the endpoint: the road is not a mover, and crediting
-            # it with occupancy makes every drive-over reinforce a surface
-            # that Patchwork++ has already claimed. The kernel applies this per
-            # point.
-            update_sweep_log_odds(
-                sweep_origin,
-                xyz,
-                ground_mask,
+            # no +l_occ at the endpoint: the road is not a mover, and
+            # crediting it with occupancy makes every drive-over reinforce a
+            # surface that Patchwork++ has already claimed. The kernel applies
+            # this per point.
+            grid.trace_frame(
+                origins,
+                endpoints,
+                grounds,
+                hit_keys,
                 origin,
                 voxel_size,
                 margin_m,
                 max_len,
-                log_odds_dict,
-                n_obs_dict,
-                n_hits_dict,
                 l_occ,
                 l_free,
                 d_star,
-                normal_dicts=normal_dicts,
-                grazing_cos=grazing_cos,
-                shield=shield,
+                normal_table,
+                grazing_cos,
             )
 
-            # Collect global-map matches for the one-time prior (non-ground
-            # only).
-            if global_map_prior is not None:
-                if ground_mask is not None:
-                    boost_select = ~ground_mask
-                    boost_xyz = xyz[boost_select]
-                    boost_keys = keys[boost_select]
-                else:
-                    boost_xyz = xyz
-                    boost_keys = keys
-                if boost_xyz.shape[0] > 0:
-                    map_hit, ranges = global_map_prior.query_sweep(
-                        boost_xyz, sweep_origin
-                    )
-                    if map_hit.any():
-                        cred = sensor_model.range_weight(ranges[map_hit], voxel_size)
-                        prior_keys_parts.append(boost_keys[map_hit])
-                        prior_cred_parts.append(cred.astype(np.float32))
+            for i, xyz in zip([i for i in group if sweep_keys[i].shape[0]], endpoints):
+                sweep_origin = origin_cache[i]
+                ground_mask = ground_mask_cache[i]
+                keys = sweep_keys[i]
 
-    # One-time global-map prior shift over the chunk-wide matched voxel set.
-    if prior_keys_parts:
-        apply_global_map_boost(
-            np.concatenate(prior_keys_parts),
-            np.concatenate(prior_cred_parts),
-            sensor_model.l_map_prior,
-            log_odds_dict,
-        )
+                # Collect global-map matches for the one-time prior
+                # (non-ground only).
+                if global_map_prior is not None:
+                    if ground_mask is not None:
+                        boost_select = ~ground_mask
+                        boost_xyz = xyz[boost_select]
+                        boost_keys = keys[boost_select]
+                    else:
+                        boost_xyz = xyz
+                        boost_keys = keys
+                    if boost_xyz.shape[0] > 0:
+                        map_hit, ranges = global_map_prior.query_sweep(
+                            boost_xyz, sweep_origin
+                        )
+                        if map_hit.any():
+                            cred = sensor_model.range_weight(
+                                ranges[map_hit], voxel_size
+                            )
+                            prior_keys_parts.append(boost_keys[map_hit])
+                            prior_cred_parts.append(cred.astype(np.float32))
 
-    unique_keys, lo_vals, n_obs_vals, n_hits_vals = extract_log_odds_arrays(
-        log_odds_dict, n_obs_dict, n_hits_dict
-    )
+        # One-time global-map prior shift over the chunk-wide matched voxels.
+        if prior_keys_parts:
+            grid.apply_global_map_boost(
+                np.concatenate(prior_keys_parts),
+                np.concatenate(prior_cred_parts),
+                sensor_model.l_map_prior,
+            )
+
+        unique_keys, lo_vals, n_obs_vals, n_hits_vals = grid.arrays()
+    finally:
+        grid.close()
     return (
         xyz_cache,
         intensity_cache,

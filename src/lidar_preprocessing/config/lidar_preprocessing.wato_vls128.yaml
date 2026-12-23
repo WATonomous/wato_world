@@ -1,0 +1,108 @@
+lidar_preprocessing:
+  # ====================================================================
+  # WATO centre VLS-128 only: recordings from 2026-11-24 on, when the car's
+  # lidar_cc became a Velodyne VLS-128 (10 Hz, 128 rings, ~240k points a
+  # cloud). Same as lidar_preprocessing.wato.yaml but for the scanner
+  # profile and Patchwork++ (the Patchwork authors' 128-beam values, below);
+  # every other value is the VLP-32C rig's, unmeasured on this sensor except
+  # where docs/lidar_preprocessing_measurements.md ("VLS-128") says. Sweep
+  # counts are stated in seconds and converted with the chunk's sweep rate.
+  # Ingest with ingest.wato.yaml (only /lidar_cc/velodyne_points is selected).
+  #   ./watod pipeline --bag <wato_bag> --profile wato_vls128
+  #   ./watod run lidar_preprocessing --bag <wato_bag> \
+  #       --config /ws/src/lidar_preprocessing/config/lidar_preprocessing.wato_vls128.yaml
+  # ====================================================================
+
+  # One datasheet profile per scanner; everything physical follows from it.
+  sensor_model:
+    profile: vls128
+    per_lidar:
+      lidar_cc: vls128
+
+  filter_nonfinite_points: true
+
+  synthesize_per_point_times: true
+
+  require_patchwork: true
+  allow_uncompensated_motion: false
+
+  voxel_size_m: 0.25
+  min_observations: 3
+
+  # Cleanup of the voxel verdict's dynamic points. Tuned on this rig
+  # (docs/lidar_preprocessing_measurements.md).
+  dynamic_filter:
+    min_cluster_pts: 5
+    persistence_max_s: 0.5
+
+  cache_world_xyz_in_memory: true
+
+  global_map_voxel_size_m: 0.30
+
+  # Velodyne `time` is in seconds. The VLS-128's is real (-0.103..0 s about the
+  # cloud's stamp), so deskew uses it as it is; the azimuth synthesis above is
+  # only the fallback for a cloud whose field is all zero, as the VLP-32C's was.
+  point_time_unit: "seconds"
+
+  # The car's Velodyne driver stamps each sweep with its LAST packet
+  # (`timestamp_first_packet: false` in wato_monorepo
+  # src/interfacing/sensor_interfacing/config/velodyne_lidar_config.yaml).
+  # Read only by the azimuth fallback: real per-point times need no stamp
+  # position.
+  header_stamp_at: sweep_end
+
+  # Patchwork++ with the Patchwork authors' 128-beam values (Patchwork
+  # config/ouster128.yaml, LimHyungTae/patchwork 70a2854) where Patchwork++
+  # has the parameter, and Patchwork++ v1.0.4's defaults for the vertical-
+  # plane pass it added (th_seeds_v, th_dist_v). The VLP-32C rig's values
+  # (the car's params.yaml) accept a patch tilted up to 84 deg as upright
+  # (uprightness_thr 0.101), and past the first rings Patchwork++ runs no
+  # height check, so on this scanner walls, poles and building faces up to
+  # 5 m over the road were ground; 0.707 is every Patchwork config's 45 deg.
+  # Measured on 2 x 80 sweeps: ground points 0.3 m or more over their 1 m
+  # cell's floor fell 2-4x past 12 m; flat road left non-ground stayed at
+  # ~1 % inside 12 m and rose 0.2-0.7 points past it
+  # (docs/lidar_preprocessing_measurements.md, "VLS-128 ground").
+  patchwork:
+    sensor_height: 2.11          # ego_T_lidar z over base_footprint (the car's node reads it from TF)
+    num_iter: 3
+    num_lpr: 20
+    num_min_pts: 10
+    th_seeds: 0.3
+    th_dist: 0.125
+    th_seeds_v: 0.25
+    th_dist_v: 0.1
+    max_range: 80.0
+    min_range: 2.7               # the lowest beam (-25 deg) meets the road 4.5 m out
+    uprightness_thr: 0.707
+    adaptive_seed_selection_margin: -1.1
+    enable_RNR: false            # its intensity threshold is KITTI's 0-1 reflectance; this scanner's is 0-255
+    verbose: false
+    ground_cell_size_m: 0.25
+
+  # One frame per centre-LiDAR tick (~9.6 Hz: the driver cuts each cloud at
+  # 373°, so clouds come every 103.8 ms, not every 100 ms).
+  frame_sync:
+    canonical_lidar: lidar_cc
+    tolerance_ms: 25.0
+
+  # Steps E/F: as the nuScenes profile. Proposals cluster per frame_sync
+  # frame, using only the centre scanner. IWU samples every
+  # round(sweep_rate / update_rate_hz) = 2nd sweep here (5 Hz; 4 Hz on a 20 Hz
+  # LiDAR).
+  iwu:
+    enabled: true
+    update_rate_hz: 4.0
+
+  motion_proposals:
+    enabled: true
+    min_height_above_ground_m: 0.25
+    min_cluster_pts: 5
+    max_side_m: 20.0
+    box_fill: true
+
+  save_voxel_occupancy: true
+  # voxel_diag.npz (viz's p_occ colour mode, Step B debugging): ~45 s and
+  # ~250 MB a WATO chunk, read by nothing downstream. Turn on to debug Step B.
+  save_voxel_diagnostics: false
+  save_per_frame_voxel_occupancy: false

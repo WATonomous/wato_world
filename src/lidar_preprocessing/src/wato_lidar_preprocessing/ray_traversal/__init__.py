@@ -4,9 +4,11 @@ from .dispatch import (
     _MISSING_NUMBA_MSG,
     _NUMBA_AVAILABLE,
     _NUMBA_IMPORT_ERROR,
+    ShardedLogOdds,
     accumulate_cov,
     apply_global_map_boost,
     build_hit_shield,
+    compute_normal_table,
     compute_normals,
     extract_log_odds_arrays,
     make_cov_dicts,
@@ -17,9 +19,11 @@ from .dispatch import (
 )
 
 __all__ = [
+    "ShardedLogOdds",
     "accumulate_cov",
     "apply_global_map_boost",
     "build_hit_shield",
+    "compute_normal_table",
     "compute_normals",
     "extract_log_odds_arrays",
     "make_cov_dicts",
