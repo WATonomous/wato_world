@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CameraTopics(BaseModel):
@@ -39,12 +39,27 @@ class TopicMap(BaseModel):
     # Pose: one nav_msgs/Odometry, geometry_msgs/PoseStamped or
     # geometry_msgs/PoseWithCovarianceStamped topic giving the world pose of
     # `ego_frame` (an Odometry's child_frame_id must equal it). Must be dense
-    # and smooth — see PoseRequirements.
+    # and smooth — see PoseRequirements. For a SLAM source, the stream its
+    # back end's corrections don't move (REP 105's odom frame).
     pose: str
+    # The same poses with the back end's corrections applied, where the source
+    # publishes them too (same types as `pose`). Never used as a pose: ingest
+    # compares the two and records each correction `pose` left out. Unset, or
+    # missing from the bag, `pose` can't be checked for steps and ingest warns.
+    pose_corrected: Optional[str] = None
     # tf2_msgs/TFMessage topic carrying the rigid sensor extrinsics (usually
     # /tf_static); read once at bag scope.  Like `info`, only needed when
     # calibration comes from the bag.
     tf_static: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _two_pose_streams(self) -> "TopicMap":
+        if self.pose_corrected == self.pose:
+            raise ValueError(
+                f"topics.pose_corrected is topics.pose ({self.pose}): a stream "
+                "always agrees with itself, so nothing would be checked"
+            )
+        return self
 
 
 class PoseRequirements(BaseModel):

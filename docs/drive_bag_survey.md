@@ -31,7 +31,8 @@ rejects Bayer and h264. `ingest.wato.yaml` maps the 8 `camera_pano_*` cameras
 (`ingest.wato_6cam.yaml`: the same without `ee`/`ww`)
 and, since 2026-11-13, only `/lidar_cc/velodyne_points` (the corner VLP-16s
 were ingested when this survey was made). It takes poses from eidos
-`/world_modeling/liso/odometry`.
+`/world_modeling/liso/odometry_incremental`; the survey only looked for
+`liso/odometry`, so check a bag with `inspect-bag` first.
 
 The survey covers the Drive folder as it was on 2026-10-26. Later
 recordings are not surveyed; the one the pipeline has run on is under

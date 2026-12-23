@@ -78,13 +78,18 @@ topics:
     # and leak static structure into dynamic_map.npz. Grouping sweeps into
     # frames is lidar_preprocessing's frame_sync (canonical_lidar: lidar_cc).
     lidar_cc: /lidar_cc/velodyne_points   # centre scanner (canonical): VLP-32C, VLS-128 from 2026-11-24
-  # Pose: eidos LISO odometry — map frame, child=base_footprint, one pose per
+  # Pose: eidos LISO odometry — child=base_footprint, one pose per
   # GICP-matched lidar_cc scan, stamped at the scan (so a bag that dropped
-  # scans can fail the density check). NOT slam/odometry (keyframe-rate on
+  # scans can fail the density check). The incremental stream, in the odom
+  # frame: liso/odometry is the same poses in the map frame, which step (up to
+  # 4.7 m) whenever iSAM2 corrects the map; it is only compared with, to
+  # record where. A bag without the incremental topic needs eidos re-run
+  # (wato_monorepo/tools/eidos_offline_to_bag.sh). NOT slam/odometry (keyframe-rate on
   # eidos main; late-stamped LISO on ring_road_corrected), NOT
   # /novatel/oem7/odom (not validated), NOT /tf (wall-clock-stamped).
   # docs/ingest_measurements.md.
-  pose: /world_modeling/liso/odometry
+  pose: /world_modeling/liso/odometry_incremental
+  pose_corrected: /world_modeling/liso/odometry
   tf_static: /tf_static
 
 # ---------------------------------------------------------------------------
