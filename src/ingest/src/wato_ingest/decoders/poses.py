@@ -9,6 +9,11 @@ stretch between consecutive samples as trusted or not
 pose is looked up.  Passing these checks is necessary, not sufficient: they
 can't see a mis-stamped or attitude-biased stream.
 
+A SLAM source's poses also step when its back end corrects the map, mostly by
+less than any speed limit shows.  `topics.pose` is therefore the stream without
+the corrections, and `topics.pose_corrected`, read beside it, shows where they
+were (wato_ingest.pose_steps).
+
 Only an Odometry names the body frame it describes (child_frame_id), so only
 an Odometry is checked against `ego_frame`; for the two Pose types the config
 is taken on trust.
@@ -33,6 +38,7 @@ from wato_common.io.rosbag_reader import messages
 from wato_common.pose_lookup import interval_drop_reasons
 from wato_common.schemas import POSES_SCHEMA, PoseRow
 from wato_ingest.config import IngestConfig, PoseRequirements
+from wato_ingest.pose_steps import PoseStep, pose_steps, shared_timestamps
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +69,9 @@ class PoseExtractionResult:
     output_uri: str
     n_held_dropped: int = 0
     dense_fraction: Optional[float] = None
+    # The corrections topics.pose_corrected has and topics.pose doesn't; None
+    # when the two couldn't be compared, so steps in topics.pose go unseen.
+    corrections: Optional[list[PoseStep]] = None
 
 
 def _header_ts_ns(header) -> int:
@@ -79,7 +88,8 @@ def extract(
     cfg: IngestConfig,
 ) -> PoseExtractionResult:
     """Read every pose message on `cfg.topics.pose` around the chunk's
-    window and write `poses.parquet`.
+    window and write `poses.parquet`; compare it with
+    `cfg.topics.pose_corrected` where that is configured and recorded.
 
     The window is padded on each side by `pose_requirements.max_bracket_ms`
     plus `_PUBLISH_LATENCY_ALLOWANCE_NS`, so a sweep or camera frame at the
@@ -89,22 +99,29 @@ def extract(
     """
     req = cfg.pose_requirements
     pose_topic = cfg.topics.pose
+    corrected_topic = cfg.topics.pose_corrected
     pad_ns = int(req.max_bracket_ms * 1e6) + _PUBLISH_LATENCY_ALLOWANCE_NS
 
     samples: list[tuple[dict, float]] = []
+    corrected: list[tuple[dict, float]] = []
     child_frames: set[str] = set()
     with messages(
         bag_path,
         storage_id=cfg.storage_id,
-        topics=[pose_topic],
+        topics=[pose_topic] + ([corrected_topic] if corrected_topic else []),
         t_start_ns=t_start_ns - pad_ns,
         t_end_ns=t_end_ns + pad_ns,
     ) as iterator:
-        for _topic, msg, _record_ts_ns in iterator:
+        for topic, msg, _record_ts_ns in iterator:
             parsed = parse_pose_msg(msg)
             if parsed is None:
                 continue
             pose, child, speed = parsed
+            if topic == corrected_topic:
+                corrected.append(
+                    (_pose_row(bag_id, chunk_id, msg.header, pose, topic), speed)
+                )
+                continue
             if child is not None:
                 child_frames.add(child)
             samples.append(
@@ -130,8 +147,16 @@ def extract(
             chunk_id,
             n_held,
         )
+    kept = [_sample(r) for r in rows]
+    corrections = _corrections(
+        kept,
+        [_sample(r) for r, _ in _dedupe_and_sort(corrected)],
+        topic=pose_topic,
+        corrected_topic=corrected_topic,
+        chunk_id=chunk_id,
+    )
     reasons = interval_drop_reasons(
-        [_sample(r) for r in rows],
+        kept,
         max_bracket_ns=int(req.max_bracket_ms * 1e6),
         max_speed_mps=req.max_speed_mps,
     )
@@ -146,7 +171,50 @@ def extract(
         output_uri=out_uri,
         n_held_dropped=n_held,
         dense_fraction=dense,
+        corrections=corrections,
     )
+
+
+def _corrections(
+    samples: list[PoseSample],
+    corrected: list[PoseSample],
+    *,
+    topic: str,
+    corrected_topic: Optional[str],
+    chunk_id: str,
+) -> Optional[list[PoseStep]]:
+    """The corrections `topic` leaves out; None, with a warning, when there is
+    nothing to compare it with."""
+    if len(samples) < 2:
+        return None
+    why = None
+    if corrected_topic is None:
+        why = "topics.pose_corrected is not configured"
+    elif not corrected:
+        why = f"{corrected_topic} has no messages here"
+    elif len(shared_timestamps(samples, corrected)) < 2:
+        why = f"{corrected_topic} shares no stamps with it"
+    if why is not None:
+        log.warning(
+            "poses %s: %s was not checked for steps (%s); a correction smaller "
+            "than max_speed_mps would go unseen",
+            chunk_id,
+            topic,
+            why,
+        )
+        return None
+    steps = pose_steps(samples, corrected)
+    if steps:
+        log.info(
+            "poses %s: %s steps %d time(s) where %s doesn't, up to %.2f m / %.2f deg",
+            chunk_id,
+            corrected_topic,
+            len(steps),
+            topic,
+            max(s.translation_m for s in steps),
+            max(s.rotation_deg for s in steps),
+        )
+    return steps
 
 
 def check_child_frame(child_frames: set[str], ego_frame: str, topic: str) -> None:
