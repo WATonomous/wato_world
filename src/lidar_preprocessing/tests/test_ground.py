@@ -26,6 +26,7 @@ from wato_common.artifacts import ArtifactFormatError
 from wato_common.artifacts import ground as ground_artifact
 from wato_lidar_preprocessing.config import ComponentConfig, PatchworkParams
 from wato_lidar_preprocessing.ground import _build_height_grid, process_chunk
+from wato_lidar_preprocessing.ground._core import _on_the_road
 
 
 def test_flat_plane_height_grid():
@@ -558,3 +559,76 @@ def test_a_ground_mask_without_its_sensor_origin_raises(tmp_env):
     _write_static_map_covering_all(bag_id, chunk_id, xyz)
     with pytest.raises(ArtifactFormatError, match="origin"):
         process_chunk(ComponentConfig(), bag_id, chunk_id)
+
+
+def _street(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """An exact road: level, then climbing at 8 % from x = 0, with a 0.15 m
+    kerb at y = 5."""
+    return np.maximum(x, 0.0) * 0.08 + 0.15 * (y > 5.0)
+
+
+def test_the_grid_is_the_road_and_never_a_cars_roof(tmp_env):
+    """Patchwork++ calls a car's bonnet and roof ground (level patches). One
+    car is parked, so no return shows the road under it; another passed over
+    road that is also seen without it. The grid has to be the exact road, the
+    hill and the kerb included."""
+    bag_id, chunk_id = "bag_g_roof", "chunk0"
+    g = np.arange(-7.9, 8.0, 0.2)  # all within the first zone
+    x, y = (a.ravel() for a in np.meshgrid(g, g))
+    road = np.column_stack([x, y, _street(x, y)])
+    parked = (np.abs(x - 4.0) <= 2.2) & (np.abs(y + 3.0) <= 0.9)
+    passing = (np.abs(x + 4.0) <= 2.2) & (np.abs(y - 1.0) <= 0.9)
+
+    def top(on, cx):
+        bonnet = x[on] - cx > 1.0
+        return np.column_stack(
+            [x[on], y[on], _street(x[on], y[on]) + np.where(bonnet, 0.9, 1.5)]
+        )
+
+    # The passing car's returns outnumber the road's two to one there.
+    cars = np.concatenate([top(parked, 4.0), top(passing, -4.0), top(passing, -4.0)])
+    xyz = np.concatenate([road[~parked], cars])
+    _write_world_sweep_with_mask(
+        bag_id, chunk_id, 0, xyz, np.ones(len(xyz), bool), origin=(0.0, 0.0, 1.8)
+    )
+    _write_proc_index(bag_id, chunk_id, [0])
+    _write_static_map_covering_all(bag_id, chunk_id, xyz)
+
+    result = process_chunk(ComponentConfig(), bag_id, chunk_id)
+    grid = ground_artifact.read(bag_id, chunk_id, with_measured=True)
+    seen = road[~parked]
+    np.testing.assert_allclose(grid.height_at(seen), seen[:, 2], atol=0.04)
+    assert result.n_off_road == len(cars)
+    # Nobody saw the road under the parked car, and the grid says so.
+    under = np.array([[3.0, -3.5], [5.0, -3.5], [5.0, -2.5], [3.0, -2.5]])
+    assert not grid.measured_under(under)
+    assert abs(float(grid.height_at(np.array([[4.0, -3.0]]))[0]) - 0.32) < 0.2
+
+
+def test_a_street_seen_at_several_heights_keeps_every_return():
+    """Pose drift over a chunk layers the street's returns: each is within a
+    kerb of the next, the top is not within a kerb of the bottom. Dropping the
+    top layers would pull the grid under the street."""
+    x, y = (
+        a.ravel() for a in np.meshgrid(np.arange(0.1, 4, 0.2), np.arange(0.1, 4, 0.2))
+    )
+    layers = [np.column_stack([x, y, np.full(x.size, z)]) for z in (0.0, 0.1, 0.2, 0.3)]
+    roof = np.column_stack([x[:50], y[:50], np.full(50, 1.5)])
+    xyz = np.concatenate([*layers, roof])
+    kept = _on_the_road(xyz, np.zeros(len(xyz), int), 0.2)
+    assert kept[: 4 * x.size].all()
+    assert not kept[4 * x.size :].any()
+
+
+def test_a_pose_jump_does_not_cost_the_shorter_side_of_the_road():
+    """Poses that jump 1.4 m in height split the road in two. The vehicle
+    drove both, so both are road; the car roof one sweep also saw is not."""
+    y, x = (a.ravel() for a in np.mgrid[0.1:4:0.2, 0.1:10:0.2])
+    before = np.column_stack([x, y, np.zeros(x.size)])
+    after = np.column_stack([x[x < 4] + 10, y[x < 4], np.full((x < 4).sum(), 1.4)])
+    roof = np.column_stack([x[x < 2] + 15, y[x < 2], np.full((x < 2).sum(), 2.9)])
+    xyz = np.concatenate([before, after, roof])
+    sweep = np.repeat([0, 1], [len(before), len(after) + len(roof)])
+    kept = _on_the_road(xyz, sweep, 0.2)
+    assert kept[: -len(roof)].all()
+    assert not kept[-len(roof) :].any()

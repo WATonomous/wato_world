@@ -453,7 +453,7 @@ The gate bounds proposals, not refined tracks. Of the 10 oversized refined track
 3. The too-large gate on the box fit to what is left.
 4. The kept box extended to at least the class's mean size (`np.maximum(box.s, stat_size)`), then its bottom snapped to the local ground at the class's mean height (`refine_z_deform`).
 
-`lifted.deformable` (`deformable.py`) does the same.
+`lifted.deformable` (`deformable.py`) does the same, but for the height: the mean is the least, and the box reaches its own top ("Riders", below).
 - Steps 1–2 apply to a lifted pedestrian's or bicycle's support, after the height cap and before ownership, the box fit and the gate.
 - Step 4 applies to every box fit under those classes, the size gate's scope: lifted boxes, camera-classed Step F boxes, and lidar_mos + lifted pairs. The means are the gate's (`size_gate.class_size_m`), as OpenBox's one `statistical_box_size` feeds both; the ground is Step C's grid under the box centre. With no grid, the bottom stays and only the height grows to the mean.
 - It calls the `hdbscan` package OpenBox calls. scikit-learn's HDBSCAN raised in its `cluster_selection_epsilon` search on 241 of 390 test clouds under the locked numpy 2.5; where it ran, it partitioned identically at `min_samples` + 1.

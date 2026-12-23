@@ -126,7 +126,7 @@ def _check_inputs(bag_id: str, chunk_id: str, cfg: ComponentConfig) -> None:
 
 def _ground(bag_id: str, chunk_id: str) -> Optional[GroundGrid]:
     try:
-        return ground_artifact.read(bag_id, chunk_id)
+        return ground_artifact.read(bag_id, chunk_id, with_measured=True)
     except ground_artifact.GroundUnavailableError as exc:
         log.warning(
             "chunk %s: no ground grid (status=%r) — boxes keep their own bottoms",

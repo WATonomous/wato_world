@@ -57,7 +57,7 @@ proposal_generation:
     # support cut to the largest HDBSCAN cluster, then statistical outlier
     # removal, before the box fit and size_gate (bleed past a narrow mask boxed
     # pedestrians on a streak behind them); a gated box then at least the
-    # class mean (size_gate.class_size_m), on the ground at the mean height.
+    # class mean (size_gate.class_size_m), on the ground, and up to its own top.
     # classes: [] turns both off.
     deformable:
       classes: [pedestrian, bicycle]

@@ -103,6 +103,43 @@ lawns, slopes), so beyond about 25 m from the path the first-zone grid
 loses it; nuScenes' GT objects are mostly near the road. GroundGrid does
 not resolve it ("GroundGrid against Patchwork++", below).
 
+### Roofs on the grid (2026-12-23)
+
+Inside the first zone Patchwork++ still passes a car's bonnet, windscreen and
+roof as level ground. The grid held them, and counted them as measured, so a
+box could stand on a car. Step C runs before any mask or box exists, so it
+can't leave out an object's returns by name. It keeps the road instead: the
+connected surface each sweep sees most of (`_on_the_road`). Cells start from
+their lowest return, since a cell a car passed over holds both; steps up to a
+kerb (0.15 m) connect.
+
+Measured cells above the street (the 20th percentile of the 9 m around), before
+→ after:
+
+| recording | cells | over 0.6 m up | over 0.3 m up | returns dropped |
+|---|---:|---|---|---:|
+| July 7 `0004` | 100,277 | 83 → 0 | 1,894 → 1,723 | 0.5 % |
+| July 7 `0005` | 113,753 | 349 → 0 | 1,242 → 668 | 0.4 % |
+| July 7 `0006` | 122,698 | 140 → 0 | 426 → 94 | 0.5 % |
+| Nov 24 clip, VLS-128 | 100,252 | 60 → 14 | 1,977 → 1,834 | 1.8 % |
+| nuScenes 0061 | 35,363 | 212 → 55 | 3,683 → 3,394 | 0.4 % |
+| nuScenes 1100 | 5,662 | 24 → 0 | 130 → 75 | 0.6 % |
+
+At most 193 street-level cells (0.2 %) move by over 5 cm in any of them. Most of what
+stays is grass and raised beds that climb without an edge; a bank behind a
+higher edge is dropped with the roofs.
+
+Synthetic scene, against its exact road: cells over 0.6 m up 117 → 0 and
+248 → 0, over 0.1 m off 270 → 0 and 430 → 24, the worst cell 1.75 → 0.00 m and
+2.15 → 0.24 m.
+
+**Tried and dropped.** Keeping only returns within a kerb of the cell's lowest
+cut 9 % of the VLS-128's returns and lowered 1,554 good cells, because the
+street's own returns spread over more than a kerb there. Keeping the chunk's
+one largest surface cost 38-69 % of the ground in eight of eleven July 7 chunks
+ingested with poses that jump in height by up to 1.4 m, which split the road.
+Asked per sweep, the same chunks lose at most 6 %.
+
 ## GroundGrid against Patchwork++ (2026-11-19)
 
 GroundGrid (Steinke et al., RA-L 2024) builds a terrain map from every

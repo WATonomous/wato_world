@@ -13,6 +13,10 @@ nuScenes GT scenes 35 % of ground labelled 18-30 m away and 64-83 % beyond
 vehicle no sweep sees the road, so those returns were the cell's only ground
 (docs/lidar_preprocessing_measurements.md, "Ground grid").
 
+Inside the zone a car's bonnet, windscreen or roof still passes as level
+ground, and a box standing there would stand on a car. The road is one surface
+the vehicle drove along, so only what connects to it stays (_on_the_road).
+
 Ground points in a voxel Step B called DYNAMIC are dropped (low-riding movers
 that fooled Patchwork++); every other voxel class passes. Not "keep only
 static": ground returns earn no endpoint hits, so ground voxels are never
@@ -31,6 +35,8 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.stats import binned_statistic_2d
 from tqdm import tqdm
 
@@ -50,6 +56,10 @@ log = logging.getLogger(__name__)
 
 _GRID_CELL_WARN_THRESHOLD = 50_000_000  # ~200 MB float32 cells
 
+# The highest step within a street's surface: a kerb's. A car's sill, bumper and
+# roof are all higher.
+_KERB_M = 0.15
+
 
 @dataclass
 class GroundResult:
@@ -60,6 +70,8 @@ class GroundResult:
     n_dropped_dynamic: int = 0  # rejected by dynamic-voxel intersection
     # Patchwork++ ground past its first zone from the sweep's sensor.
     n_beyond_inner_zone: int = 0
+    # Patchwork++ ground that doesn't connect to the road (a car's roof).
+    n_off_road: int = 0
 
 
 def _load_dynamic_voxel_set(
@@ -115,6 +127,70 @@ def _drop_dynamic_voxel_points(
     return xyz[~is_dynamic]
 
 
+def _fill(values: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """values with every cell not known taking its nearest known cell's."""
+    nearest = distance_transform_edt(
+        ~known, return_distances=False, return_indices=True
+    )
+    return values[tuple(nearest)]
+
+
+def _on_the_road(
+    ground_xyz: np.ndarray, sweep: np.ndarray, cell_size: float
+) -> np.ndarray:
+    """(N,) bool: the returns on the road, the connected surface each sweep
+    sees most of. sweep: (N,) which sweep each return is from, counted from 0.
+
+    Cells start from their lowest return, since a cell a car passed over holds
+    both the car's returns and the road's. Unseen cells take their nearest seen
+    cell's height, so a surface reached only across a gap has to be as high as
+    its other side. Neighbouring cells connect where their heights differ by no
+    more than a kerb. Within a cell, returns connect the same way, each to the
+    next one up, and stay if they connect to the road. So a street seen at
+    slightly different heights over a chunk keeps every return, and a roof
+    above it goes.
+
+    Asked per sweep, not once for the chunk: where the poses jump in height
+    (none do in a step-free recording) the road is several surfaces, and the
+    vehicle drove on each.
+    """
+    if ground_xyz.shape[0] == 0:
+        return np.zeros(0, bool)
+    ij = np.floor((ground_xyz[:, :2] - ground_xyz[:, :2].min(axis=0)) / cell_size)
+    ix, iy = ij.astype(np.int64).T
+    shape = (int(iy.max()) + 1, int(ix.max()) + 1)
+    lowest = np.full(shape, np.inf)
+    np.minimum.at(lowest, (iy, ix), ground_xyz[:, 2])
+    seen = np.isfinite(lowest)
+    height = _fill(lowest, seen)
+    node = np.arange(height.size).reshape(shape)
+    along_x = np.abs(np.diff(height, axis=1)) <= _KERB_M
+    along_y = np.abs(np.diff(height, axis=0)) <= _KERB_M
+    a = np.concatenate([node[:, 1:][along_x], node[1:][along_y]])
+    b = np.concatenate([node[:, :-1][along_x], node[:-1][along_y]])
+    _, surface = connected_components(
+        coo_matrix((np.ones(a.size, bool), (a, b)), shape=(height.size,) * 2),
+        directed=False,
+    )
+    cell = iy * shape[1] + ix
+    seen_by, cells = np.divmod(np.unique(sweep * height.size + cell), height.size)
+    pairs, n_cells = np.unique(
+        seen_by * height.size + surface[cells], return_counts=True
+    )
+    seen_by, surfaces = np.divmod(pairs, height.size)
+    most = np.lexsort((n_cells, seen_by))[np.r_[np.diff(seen_by) != 0, True]]
+    road = seen & np.isin(surface, surfaces[most]).reshape(shape)
+
+    upward = np.lexsort((ground_xyz[:, 2], cell))
+    cell, z = cell[upward], ground_xyz[upward, 2]
+    starts = np.r_[True, (np.diff(cell) != 0) | (np.diff(z) > _KERB_M)]
+    foot = np.flatnonzero(starts)
+    on_road = np.abs(z[foot] - _fill(lowest, road).ravel()[cell[foot]]) <= _KERB_M
+    keep = np.empty(z.size, bool)
+    keep[upward] = on_road[np.cumsum(starts) - 1]
+    return keep
+
+
 def _build_height_grid(
     ground_xyz: np.ndarray,
     cell_size: float,
@@ -164,8 +240,7 @@ def _build_height_grid(
     if nan_mask.all():
         height_grid[:] = 0.0
     elif nan_mask.any():
-        _, indices = distance_transform_edt(nan_mask, return_indices=True)
-        height_grid[nan_mask] = height_grid[indices[0][nan_mask], indices[1][nan_mask]]
+        height_grid = _fill(height_grid, ~nan_mask)
 
     # Surface normals via finite differences on the height grid.
     # n = [-dh/dx, -dh/dy, 1] normalised; the spacing is cell_size so the
@@ -288,17 +363,22 @@ def process_chunk(
     else:
         ground_pts = np.empty((0, 3), dtype=np.float64)
 
+    sweep = np.repeat(np.arange(len(ground_chunks)), [len(g) for g in ground_chunks])
+    road = _on_the_road(ground_pts, sweep, cfg.patchwork.ground_cell_size_m)
+    n_off_road = int((~road).sum())
+    ground_pts = ground_pts[road]
     n_ground = ground_pts.shape[0]
     n_nonground = n_classified_pts - n_patchwork_ground
     log.info(
         "chunk %s: aggregated ground=%d nonground=%d dropped_dynamic=%d "
-        "beyond_inner_zone(%.2f m)=%d across %d classified sweeps",
+        "beyond_inner_zone(%.2f m)=%d off_the_road=%d across %d classified sweeps",
         chunk_id,
         n_ground,
         n_nonground,
         n_dropped_dynamic,
         inner_zone_m,
         n_beyond_inner_zone,
+        n_off_road,
         n_with_mask,
     )
 
@@ -311,6 +391,7 @@ def process_chunk(
         n_nonground=n_nonground,
         n_dropped_dynamic=n_dropped_dynamic,
         n_beyond_inner_zone=n_beyond_inner_zone,
+        n_off_road=n_off_road,
     )
 
 
@@ -324,6 +405,7 @@ def _save_ground(
     n_nonground: int = 0,
     n_dropped_dynamic: int = 0,
     n_beyond_inner_zone: int = 0,
+    n_off_road: int = 0,
 ) -> GroundResult:
     height_grid, normal_grid, grid_origin = _build_height_grid(
         ground_pts, cell_size=params.ground_cell_size_m
@@ -344,4 +426,5 @@ def _save_ground(
         status=status,
         n_dropped_dynamic=int(n_dropped_dynamic),
         n_beyond_inner_zone=int(n_beyond_inner_zone),
+        n_off_road=int(n_off_road),
     )

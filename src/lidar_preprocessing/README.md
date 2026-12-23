@@ -142,8 +142,15 @@ every point the filter drops. Tuning is in the
 Unions the per-sweep Patchwork++ masks, keeping only ground within
 Patchwork++'s first zone of its sweep's sensor (`(7 min_range + max_range) /
 8`: 12.1 m at the 32-ring rigs' ranges, 12.4 m on the VLS-128's), drops ground points in voxels Step B called
-dynamic (low-riding movers), and rasterises a median-Z height grid with
-nearest-filled holes and finite-difference normals. Past its first zone
+dynamic (low-riding movers), keeps only returns on the road surface, and
+rasterises a median-Z height grid with nearest-filled holes and
+finite-difference normals. The road is the connected surface each sweep sees most of: cells
+start from their lowest return, neighbours connect where they differ by no more
+than a kerb (0.15 m), and so do the returns within a cell, from the lowest up.
+Patchwork++ passes a car's bonnet and roof as level ground, and without this
+the grid held them. Masks and boxes don't exist yet at this step, so nothing
+here asks what an object is. A raised bed or bank behind a higher edge is
+dropped with the roofs. Past its first zone
 Patchwork++ runs no height or vertical-plane check: one ring's line along a
 truck's side or a wall passes as level ground, and under a parked vehicle,
 where no sweep sees the road, those returns were the cell's only ground. The

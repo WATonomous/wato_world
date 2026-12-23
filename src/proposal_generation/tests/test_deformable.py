@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
 from wato_common.schemas import Box3D
@@ -88,11 +89,15 @@ def test_the_configs_carry_openboxs_release_values():
 class _Flat:
     """A ground grid at one height."""
 
-    def __init__(self, z):
+    def __init__(self, z, measured=True):
         self.z = z
+        self.measured = measured
 
     def height_at(self, xy):
         return np.full(len(xy), self.z)
+
+    def measured_under(self, footprint):
+        return self.measured
 
 
 PED = CLASS_MEAN_SIZE_M["pedestrian"]
@@ -110,7 +115,23 @@ def test_a_deformable_box_is_the_class_mean_on_the_ground():
 def test_a_side_longer_than_the_mean_keeps_its_length():
     long = Box3D(cx=0, cy=0, cz=1, w=0.3, l=1.0, h=2.0, heading=0)
     b = extend_to_class_mean(long, PED, _Flat(0.0))
-    assert (b.l, b.w, b.h) == (1.0, PED[1], PED[2])
+    assert (b.l, b.w, b.h) == (1.0, PED[1], 2.0)
+
+
+@pytest.mark.parametrize("ground", [_Flat(0.0), None])
+def test_a_riders_head_stays_in_the_box(ground):
+    """A cyclist seen from the pedals (0.3 m) to the helmet (1.75 m): the
+    bicycle's mean height, 1.28 m, would cut 0.47 m off."""
+    seen = Box3D(cx=0, cy=0, cz=1.025, w=0.5, l=1.6, h=1.45, heading=0)
+    b = extend_to_class_mean(seen, CLASS_MEAN_SIZE_M["bicycle"], ground)
+    assert np.isclose(b.cz + b.h / 2, 1.75)
+    assert np.isclose(b.cz - b.h / 2, 0.3 if ground is None else 0.0)
+
+
+def test_ground_copied_from_elsewhere_moves_no_bottom():
+    """The nearest seen ground is at the foot of the bank this person is on."""
+    b = extend_to_class_mean(SEEN, PED, _Flat(-3.0, measured=False))
+    assert b == extend_to_class_mean(SEEN, PED, None)
 
 
 def test_without_a_ground_grid_the_bottom_stays_and_the_height_grows():
