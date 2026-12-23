@@ -26,7 +26,7 @@ flowchart TD
     end
 
     subgraph perception_2d["perception_2d  ·  GPU"]
-        P2["YOLO26 / GroundingDINO detector\nSAM2 video tracker\nDepth Anything V2\n(optional DINOv2 embeddings)\n(optional Florence-2 discovery)"]
+        P2["YOLO26, GroundingDINO or SAM 3 detector\n(or an ensemble)\nSAM2 video tracker\nDepth Anything V2\n(optional DINOv2 embeddings)\n(optional Florence-2 discovery)"]
     end
 
     subgraph semantic_lifting["semantic_lifting  ·  CPU"]
@@ -146,7 +146,7 @@ watod down all
 | Component | Purpose | Image base | GPU |
 |---|---|---|---|
 | `ingest` | Decode rosbag → frames + lidar + poses + frame_index | CPU | no |
-| `perception_2d` | YOLO26 or GroundingDINO detector + SAM2 video tracker + Depth Anything V2 (optional DINOv2 embeddings, Florence-2 discovery) | CUDA | yes |
+| `perception_2d` | YOLO26, GroundingDINO or SAM 3 detector, or an ensemble (WATO: SAM 3) + SAM2 video tracker + Depth Anything V2 (optional DINOv2 embeddings, Florence-2 discovery) | CUDA | yes |
 | `semantic_lifting` | Occlusion-aware 2D→3D label lifting (UniLiPs Eq.1) | CPU | no |
 | `lidar_preprocessing` | Motion comp, static/dynamic split, ground grid, UniLiPs IWU, recall-oriented motion proposals | CPU | no |
 | `proposal_generation` | Boxes from Step F clusters + lifted instances, fused per object (SLF, LiDAR detector later) | CPU | no |
