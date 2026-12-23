@@ -213,7 +213,9 @@ def run_frame(
             sensor_T_world = np.linalg.inv(
                 pose.world_T_ego @ calib.ego_T_lidar(lidar_id)
             )
-        feed.append(inputs.SweepPoints(sid, ts, world.get(sid), sensor_T_world))
+        feed.append(
+            inputs.SweepPoints(lidar_id, sid, ts, world.get(sid), sensor_T_world)
+        )
     points, used = inputs.assemble_points(feed, model_T_world, t_ref, cfg.points)
     if frame.reference_sweep_id not in used:
         return _skipped(

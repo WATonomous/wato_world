@@ -80,7 +80,7 @@ from wato_common.io.parquet_io import read_rows
 from wato_lidar_preprocessing.classify.io_helpers import load_world_full
 from wato_lidar_preprocessing.config import ComponentConfig
 from wato_lidar_preprocessing.range_image import min_range_image, spherical_pixels
-from wato_lidar_preprocessing.sensor_model import SensorModel
+from wato_common.sensor_model import SensorModel
 
 log = logging.getLogger(__name__)
 

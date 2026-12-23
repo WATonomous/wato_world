@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from wato_common.sensor_model import TRAINING_SCANNER, SensorModelParams
+
 # The ONNX files BEVFusion's TensorRT engines are built from, the car's
 # (wato_monorepo bevfusion_core.cpp): four engines and the LiDAR backbone,
 # which libspconv reads as ONNX.
@@ -53,6 +55,13 @@ class FramesConfig(BaseModel):
     canonical_lidar: Optional[str] = None
 
 
+class ScannerParams(SensorModelParams):
+    # What detections made before this setting were read as: brightness passed
+    # through. made_from compares their record against this default, so a rig
+    # whose brightness now changes is remade and nuScenes is not.
+    profile: str = TRAINING_SCANNER
+
+
 class PointsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -72,6 +81,12 @@ class PointsConfig(BaseModel):
     # LoadPointsFromMultiSweeps' remove_close: an earlier sweep's points
     # within this |x| and |y| of its own sensor (the ego vehicle) are dropped.
     remove_close_m: float = Field(default=1.0, ge=0.0)
+    # Which scanner each LiDAR is, as lidar_preprocessing's own sensor_model
+    # says: its brightness is put on the training scanner's scale before the
+    # model reads it (wato_common.sensor_model.AsTrained). hdl32e, the training
+    # scanner, is passed through. The car's node passes every scanner through.
+    # No default: a wrong scanner changes every score and raises nothing.
+    sensor_model: ScannerParams
 
 
 class InputFrameConfig(BaseModel):
@@ -112,7 +127,7 @@ class ComponentConfig(BaseModel):
     model: ModelConfig
     camera_sync: CameraSyncConfig = Field(default_factory=CameraSyncConfig)
     frames: FramesConfig = Field(default_factory=FramesConfig)
-    points: PointsConfig = Field(default_factory=PointsConfig)
+    points: PointsConfig
     input_frame: InputFrameConfig = Field(default_factory=InputFrameConfig)
     image: ImageConfig = Field(default_factory=ImageConfig)
     # Ordered physical cameras, exactly model.num_cameras distinct IDs.

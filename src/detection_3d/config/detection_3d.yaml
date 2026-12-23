@@ -23,6 +23,8 @@ detection_3d:
     past_sweeps: 9                     # BEVFusion's nuScenes sweeps_num
     max_time_lag_s: 0.5                # ages it was trained on (~0.45 s)
     remove_close_m: 1.0                # LoadPointsFromMultiSweeps remove_close
+    sensor_model:
+      profile: hdl32e                  # the training scanner: brightness unchanged
 
   input_frame:
     # nuScenes: LIDAR_TOP is the training frame itself. (nuscenes_lidar, the

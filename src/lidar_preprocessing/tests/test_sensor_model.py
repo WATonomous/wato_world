@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from wato_lidar_preprocessing.config import ComponentConfig, load_config
 from wato_lidar_preprocessing.iwu import image_geometry
-from wato_lidar_preprocessing.sensor_model import (
+from wato_common.sensor_model import (
     available_profiles,
     get_sensor_model,
 )

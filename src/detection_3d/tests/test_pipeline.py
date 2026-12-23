@@ -57,8 +57,10 @@ def _cfg(**overrides) -> ComponentConfig:
         model={"sha256": {f: "0" * 64 for f in MODEL_FILES}},
         cameras=CAMS,
         input_frame={"kind": "sensor"},
+        points={},
     )
     data.update(overrides)
+    data["points"] = {"sensor_model": {"profile": "hdl32e"}, **data["points"]}
     return ComponentConfig.model_validate(data)
 
 
@@ -130,6 +132,7 @@ def _write_chunk(sweep_ms=(0, 100, 200, 300), cams_missing_after_ms=None):
             y=xyz[:, 1],
             z=xyz[:, 2],
             intensity=np.full(3, 20.0, np.float32),
+            origin=np.zeros(3),
         )
         metas.append(
             ProcessedSweepMeta(

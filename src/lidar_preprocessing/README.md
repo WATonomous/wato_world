@@ -109,7 +109,7 @@ crossover, and skips two kinds of voxel:
 
 Rays past `max_range_m` skip the carve but still count their hit. Ground rays
 carve but add no hit. Every constant comes from the sensor profile
-(`sensor_model.py`). Log-odds sum unclamped, so the verdict is the chunk's total
+(`wato_common/sensor_model.py`). Log-odds sum unclamped, so the verdict is the chunk's total
 evidence whatever the sweep order. The traversal runs on every CPU, shared
 among the worker processes (`--workers`): each thread owns the voxels whose
 key hashes to it and walks every ray, so a voxel's updates keep the
@@ -256,7 +256,7 @@ difference). Every field is documented in
 
 **The config states no physics.** Beam count, FoV, spin rate and direction,
 range accuracy, divergence, usable range, intensity scale and every log-odds
-constant come from the scanner profile in `sensor_model.py` (`vlp32c`, `vlp16`,
+constant come from the scanner profile in `wato_common/sensor_model.py` (`vlp32c`, `vlp16`,
 `hdl32e`, `vls128`), which also records why its few hand-picked probabilities have the
 values they do. The YAML picks scanners and the genuinely free choices: voxel
 size, evidence count, which steps run, the dynamic filter, and the rig's

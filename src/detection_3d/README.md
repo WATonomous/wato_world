@@ -35,6 +35,19 @@ LiDAR — the model sees:
   ~177k points inside the voxel box (ten VLP-32C sweeps ~180k), a second would
   pass the engine's 300k budget and `assemble_points` cuts the oldest points in
   array order, an angular sector of that sweep.
+- **LiDAR brightness on the training scanner's scale.** nuScenes' HDL-32E and
+  WATO's scanners read the same surface differently, and by an amount that
+  depends on its distance: past 13 m the VLP-32C reads 3-5 times as bright.
+  Here `points.sensor_model` names each LiDAR's scanner, as in
+  lidar_preprocessing's config, and its measured curve
+  (`wato_common.sensor_model.AsTrained`) says what the HDL-32E would have read.
+  More far and slow cars are found, in boxes a little too wide, and people get
+  weaker. The VLS-128's curve did not help the detector, so it is passed
+  through, as the car's node does with every scanner: only VLP-32C recordings
+  get an input the car's detector did not. A scanner never measured (`vlp16`)
+  stops the run. The sweeps on disk keep their own brightness
+  ([measurements](../../docs/detection_3d_measurements.md), "LiDAR
+  brightness").
 - **Images at nuScenes geometry.** The model's camera input is a 1600×900
   image it resizes by 0.48 and crops from the bottom. The car resizes WATO's
   1280×1024 by 0.55, so the crop starts at row 558 — at or below every

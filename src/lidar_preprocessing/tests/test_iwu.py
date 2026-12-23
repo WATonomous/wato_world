@@ -26,7 +26,7 @@ from wato_lidar_preprocessing.iwu._core import (
     _TileIndex,
 )
 from wato_lidar_preprocessing.iwu import image_geometry
-from wato_lidar_preprocessing.sensor_model import get_sensor_model
+from wato_common.sensor_model import get_sensor_model
 
 from ._staging import (
     grid_points,

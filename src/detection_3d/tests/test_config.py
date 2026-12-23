@@ -5,9 +5,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from wato_common import made_from
 from wato_detection_3d.config import MODEL_FILES, ComponentConfig, load_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+POINTS = {"sensor_model": {"profile": "hdl32e"}}
 
 
 def test_shipped_configs_load():
@@ -42,20 +44,27 @@ def test_wato_profile_is_the_default_with_the_rigs_lidar_frame_and_cameras():
 
 
 def test_wato_vls128_profile_is_the_wato_profile_with_one_sweep():
-    """One VLS-128 sweep (~177k points in the voxel box) already fills what ten
+    """Its scanner is another, and one VLS-128 sweep (~177k points in the voxel box) already fills what ten
     VLP-32C sweeps did and a second would pass the engine's 300k point budget."""
     wato = load_config(str(CONFIG_DIR / "detection_3d.wato.yaml")).model_dump()
     vls = load_config(str(CONFIG_DIR / "detection_3d.wato_vls128.yaml")).model_dump()
     assert wato["points"]["past_sweeps"] == 9
     assert vls["points"]["past_sweeps"] == 0
     wato["points"]["past_sweeps"] = 0
+    assert wato["points"]["sensor_model"]["profile"] == "vlp32c"
+    assert vls["points"]["sensor_model"]["profile"] == "vls128"
+    wato["points"]["sensor_model"] = vls["points"]["sensor_model"]
     assert vls == wato
 
 
 def test_every_model_file_is_pinned():
     with pytest.raises(ValidationError, match="must pin"):
         ComponentConfig.model_validate(
-            {"model": {"sha256": {MODEL_FILES[0]: "0" * 64}}, "cameras": list("abcdef")}
+            {
+                "model": {"sha256": {MODEL_FILES[0]: "0" * 64}},
+                "points": POINTS,
+                "cameras": list("abcdef"),
+            }
         )
 
 
@@ -63,4 +72,38 @@ def test_the_model_takes_six_distinct_cameras():
     model = {"sha256": {f: "0" * 64 for f in MODEL_FILES}}
     for cameras in (list("abcde"), list("abcdea")):
         with pytest.raises(ValidationError, match="distinct cameras"):
-            ComponentConfig.model_validate({"model": model, "cameras": cameras})
+            ComponentConfig.model_validate(
+                {"model": model, "points": POINTS, "cameras": cameras}
+            )
+
+
+def test_a_config_has_to_name_its_scanner():
+    """Left out, WATO's brightness would reach the model on the wrong scale and
+    every score would drop without an error."""
+    model = {"sha256": {f: "0" * 64 for f in MODEL_FILES}}
+    with pytest.raises(ValidationError, match="points"):
+        ComponentConfig.model_validate({"model": model, "cameras": list("abcdef")})
+    scanner = {
+        p.name: load_config(str(p)).points.sensor_model.profile
+        for p in CONFIG_DIR.glob("*.yaml")
+    }
+    assert scanner == {
+        "detection_3d.yaml": "hdl32e",
+        "detection_3d.wato.yaml": "vlp32c",
+        "detection_3d.wato_6cam.yaml": "vlp32c",
+        "detection_3d.wato_vls128.yaml": "vls128",
+    }
+
+
+@pytest.mark.parametrize(
+    "name, stale", [("detection_3d", False), ("detection_3d.wato", True)]
+)
+def test_detections_made_before_the_brightness_curve_are_remade(name, stale):
+    """Their record doesn't know the setting. WATO's were read on the wrong
+    scale; nuScenes' come out the same."""
+    now = made_from.Recipe.of(load_config(str(CONFIG_DIR / f"{name}.yaml")), {})
+    before = {k: v for k, v in now.settings.items() if "sensor_model" not in k}
+    changed = made_from._differences({"settings": before, "inputs": {}}, now)
+    assert changed == (
+        ["points.sensor_model.profile was unset, is now 'vlp32c'"] if stale else []
+    )

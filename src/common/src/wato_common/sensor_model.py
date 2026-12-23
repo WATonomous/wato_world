@@ -18,6 +18,11 @@ component's only tuning surface. They live in code, with their reasoning
 (below), not in YAML: a config that can move them will be tuned per bag until
 labels stop being comparable.
 
+**Brightness against the training scanner** — `as_trained`. Measured, not on
+a datasheet: what the scanner BEVFusion was trained on (nuScenes' HDL-32E)
+reads where this one reads a given brightness at a given distance. Only
+detection_3d uses it; intensity on disk stays the scanner's own.
+
 Derived quantities (`l_occ`, `l_free`, decision thresholds, range credibility,
 carve margin, grazing gate) are properties/methods here only.
 """
@@ -29,6 +34,7 @@ from dataclasses import dataclass
 from typing import Literal, Optional
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Why the inverse-sensor-model probabilities are what they are.
 #
@@ -84,6 +90,52 @@ def logit(p: float) -> float:
     return math.log(p / (1.0 - p))
 
 
+# The scanner the detector's training data (nuScenes LIDAR_TOP) came from.
+TRAINING_SCANNER = "hdl32e"
+
+# Brightness the curves are tabled at, and the first Velodyne reading that means
+# a retroreflector: 0-99 is diffuse reflectivity, 100 up a separate scale.
+_BRIGHTNESS = (0, 2, 4, 7, 10, 15, 20, 30, 40, 50, 65, 80, 99)
+_RETROREFLECTOR = 100
+# Up to here the two scanners' scales are taken as equal. Assumed, not shown:
+# the curves compare a patch seen from afar with the same patch seen from
+# 7-13 m, so a gain common to every distance would not show in them.
+_NO_CHANGE_M = 10.0
+
+
+@dataclass(frozen=True)
+class AsTrained:
+    """A scanner's brightness as the training scanner would have read it.
+
+    A Velodyne corrects its brightness for distance, and not every one alike,
+    so the ratio between two of them depends on the distance as well as on the
+    brightness. Fit on static patches, road and upright, that each scanner saw
+    from 7-13 m and again from further away at the same angle
+    (docs/detection_3d_measurements.md, "LiDAR brightness").
+
+    by_range: (range [m], what the training scanner reads at each of
+    _BRIGHTNESS). Linear in range between rows and unchanged to _NO_CHANGE_M;
+    past the last row, which is as far as was measured, the last row holds.
+    Empty: unchanged at every range.
+    """
+
+    by_range: tuple[tuple[float, tuple[float, ...]], ...]
+
+    def __call__(self, intensity: np.ndarray, range_m: np.ndarray) -> np.ndarray:
+        """(N,) float32."""
+        rows = ((_NO_CHANGE_M, _BRIGHTNESS), *self.by_range)
+        ranges = np.array([r for r, _ in rows])
+        row = np.interp(range_m, ranges, np.arange(len(rows)))
+        x = np.log2(np.asarray(intensity, dtype=np.float64) + 1.0)
+        knots = np.log2(np.array(_BRIGHTNESS) + 1.0)
+        out = np.zeros_like(x)
+        for i, (_, reads) in enumerate(rows):
+            weight = np.maximum(0.0, 1.0 - np.abs(row - i))
+            out += weight * np.interp(x, knots, np.log2(np.array(reads) + 1.0))
+        diffuse = np.asarray(intensity) < _RETROREFLECTOR
+        return np.where(diffuse, np.exp2(out) - 1.0, intensity).astype(np.float32)
+
+
 @dataclass(frozen=True)
 class SensorModel:
     """One physical scanner's datasheet specs + the constants derived from them.
@@ -104,6 +156,10 @@ class SensorModel:
 
     Inverse-sensor-model fields (picked, not measured — see module docstring):
         p_hit, p_miss, k_sigma, p_map_prior.
+
+    Measured:
+        as_trained:          brightness on the training scanner's scale; None
+                             where it was never measured.
     """
 
     name: str
@@ -121,6 +177,20 @@ class SensorModel:
     p_miss: float = _P_MISS
     k_sigma: float = 3.0
     p_map_prior: float = 0.75
+    as_trained: Optional[AsTrained] = None
+
+    def intensity_as_trained(
+        self, intensity: np.ndarray, range_m: np.ndarray
+    ) -> np.ndarray:
+        """intensity on the scale the detector was trained on."""
+        if self.name == TRAINING_SCANNER:
+            return intensity
+        if self.as_trained is None:
+            raise ValueError(
+                f"{self.name}: its brightness was never measured against the "
+                f"training scanner's ({TRAINING_SCANNER}); the detector can't read it"
+            )
+        return self.as_trained(intensity, range_m)
 
     # --- Acquisition ---
 
@@ -204,6 +274,23 @@ class SensorModel:
         return self.k_sigma * math.sqrt(self.range_sigma_m**2 + pose_sigma_m**2)
 
 
+# fmt: off
+# July 7 drive, seven chunks: this car's unit. Argoverse 2's VLP-32C reads the
+# same road darker with distance where ours reads it brighter. The training scanner on nuScenes scene-0061.
+_VLP32C_AS_TRAINED = AsTrained((
+    (15.0, (0.0,  0.7,  1.9,  3.1,  4.1,  6.0,  7.7, 12.2, 13.9, 17.2, 27.2, 32.9, 40.5)),
+    (19.5, (0.0,  0.0,  0.4,  1.2,  1.9,  3.3,  4.7,  5.7,  6.7,  8.0, 27.0, 33.6, 41.7)),
+    (25.0, (0.0,  0.0,  0.7,  1.7,  2.6,  3.0,  3.3,  6.7,  7.5,  9.5, 16.6, 20.6, 25.7)),
+    (32.0, (0.0,  0.2,  0.9,  2.1,  3.2,  4.1,  4.1,  6.0, 10.4, 13.6, 20.0, 24.8, 30.9)),
+    (40.0, (0.0,  0.3,  1.1,  2.4,  3.7,  5.9,  8.0, 12.9, 14.9, 25.1, 32.7, 40.4, 50.1)),
+    (49.0, (0.0,  0.4,  1.3,  2.6,  4.0,  6.3,  8.6, 15.2, 38.4, 48.0, 62.4, 76.8, 95.0)),
+))
+# fmt: on
+# Measured the same way on the Nov 24 drive, its curve did not help the detector
+# (docs/detection_3d_measurements.md), so this scanner's brightness is unchanged.
+_VLS128_AS_TRAINED = AsTrained(())
+
+
 # One entry per physical scanner. Mixed rigs map lidar_id → profile in YAML.
 _PROFILES: dict[str, SensorModel] = {
     # WATO rig centre scanner until 2026-11-24 (then the VLS-128 below).
@@ -222,6 +309,7 @@ _PROFILES: dict[str, SensorModel] = {
         intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,  # VLP-32C manual: 32 channels in 55.296 µs
+        as_trained=_VLP32C_AS_TRAINED,
     ),
     # WATO rig centre scanner from 2026-11-24 (wato_monorepo velodyne_lidar_config.yaml
     # `model: VLS128`, 600 rpm): Velodyne VLS-128 / Alpha Prime, datasheet
@@ -257,6 +345,7 @@ _PROFILES: dict[str, SensorModel] = {
         intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,
+        as_trained=_VLS128_AS_TRAINED,
     ),
     # WATO rig corner scanners. Datasheet: 16 channels, ±15°, ±3 cm, ~3 mrad,
     # 100 m range.
@@ -302,6 +391,43 @@ def get_sensor_model(profile: str) -> SensorModel:
         raise ValueError(
             f"unknown sensor_model profile {profile!r}; valid: {available_profiles()}"
         ) from None
+
+
+class SensorModelParams(BaseModel):
+    """Selects a datasheet scanner profile, optionally one per lidar_id.
+
+    ``profile`` is the rig default; ``per_lidar`` overrides it for a mixed rig
+    (WATO: VLP-32C centre, two VLP-16 corners), so per-sweep work uses each
+    scanner's own geometry. The chunk-level decision constants are identical
+    across profiles by construction (sensor_model.py).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: str = "vlp32c"
+    per_lidar: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("profile")
+    @classmethod
+    def _known_profile(cls, v: str) -> str:
+        get_sensor_model(v)  # raises ValueError listing valid profiles
+        return v
+
+    @field_validator("per_lidar")
+    @classmethod
+    def _known_per_lidar(cls, v: dict[str, str]) -> dict[str, str]:
+        for lidar_id, prof in v.items():
+            try:
+                get_sensor_model(prof)
+            except ValueError as exc:
+                raise ValueError(f"per_lidar[{lidar_id!r}]: {exc}") from None
+        return v
+
+    def build(self, lidar_id: Optional[str] = None) -> SensorModel:
+        """The profile for ``lidar_id``, falling back to the rig default."""
+        if lidar_id is not None and lidar_id in self.per_lidar:
+            return get_sensor_model(self.per_lidar[lidar_id])
+        return get_sensor_model(self.profile)
 
 
 def estimate_pose_sigma_m(

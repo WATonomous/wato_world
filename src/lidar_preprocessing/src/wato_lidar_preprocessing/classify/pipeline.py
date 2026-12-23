@@ -34,7 +34,7 @@ from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import PROCESSED_SWEEPS_SCHEMA, ProcessedSweepMeta
 from wato_lidar_preprocessing._inputs import load_pose_samples
 from wato_lidar_preprocessing.config import ComponentConfig
-from wato_lidar_preprocessing.sensor_model import estimate_pose_sigma_m
+from wato_common.sensor_model import estimate_pose_sigma_m
 
 from .dynamic_filter import filter_candidates, sweep_rate_hz
 from .global_map_prior import GlobalMapPrior
