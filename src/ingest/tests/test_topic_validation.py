@@ -92,3 +92,28 @@ def test_unconfigured_info_topic_fails_only_when_calibrating_from_bag():
         "<topics.tf_static not configured>",
     ]
     assert validate(_bag(), cfg, calibration_from_bag=False).ok
+
+
+def _slam_cfg():
+    cfg = _cfg()
+    topics = cfg.topics.model_copy(update={"pose": "/incr", "pose_corrected": "/odom"})
+    return cfg.model_copy(update={"topics": topics})
+
+
+def test_a_bag_with_only_the_corrected_pose_fails_and_says_why():
+    r = validate(_bag(), _slam_cfg())
+    assert not r.ok and r.missing == ["/incr"]
+    assert "poses step whenever" in r.describe()
+
+
+def test_a_bag_with_only_the_uncorrected_pose_passes():
+    r = validate(_bag(**{"/odom": None, "/incr": "nav_msgs/msg/Odometry"}), _slam_cfg())
+    assert r.ok and r.found_pose_corrected is None
+
+
+def test_both_pose_streams_are_type_checked():
+    r = validate(
+        _bag(**{"/odom": "std_msgs/msg/String", "/incr": "nav_msgs/msg/Odometry"}),
+        _slam_cfg(),
+    )
+    assert not r.ok and r.wrong_type[0].startswith("/odom is")

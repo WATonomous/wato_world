@@ -8,6 +8,7 @@ no error, so both are checked up front against the bag's metadata.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Optional
 
 from wato_ingest.config import IngestConfig
 
@@ -36,6 +37,10 @@ class TopicValidationResult:
     found_tf_static_topics: list[str] = field(default_factory=list)
     # "<topic> is <type>, expected one of [...]" per wrongly typed topic.
     wrong_type: list[str] = field(default_factory=list)
+    # topics.pose_corrected, when the bag has it.
+    found_pose_corrected: Optional[str] = None
+    # What to do about a missing topic, where there is something to say.
+    hints: list[str] = field(default_factory=list)
 
     def describe(self) -> str:
         parts = []
@@ -43,7 +48,7 @@ class TopicValidationResult:
             parts.append(f"missing topics {self.missing}")
         if self.wrong_type:
             parts.append("unsupported message types: " + "; ".join(self.wrong_type))
-        return ", ".join(parts)
+        return ". ".join([", ".join(parts)] + self.hints)
 
 
 def normalize_type(type_str: str) -> str:
@@ -72,6 +77,9 @@ def validate(
       - when `calibration_from_bag`: every camera's `info` topic and the
         `tf_static` topic (they drive calibration.json).  With an authored
         calibration file neither is read, so neither is required.
+
+    `pose_corrected` only checks `pose`, so a bag without it passes
+    (decoders/poses.py warns that nothing was checked).
     """
     missing: list[str] = []
     wrong_type: list[str] = []
@@ -92,6 +100,20 @@ def validate(
     found_image = _check([c.image for c in cameras.values()], IMAGE_TYPES)
     found_lidars = _check(list(cfg.topics.lidars.values()), LIDAR_TYPES)
     found_poses = _check([cfg.topics.pose], POSE_TYPES)
+    corrected = cfg.topics.pose_corrected
+    hints: list[str] = []
+    if corrected not in bag_topics:
+        corrected = None
+    else:
+        _check([corrected], POSE_TYPES)
+        if not found_poses:
+            hints.append(
+                f"The bag has {corrected}, but its poses step whenever the SLAM "
+                f"back end corrects its map; {cfg.topics.pose} is the same poses "
+                "without the steps. Re-run the SLAM offline so both are recorded "
+                "(ingest README, 'Poses'), or set topics.pose to the corrected "
+                "topic to accept its steps"
+            )
 
     found_info: list[str] = []
     found_tf: list[str] = []
@@ -117,4 +139,6 @@ def validate(
         found_pose_topics=found_poses,
         found_tf_static_topics=found_tf,
         wrong_type=wrong_type,
+        found_pose_corrected=corrected,
+        hints=hints,
     )
