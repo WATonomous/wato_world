@@ -18,6 +18,7 @@ produced against data that has since changed.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -33,6 +34,10 @@ from wato_common.provenance import collect, file_sha256
 #: Files above this size are recorded by (size, mtime) instead of a content
 #: hash: hashing every lidar sweep NPZ would add minutes per chunk.
 HASH_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+class ManifestWriteError(RuntimeError):
+    """A manifest couldn't be saved, so nothing says what made the outputs."""
 
 
 def _describe_input(uri: str) -> dict[str, Any]:
@@ -103,6 +108,7 @@ def write(
     filename: str | None = None,
 ) -> str:
     """Write a component's manifest for one chunk and return its URI.
+    Raises ManifestWriteError if it can't be saved (see ``save``).
 
     Args:
         filename: manifest basename. Defaults to ``manifest.json`` for ingest's
@@ -123,13 +129,30 @@ def write(
     out_uri = manifest_path(bag_id, chunk_id)
     if filename:
         out_uri = out_uri.rsplit("/", 1)[0] + "/" + filename
-    ensure_local_dir(os.path.dirname(local_path(out_uri)))
-    # Whole or not at all: the next run decides from it (made_from).
-    partial = local_path(out_uri) + ".tmp"
-    with open(partial, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
-    os.replace(partial, local_path(out_uri))
+    save(local_path(out_uri), manifest)
     return out_uri
+
+
+def save(path: str, manifest: dict[str, Any]) -> None:
+    """Write a manifest whole or not at all: the next run decides from it
+    (``made_from``), so a run whose record can't be saved has to fail.
+
+    Raises:
+        ManifestWriteError: naming the file and the cause.
+    """
+    partial = path + ".tmp"
+    try:
+        ensure_local_dir(os.path.dirname(path))
+        with open(partial, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+        os.replace(partial, path)
+    except (OSError, TypeError, ValueError) as exc:
+        with contextlib.suppress(OSError):
+            os.remove(partial)
+        raise ManifestWriteError(
+            f"could not save {path}, the record of what made this chunk's "
+            f"outputs: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def component_manifest_name(component: str) -> str:

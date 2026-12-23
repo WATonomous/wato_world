@@ -359,7 +359,6 @@ def _write_chunk_manifest(
     made: made_from.Recipe,
 ) -> None:
     """Record the config and inputs behind this chunk's proposals.
-    Best-effort: never fails a chunk that succeeded.
 
     The per-sweep files are too many to hash one by one; their producers'
     manifests (which hash those producers' own inputs and config) and indexes
@@ -384,44 +383,37 @@ def _write_chunk_manifest(
     detector_inputs = (
         {"detections_3d": detections_3d_path(bag_id, chunk_id)} if with_detector else {}
     )
-    try:
-        common_manifest.write(
-            component="proposal_generation",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
-                "ground": ground_path(bag_id, chunk_id),
-                "motion_clusters": motion_clusters_path(bag_id, chunk_id),
-                "lifted_instances": lifted_instances_path(bag_id, chunk_id),
-                "lifted_stats": lifted_stats_path(bag_id, chunk_id),
-                **detector_inputs,
-                **image_inputs,
-                **upstream,
-            },
-            outputs={
-                "proposals": proposals_path(bag_id, chunk_id),
-                "refinement_audit": proposal_refinement_path(bag_id, chunk_id),
-            },
-            config_path=config_path,
-            extra={
-                **made_from.record(
-                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
+    common_manifest.write(
+        component="proposal_generation",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
+            "ground": ground_path(bag_id, chunk_id),
+            "motion_clusters": motion_clusters_path(bag_id, chunk_id),
+            "lifted_instances": lifted_instances_path(bag_id, chunk_id),
+            "lifted_stats": lifted_stats_path(bag_id, chunk_id),
+            **detector_inputs,
+            **image_inputs,
+            **upstream,
+        },
+        outputs={
+            "proposals": proposals_path(bag_id, chunk_id),
+            "refinement_audit": proposal_refinement_path(bag_id, chunk_id),
+        },
+        config_path=config_path,
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            "unhashed_inputs": {
+                "world_sweeps_and_motion_proposals": lidar_proc_dir(bag_id, chunk_id),
+                "lifted_labels": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_labels",
+                "lifted_candidates": (
+                    f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_candidates"
                 ),
-                "unhashed_inputs": {
-                    "world_sweeps_and_motion_proposals": lidar_proc_dir(
-                        bag_id, chunk_id
-                    ),
-                    "lifted_labels": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_labels",
-                    "lifted_candidates": (
-                        f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_candidates"
-                    ),
-                },
             },
-            filename=common_manifest.component_manifest_name("proposal_generation"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+        },
+        filename=common_manifest.component_manifest_name("proposal_generation"),
+    )
 
 
 def run(
@@ -515,7 +507,8 @@ def run(
         for cid, err in failures:
             log.error("--- chunk %s ---\n%s", cid, err)
         raise RuntimeError(
-            f"proposal_generation failed on chunk(s) {[c for c, _ in failures]}"
+            f"proposal_generation failed on chunk(s) {[c for c, _ in failures]}: "
+            + "; ".join(f"{c}: {err.splitlines()[0]}" for c, err in failures)
         )
 
 

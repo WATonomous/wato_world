@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from wato_common.artifact_store import (
+    chunk_root,
     lidar_proc_dir,
     lidar_proc_index_path,
     local_path,
@@ -1000,3 +1001,19 @@ def test_the_estimate_needs_tracks_that_carry_detector_boxes():
     run(PHASE3, bag_id=BAG)  # the default doesn't read them
     with pytest.raises(ValueError, match="re-run tracking"):
         run(ESTIMATED, bag_id=BAG, force=True)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _stage()
+    blocked = local_path(
+        f"{chunk_root(BAG, "0000")}/manifest_label_refinement.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_label_refinement.json.*IsADirectoryError"
+    ):
+        run(PHASE3, bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(PHASE3, bag_id=BAG)

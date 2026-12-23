@@ -12,6 +12,7 @@ import pytest
 
 from wato_common import made_from, manifest
 from wato_common.artifact_store import (
+    chunk_root,
     chunks_index_path,
     depth_2d_path,
     frame_index_path,
@@ -545,3 +546,17 @@ def test_a_frame_without_depth_records_no_frustum():
     assert {name for _, name in _frustum()} == {"m_CAM_A"}
     (instance,) = lifted_labels.read_instances(BAG, CHUNK)
     assert instance.masklet_ids == ("m_CAM_A",)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _stage_chunk()
+    blocked = local_path(f"{chunk_root(BAG, CHUNK)}/manifest_semantic_lifting.json.tmp")
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_semantic_lifting.json.*IsADirectoryError"
+    ):
+        run(ComponentConfig(), bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(made_from.OutdatedOutputsError, match="left no manifest"):
+        run(ComponentConfig(), bag_id=BAG)

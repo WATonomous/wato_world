@@ -148,3 +148,14 @@ def test_proposals_made_with_other_settings_raise(tmp_env):
     with pytest.raises(OutdatedOutputsError, match="motion_proposals.max_side_m"):
         pipeline.run_proposals(other, bag_id=bag, with_iwu=False)
     pipeline.run_proposals(other, bag_id=bag, with_iwu=False, force=True)
+
+
+def test_proposals_whose_record_cannot_be_saved_fail(tmp_env):
+    bag = "bag_rp_record"
+    _stage_scene(bag, "c0")
+    blocked = local_path(
+        f"{chunk_root(bag, 'c0')}/manifest_lidar_preprocessing.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(RuntimeError, match="manifest_lidar_preprocessing.json"):
+        pipeline.run_proposals(_cfg(), bag_id=bag, with_iwu=False)

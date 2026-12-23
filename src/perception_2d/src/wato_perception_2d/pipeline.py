@@ -464,16 +464,18 @@ def _process_chunk(
         # Start the chunk clean. Mask dirs are named by masklet_id, which is new
         # each run, so without this a rerun leaves the previous run's masks
         # beside the new ones (unreferenced by tracklets_2d, but there when
-        # browsing masks_2d); a depth frame whose fit now fails would keep its
-        # old file, breaking "missing file = no usable depth".
+        # browsing masks_2d).
         for d in (
             _partial_dir(bag_id, chunk_id),
             local_path(masks_2d_dir(bag_id, chunk_id)),
-            local_path(depth_2d_dir(bag_id, chunk_id)),
             mask_quality.directory(bag_id, chunk_id),
         ):
             if os.path.isdir(d):
                 shutil.rmtree(d)
+    # Forced or not: the depth pass redoes the whole chunk, and a frame whose
+    # fit now fails writes no file, so a map left by an interrupted run with
+    # other settings would pass for this one's.
+    shutil.rmtree(local_path(depth_2d_dir(bag_id, chunk_id)), ignore_errors=True)
 
     frames_by_cam = FrameIndex.load(bag_id, chunk_id).by_camera()
     n_images = sum(len(v) for v in frames_by_cam.values())
@@ -1132,56 +1134,53 @@ def _write_chunk_manifest(
     """made / keep: the parts this run made, and those it left alone.
 
     Record the models (``model_revisions()``), config and inputs behind this
-    chunk's 2D labels. Best-effort: never fails a chunk that succeeded."""
-    try:
-        common_manifest.write(
-            component="perception_2d",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "frame_index": frame_index_path(bag_id, chunk_id),
-                "poses": poses_path(bag_id, chunk_id),
+    chunk's 2D labels."""
+    common_manifest.write(
+        component="perception_2d",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "frame_index": frame_index_path(bag_id, chunk_id),
+            "poses": poses_path(bag_id, chunk_id),
+        },
+        outputs={
+            "detections_2d": detections_2d_path(bag_id, chunk_id),
+            "tracklets_2d": tracklets_2d_path(bag_id, chunk_id),
+            "masks_2d": masks_2d_dir(bag_id, chunk_id),
+            **(
+                {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
+                if cfg.embeddings.enabled
+                else {}
+            ),
+            "depth_2d": depth_2d_dir(bag_id, chunk_id),
+            "depth_stats": depth_stats_path(bag_id, chunk_id),
+            **(
+                {"mask_quality": mask_quality.directory_uri(bag_id, chunk_id)}
+                if cfg.segmentation.mask_quality
+                else {}
+            ),
+        },
+        config_path=config_path,
+        models=model_revisions(),
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, made, keep),
+            # So a map lost later isn't taken for a frame whose fit failed.
+            depth.MAPS_WRITTEN: {
+                cam: depth.count(bag_id, chunk_id, cam)
+                for cam in FrameIndex.load(bag_id, chunk_id).by_camera()
             },
-            outputs={
-                "detections_2d": detections_2d_path(bag_id, chunk_id),
-                "tracklets_2d": tracklets_2d_path(bag_id, chunk_id),
-                "masks_2d": masks_2d_dir(bag_id, chunk_id),
-                **(
-                    {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                    if cfg.embeddings.enabled
-                    else {}
-                ),
-                "depth_2d": depth_2d_dir(bag_id, chunk_id),
-                "depth_stats": depth_stats_path(bag_id, chunk_id),
-                **(
-                    {"mask_quality": mask_quality.directory_uri(bag_id, chunk_id)}
-                    if cfg.segmentation.mask_quality
-                    else {}
-                ),
-            },
-            config_path=config_path,
-            models=model_revisions(),
-            extra={
-                **made_from.record(_COMPONENT, bag_id, chunk_id, made, keep),
-                # So a map lost later isn't taken for a frame whose fit failed.
-                depth.MAPS_WRITTEN: {
-                    cam: depth.count(bag_id, chunk_id, cam)
-                    for cam in FrameIndex.load(bag_id, chunk_id).by_camera()
-                },
-                "effective_config": cfg.model_dump(mode="json"),
-                "mask_propagation": propagation_provenance(
-                    cfg.segmentation.backend, device
-                ),
-                **(
-                    {"sam3_commit": installed_sam3_commit()}
-                    if "sam3" in _member_backends(cfg)
-                    else {}
-                ),
-            },
-            filename=common_manifest.component_manifest_name("perception_2d"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+            "effective_config": cfg.model_dump(mode="json"),
+            "mask_propagation": propagation_provenance(
+                cfg.segmentation.backend, device
+            ),
+            **(
+                {"sam3_commit": installed_sam3_commit()}
+                if "sam3" in _member_backends(cfg)
+                else {}
+            ),
+        },
+        filename=common_manifest.component_manifest_name("perception_2d"),
+    )
 
 
 def run(

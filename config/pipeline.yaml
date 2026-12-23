@@ -6,8 +6,6 @@
 # semantic_lifting lives in src/semantic_lifting/config/semantic_lifting.yaml.
 # This file is kept for components that haven't migrated yet.
 
-semantic_lifting:
-
 proposal_generation:
   lidar_detectors:
     - centerpoint

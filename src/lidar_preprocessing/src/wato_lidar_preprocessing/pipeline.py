@@ -191,8 +191,7 @@ def _write_chunk_manifest(
 ) -> None:
     """Record what this chunk was produced from, and by what.
 
-    Best-effort: a manifest failure never fails a chunk that succeeded (the
-    next run then says it can't tell what made the chunk). Step F rewrites it
+    Step F rewrites it
     with with_proposals=True to add motion_clusters.parquet and the
     global_iwu.npz it read; Steps A-C's own record stays, so their readers
     aren't told anything changed. made: the recipe of the part just made.
@@ -212,25 +211,22 @@ def _write_chunk_manifest(
         if os.path.exists(local_path(global_iwu_path(bag_id))):
             inputs["global_iwu"] = global_iwu_path(bag_id)
         outputs["motion_clusters"] = motion_clusters_path(bag_id, chunk_id)
-    try:
-        common_manifest.write(
-            component="lidar_preprocessing",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs=inputs,
-            outputs=outputs,
-            config_path=config_path,
-            extra=made_from.record(
-                _COMPONENT,
-                bag_id,
-                chunk_id,
-                {_PROPOSALS if with_proposals else made_from.OUTPUTS: made},
-                keep=[made_from.OUTPUTS] if with_proposals else [],
-            ),
-            filename=common_manifest.component_manifest_name("lidar_preprocessing"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+    common_manifest.write(
+        component="lidar_preprocessing",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs=inputs,
+        outputs=outputs,
+        config_path=config_path,
+        extra=made_from.record(
+            _COMPONENT,
+            bag_id,
+            chunk_id,
+            {_PROPOSALS if with_proposals else made_from.OUTPUTS: made},
+            keep=[made_from.OUTPUTS] if with_proposals else [],
+        ),
+        filename=common_manifest.component_manifest_name("lidar_preprocessing"),
+    )
 
 
 def _classify_threads(n_procs: int) -> int:
@@ -373,9 +369,13 @@ def _run_classify_pass2(
         n_total,
     )
     for cid in done:
-        _write_chunk_manifest(
-            bag_id, cid, config_path, _recipe(cfg, bag_id, cid, two_pass=True)
-        )
+        try:
+            _write_chunk_manifest(
+                bag_id, cid, config_path, _recipe(cfg, bag_id, cid, two_pass=True)
+            )
+        except Exception as exc:  # noqa: BLE001 — the others still get theirs
+            log.exception("pass 2 chunk %s: its record failed", cid)
+            failures.append((cid, f"{type(exc).__name__}: {exc}"))
     _raise_failures("lidar_preprocessing's second pass", failures)
 
 

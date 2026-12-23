@@ -368,7 +368,8 @@ doesn't load; the trim-bag end-to-end test skips).
   a new setting that can't change an output goes in the component's
   `_UNRELATED`, and a new input in its `_recipe`. Upstream outputs are named by
   the run that made them, never by their manifest's hash: Step F rewrites
-  lidar_preprocessing's manifest after its readers ran. Call `made_from.begin`
+  lidar_preprocessing's manifest after its readers ran. A manifest
+  that can't be saved fails the run (`ManifestWriteError`). Call `made_from.begin`
   before overwriting, so an interrupted remake is not taken for a finished one.
 - **Sensor physics lives in `sensor_model.py`** (profiles `vlp32c`, `vlp16`,
   `hdl32e`, `vls128`), never in YAML. Rig geometry does live in YAML: lidar_preprocessing's

@@ -356,51 +356,44 @@ def _write_chunk_manifest(
     cfg: ComponentConfig,
     made: made_from.Recipe,
 ) -> None:
-    """Record the config, model and inputs behind this chunk's detections.
-    Best-effort: never fails a chunk that succeeded. The per-sweep world files
-    are too many to hash; lidar_preprocessing's manifest stands in for them."""
+    """Record the config, model and inputs behind this chunk's detections. The
+    per-sweep world files are too many to hash; lidar_preprocessing's manifest stands in for them."""
     root = chunk_root(bag_id, chunk_id)
-    try:
-        common_manifest.write(
-            component="detection_3d",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "calibration": calibration_path(bag_id),
-                "frame_index": frame_index_path(bag_id, chunk_id),
-                "poses": poses_path(bag_id, chunk_id),
-                "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
-                "manifest_lidar_preprocessing": (
-                    f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                ),
+    common_manifest.write(
+        component="detection_3d",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "calibration": calibration_path(bag_id),
+            "frame_index": frame_index_path(bag_id, chunk_id),
+            "poses": poses_path(bag_id, chunk_id),
+            "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
+            "manifest_lidar_preprocessing": (
+                f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+            ),
+        },
+        outputs={
+            "detections_3d": detections_3d_path(bag_id, chunk_id),
+            "detections_3d_frames": detections_3d_frames_path(bag_id, chunk_id),
+        },
+        config_path=config_path,
+        models={
+            "bevfusion": f"{engine_info['model_dir']}@sha256:"
+            + ",".join(
+                f"{k}={v}" for k, v in sorted(engine_info["model_files_sha256"].items())
+            )
+        },
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            "engines": engine_info,
+            "inference_config": cfg.model_dump(),
+            "unhashed_inputs": {
+                "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
+                "camera_images": f"{root}/cam_*",
             },
-            outputs={
-                "detections_3d": detections_3d_path(bag_id, chunk_id),
-                "detections_3d_frames": detections_3d_frames_path(bag_id, chunk_id),
-            },
-            config_path=config_path,
-            models={
-                "bevfusion": f"{engine_info['model_dir']}@sha256:"
-                + ",".join(
-                    f"{k}={v}"
-                    for k, v in sorted(engine_info["model_files_sha256"].items())
-                )
-            },
-            extra={
-                **made_from.record(
-                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
-                ),
-                "engines": engine_info,
-                "inference_config": cfg.model_dump(),
-                "unhashed_inputs": {
-                    "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
-                    "camera_images": f"{root}/cam_*",
-                },
-            },
-            filename=common_manifest.component_manifest_name("detection_3d"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+        },
+        filename=common_manifest.component_manifest_name("detection_3d"),
+    )
 
 
 def run(

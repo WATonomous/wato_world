@@ -434,7 +434,6 @@ def _write_chunk_manifest(
     bag_id: str, chunk_id: str, config_path: Optional[str], made: made_from.Recipe
 ) -> None:
     """Record the config and inputs behind this chunk's lifted labels.
-    Best-effort: never fails a chunk that succeeded.
 
     The world NPZs and mask PNGs are too many to hash one by one; their
     producers' manifests (which hash those producers' own inputs and config)
@@ -444,40 +443,35 @@ def _write_chunk_manifest(
         f"manifest_{c}": f"{root}/{common_manifest.component_manifest_name(c)}"
         for c in ("lidar_preprocessing", "perception_2d")
     }
-    try:
-        common_manifest.write(
-            component="semantic_lifting",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "calibration": calibration_path(bag_id),
-                "frame_index": frame_index_path(bag_id, chunk_id),
-                "poses": poses_path(bag_id, chunk_id),
-                "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
-                "tracklets_2d": tracklets_2d_path(bag_id, chunk_id),
-                **upstream,
+    common_manifest.write(
+        component="semantic_lifting",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "calibration": calibration_path(bag_id),
+            "frame_index": frame_index_path(bag_id, chunk_id),
+            "poses": poses_path(bag_id, chunk_id),
+            "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
+            "tracklets_2d": tracklets_2d_path(bag_id, chunk_id),
+            **upstream,
+        },
+        outputs={
+            "lifted_labels": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_labels",
+            "lifted_candidates": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_candidates",
+            "lifted_instances": lifted_instances_path(bag_id, chunk_id),
+            "lifted_stats": lifted_stats_path(bag_id, chunk_id),
+        },
+        config_path=config_path,
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            "unhashed_inputs": {
+                "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
+                "masks_2d": masks_2d_dir(bag_id, chunk_id),
+                "depth_2d": depth_2d_dir(bag_id, chunk_id),
             },
-            outputs={
-                "lifted_labels": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_labels",
-                "lifted_candidates": f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_candidates",
-                "lifted_instances": lifted_instances_path(bag_id, chunk_id),
-                "lifted_stats": lifted_stats_path(bag_id, chunk_id),
-            },
-            config_path=config_path,
-            extra={
-                **made_from.record(
-                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
-                ),
-                "unhashed_inputs": {
-                    "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
-                    "masks_2d": masks_2d_dir(bag_id, chunk_id),
-                    "depth_2d": depth_2d_dir(bag_id, chunk_id),
-                },
-            },
-            filename=common_manifest.component_manifest_name("semantic_lifting"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+        },
+        filename=common_manifest.component_manifest_name("semantic_lifting"),
+    )
 
 
 def run(

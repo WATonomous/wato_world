@@ -50,6 +50,7 @@ from wato_common.artifact_store import (
     chunk_root,
     local_path,
 )
+from wato_common import manifest as manifests
 from wato_common.manifest import component_manifest_name
 from wato_common.provenance import file_sha256
 
@@ -182,14 +183,18 @@ def _load(component: str, bag_id: str, chunk_id: str) -> Optional[dict[str, Any]
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+        try:
+            return json.load(fh)
+        except ValueError as exc:
+            raise OutdatedOutputsError(
+                f"{path} is damaged ({exc}), so nothing says what made this "
+                "chunk's outputs. Delete it and rerun the stage with --force."
+            ) from exc
 
 
 def _save(component: str, bag_id: str, chunk_id: str, manifest: dict) -> None:
     path = _manifest_file(component, bag_id, chunk_id)
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
-    os.replace(path + ".tmp", path)
+    manifests.save(path, manifest)
 
 
 def _unrecorded_run(manifest: Mapping[str, Any]) -> str:
@@ -307,12 +312,22 @@ def _listed(found: list[str]) -> str:
     return "; ".join(found[:_SHOWN]) + (f"; and {more} more" if more > 0 else "")
 
 
+def _no_manifest(component: str, bag_id: str, chunk_id: str) -> OutdatedOutputsError:
+    return OutdatedOutputsError(
+        f"bag {bag_id} chunk {chunk_id}: {component} left no manifest, so "
+        "nothing says what made its outputs. Remake them: "
+        f"{_pipeline_from(component, bag_id)}"
+    )
+
+
 def check(
     component: str, bag_id: str, chunk_id: str, recipes: Mapping[str, Recipe]
 ) -> None:
     """Raise unless the chunk's existing outputs were made from ``recipes``."""
-    manifest = _load(component, bag_id, chunk_id) or {}
-    entries = manifest.get(KEY, {})
+    manifest = _load(component, bag_id, chunk_id)
+    if manifest is None and recipes:
+        raise _no_manifest(component, bag_id, chunk_id)
+    entries = (manifest or {}).get(KEY, {})
     for part, recipe in recipes.items():
         remake = recipe.remake or _pipeline_from(component, bag_id)
         where = f"bag {bag_id} chunk {chunk_id}: the existing {_what(component, part)}"
@@ -364,10 +379,7 @@ def accept(
     """
     manifest = _load(component, bag_id, chunk_id)
     if manifest is None:
-        raise OutdatedOutputsError(
-            f"bag {bag_id} chunk {chunk_id}: {component} left no manifest, so "
-            f"nothing says what made its outputs: {_pipeline_from(component, bag_id)}"
-        )
+        raise _no_manifest(component, bag_id, chunk_id)
     entries = manifest.setdefault(KEY, {})
     new = [p for p in recipes if (entries.get(p) or {}).get("settings") is None]
     unfinished = [p for p in new if (entries.get(p) or {}).get("unfinished")]

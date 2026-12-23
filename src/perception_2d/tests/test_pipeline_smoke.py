@@ -17,7 +17,7 @@ import pyarrow.parquet as pq
 import pytest
 from PIL import Image as PILImage
 
-from wato_common.artifact_store import poses_path
+from wato_common.artifact_store import chunk_root, local_path, poses_path
 from wato_common.artifacts import calibration, frame_index, masklets
 from wato_common.artifacts.calibration import Calibration, CameraCalibration
 from wato_common.io.parquet_io import write_table
@@ -402,7 +402,10 @@ def test_force_clears_previous_masks_and_depth(empty_bag):
         open(p, "wb").close()
 
     run(ComponentConfig(), bag_id=bag_id)
-    assert os.path.exists(stale_mask) and os.path.exists(stale_depth)
+    assert os.path.exists(stale_mask)
+    # Depth is redone whole either way: a map an interrupted run left would
+    # pass for this run's where its own fit failed.
+    assert not os.path.exists(stale_depth)
 
     run(ComponentConfig(), bag_id=bag_id, force=True)
     assert not os.path.exists(stale_mask)
@@ -522,3 +525,34 @@ def test_an_old_manifests_own_config_decides_whether_it_can_be_accepted(empty_ba
         run(ComponentConfig(), bag_id=bag_id)
     run(ComponentConfig(), bag_id=bag_id, accept_existing=True)
     run(ComponentConfig(), bag_id=bag_id)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run(empty_bag):
+    """The outputs are written; without the record nothing says what made them."""
+    bag_id, chunk_id, _ = empty_bag
+    blocked = local_path(
+        f"{chunk_root(bag_id, chunk_id)}/manifest_perception_2d.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_perception_2d.json.*IsADirectoryError"
+    ):
+        run(ComponentConfig(), bag_id=bag_id)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(ComponentConfig(), bag_id=bag_id)
+
+
+@pytest.mark.parametrize("recorded", [None, "not json"])
+def test_a_package_whose_commit_cannot_be_read_is_recorded_as_unknown(
+    monkeypatch, recorded
+):
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    from wato_perception_2d.models._sam2_runtime import installed_sam2_commit
+    from wato_perception_2d.models.sam3_detector import installed_sam3_commit
+
+    package = SimpleNamespace(read_text=lambda _: recorded)
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda _: package)
+    assert installed_sam2_commit() is None and installed_sam3_commit() is None

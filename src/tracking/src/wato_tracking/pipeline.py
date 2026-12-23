@@ -403,54 +403,49 @@ def _write_chunk_manifest(
     calibration: Optional[Calibration],
     made: made_from.Recipe,
 ) -> None:
-    """Best-effort: never fails a run that succeeded."""
+    """Record the config and inputs behind this chunk's tracks."""
     root = chunk_root(bag_id, chunk_id)
-    try:
-        common_manifest.write(
-            component="tracking",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "proposals": proposals_path(bag_id, chunk_id),
-                "chunks_index": chunks_index_path(bag_id),
-                "manifest_proposal_generation": (
-                    f"{root}/{common_manifest.component_manifest_name('proposal_generation')}"
-                ),
-                **(
-                    {
-                        "manifest_lidar_preprocessing": (
-                            f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                        )
-                    }
-                    if cfg.existence.enabled
-                    else {}
-                ),
-                **(
-                    {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                    if cfg.appearance.enabled
-                    else {}
-                ),
-            },
-            outputs={
-                "tracks": tracks_path(bag_id),
-                "track_summaries": track_summaries_path(bag_id),
-                "track_confirmation": track_confirmation_path(bag_id),
-            },
-            config_path=config_path,
-            extra={
-                **made_from.record(
-                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
-                ),
-                **(
-                    {"appearance_calibration": dataclasses.asdict(calibration)}
-                    if calibration is not None
-                    else {}
-                ),
-            },
-            filename=common_manifest.component_manifest_name("tracking"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+    common_manifest.write(
+        component="tracking",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "proposals": proposals_path(bag_id, chunk_id),
+            "chunks_index": chunks_index_path(bag_id),
+            "manifest_proposal_generation": (
+                f"{root}/{common_manifest.component_manifest_name('proposal_generation')}"
+            ),
+            **(
+                {
+                    "manifest_lidar_preprocessing": (
+                        f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+                    )
+                }
+                if cfg.existence.enabled
+                else {}
+            ),
+            **(
+                {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
+                if cfg.appearance.enabled
+                else {}
+            ),
+        },
+        outputs={
+            "tracks": tracks_path(bag_id),
+            "track_summaries": track_summaries_path(bag_id),
+            "track_confirmation": track_confirmation_path(bag_id),
+        },
+        config_path=config_path,
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            **(
+                {"appearance_calibration": dataclasses.asdict(calibration)}
+                if calibration is not None
+                else {}
+            ),
+        },
+        filename=common_manifest.component_manifest_name("tracking"),
+    )
 
 
 def run(

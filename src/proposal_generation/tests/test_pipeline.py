@@ -588,3 +588,19 @@ def test_masks_missing_for_verification_name_the_step_to_run():
     cfg.lifted.verification = VerificationConfig()
     with pytest.raises(FileNotFoundError, match="run perception_2d"):
         process_chunk(cfg, BAG, CHUNK)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    stage_chunk()
+    blocked = local_path(
+        f"{chunk_root(BAG, CHUNK)}/manifest_proposal_generation.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_proposal_generation.json.*IsADirectoryError"
+    ):
+        run(_cfg(), bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(_cfg(), bag_id=BAG)

@@ -660,8 +660,8 @@ def _write_chunk_manifest(
     made: made_from.Recipe,
     with_lifted: bool = False,
 ) -> None:
-    """Best-effort: never fails a run that succeeded. with_lifted: parked
-    pools read semantic_lifting's lifted candidates (parked.points)."""
+    """Record the config and inputs behind this chunk's labels. with_lifted:
+    parked pools read semantic_lifting's lifted candidates (parked.points)."""
     root = chunk_root(bag_id, chunk_id)
     lifted_inputs = (
         {
@@ -682,29 +682,24 @@ def _write_chunk_manifest(
         if with_views
         else {}
     )
-    try:
-        common_manifest.write(
-            component="label_refinement",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "tracks": tracks_path(bag_id),
-                "track_summaries": track_summaries_path(bag_id),
-                "manifest_lidar_preprocessing": (
-                    f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                ),
-                **view_inputs,
-                **lifted_inputs,
-            },
-            outputs={"refined_labels": refined_labels_path(bag_id)},
-            config_path=config_path,
-            extra=made_from.record(
-                _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
+    common_manifest.write(
+        component="label_refinement",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "tracks": tracks_path(bag_id),
+            "track_summaries": track_summaries_path(bag_id),
+            "manifest_lidar_preprocessing": (
+                f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
             ),
-            filename=common_manifest.component_manifest_name("label_refinement"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+            **view_inputs,
+            **lifted_inputs,
+        },
+        outputs={"refined_labels": refined_labels_path(bag_id)},
+        config_path=config_path,
+        extra=made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+        filename=common_manifest.component_manifest_name("label_refinement"),
+    )
 
 
 def run(

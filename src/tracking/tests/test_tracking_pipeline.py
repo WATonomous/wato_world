@@ -11,6 +11,7 @@ and instance ids, as upstream writes them).
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import numpy as np
 import pyarrow as pa
@@ -683,3 +684,15 @@ def test_existence_judges_a_vehicle_on_its_whole_life():
         for r in read_rows(track_confirmation_path(BAG))
     ]
     assert sorted(odds) == [("kept", True)] * 6 + [("unconfirmed", False)] * 6
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _stage()
+    blocked = local_path(f"{chunk_root(BAG, "0000")}/manifest_tracking.json.tmp")
+    os.makedirs(blocked)
+    with pytest.raises(RuntimeError, match="manifest_tracking.json.*IsADirectoryError"):
+        run(ComponentConfig(), bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(ComponentConfig(), bag_id=BAG)

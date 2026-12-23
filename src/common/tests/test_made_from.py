@@ -226,3 +226,12 @@ def test_a_camera_calibration_leaves_the_lidars_alone():
 
     (cam, lidar), (cam2, lidar2) = write(1), write(2)
     assert cam != cam2 and lidar == lidar2
+
+
+def test_a_damaged_manifest_names_itself():
+    _made(_recipe())
+    _file("manifest_tracking.json", '{"made_fr')
+    with pytest.raises(
+        made_from.OutdatedOutputsError, match="manifest_tracking.json is damaged"
+    ):
+        _check(_recipe())
