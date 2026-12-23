@@ -111,6 +111,34 @@ def embed_cmd(bag_id: str, chunk_id: str | None, config_path: str, force: bool) 
     )
 
 
+@main.command("depth")
+@click.option("--bag", "bag_id", required=True, help="bag_id or bag path.")
+@click.option(
+    "--chunk", "chunk_id", default=None, help="optional chunk_id; default: all chunks."
+)
+@click.option(
+    "--config",
+    "config_path",
+    default="/ws/src/perception_2d/config/perception_2d.yaml",
+    help="config whose depth block is used.",
+)
+def depth_cmd(bag_id: str, chunk_id: str | None, config_path: str) -> None:
+    """Rewrite metric depth for chunks already tracked.
+
+    Refits depth to the LiDAR anchors on disk, without re-running the
+    detector or SAM2: after lidar_preprocessing reran on a corrected
+    calibration. Masks and descriptors stay; the manifest is rewritten.
+    """
+    from wato_perception_2d.pipeline import redo_depth
+
+    redo_depth(
+        load_config(config_path),
+        bag_id=_resolve_bag_id(bag_id),
+        chunk_id=chunk_id,
+        config_path=config_path,
+    )
+
+
 @main.command("ego-mask")
 @click.option("--bag", "bag_id", required=True, help="bag_id or bag path.")
 @click.option(

@@ -9,8 +9,9 @@ Bag preparation:
   trim-bag            Cut an MCAP bag to the window every topic records in.
 
 Debugging:
-  debug-bag           Copy the source bag with the bag's proposals, tracks and
-                      refined labels added as MarkerArray topics, and
+  debug-bag           Copy the source bag with the bag's proposals, tracks,
+                      refined labels and ground truth added as MarkerArray
+                      topics, and
                       optionally masks and depth as per-camera images, for
                       Foxglove / RViz.
 
@@ -213,8 +214,8 @@ def trim_bag_cmd(
     "--bag",
     "bag_id",
     required=True,
-    help="Bag id in the artifact tree; its proposals, tracks and refined labels "
-    "(whichever exist) become the new topics.",
+    help="Bag id in the artifact tree; its proposals, tracks, refined labels and "
+    "gt_boxes (whichever exist) become the new topics.",
 )
 @click.option(
     "--chunk",

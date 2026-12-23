@@ -407,3 +407,76 @@ def test_force_clears_previous_masks_and_depth(empty_bag):
     assert not os.path.exists(stale_mask)
     assert not os.path.exists(stale_depth)
     assert not os.path.exists(stale_partial)
+
+
+# ---------------------------------------------------------------------------
+# redo_depth: PASS 1 alone on chunks already tracked
+# ---------------------------------------------------------------------------
+
+
+def test_redo_depth_needs_a_tracked_chunk(empty_bag):
+    from wato_perception_2d.pipeline import redo_depth
+
+    bag_id, _, _ = empty_bag
+    with pytest.raises(FileNotFoundError, match="not tracked"):
+        redo_depth(ComponentConfig(), bag_id=bag_id)
+
+
+def test_redo_depth_refuses_with_depth_off(empty_bag):
+    from wato_perception_2d.pipeline import redo_depth
+
+    bag_id, _, _ = empty_bag
+    cfg = ComponentConfig()
+    cfg.depth.enabled = False
+    with pytest.raises(ValueError, match="depth"):
+        redo_depth(cfg, bag_id=bag_id)
+
+
+def test_redo_depth_replaces_depth_keeps_masks_and_rewrites_the_manifest(
+    empty_bag, monkeypatch
+):
+    """Only the depth pass reruns: the old depth maps go first (a frame whose
+    fit now fails writes none), masks and masklet tables stay, and the
+    manifest is written again."""
+    import time
+
+    from wato_common import manifest as common_manifest
+    from wato_common.artifact_store import (
+        chunk_root,
+        depth_2d_dir,
+        detections_2d_path,
+        local_path,
+        masks_2d_dir,
+    )
+    from wato_perception_2d import pipeline
+
+    bag_id, chunk_id, _ = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    manifest = os.path.join(
+        local_path(chunk_root(bag_id, chunk_id)),
+        common_manifest.component_manifest_name("perception_2d"),
+    )
+    tables = local_path(detections_2d_path(bag_id, chunk_id))
+    before = (os.path.getmtime(manifest), os.path.getmtime(tables))
+    stale_depth = os.path.join(
+        local_path(depth_2d_dir(bag_id, chunk_id)), "CAM", "000001.npz"
+    )
+    mask = os.path.join(local_path(masks_2d_dir(bag_id, chunk_id)), "7", "000001.png")
+    for p in (stale_depth, mask):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "wb").close()
+
+    passes = []
+
+    def fake_depth_pass(cfg, bag, chunk, frames_by_cam, calibration):
+        assert not os.path.exists(stale_depth)
+        passes.append((bag, chunk, sorted(calibration)))
+
+    monkeypatch.setattr(pipeline, "_run_depth_pass", fake_depth_pass)
+    time.sleep(0.05)
+    pipeline.redo_depth(ComponentConfig(), bag_id=bag_id, chunk_id=chunk_id)
+
+    assert passes == [(bag_id, chunk_id, ["cam_front"])]
+    assert os.path.exists(mask)
+    assert os.path.getmtime(tables) == before[1]
+    assert os.path.getmtime(manifest) > before[0]

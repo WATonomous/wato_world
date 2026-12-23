@@ -70,7 +70,7 @@ def _run(
     )
     monkeypatch.setattr(
         pipeline,
-        "_align_and_write_depth",
+        "_align_depth",
         lambda cfg, bag, chunk, cam, frame, disparity, calib, fb: aligned.append(
             (frame.camera_seq, float(disparity[0, 0]))
         ),
@@ -103,3 +103,53 @@ def test_unreadable_frame_dropped_from_batch(monkeypatch):
     # First batch had only frame 0 (1 image); second batch frames 2,3 (2 images).
     assert model.batch_sizes == [1, 2]
     assert aligned == [(0, 0.0), (2, 2.0), (3, 3.0)]
+
+
+def test_cameras_align_in_order_and_every_fit_is_written(monkeypatch):
+    """Alignment runs beside DA-V2 and writes in a pool: each camera's frames
+    still align in order, against that camera's own fallback window, and
+    every fit that is not FAILED is written once."""
+    _FakeDepth.instances.clear()
+    monkeypatch.setattr(pipeline, "DepthAnythingV2", _FakeDepth)
+    monkeypatch.setattr(
+        pipeline,
+        "_load_image",
+        lambda path: np.full((4, 5, 3), int(path.split("/")[-1][:-4]), np.uint8),
+    )
+    aligned: list[tuple[str, int, object]] = []
+
+    def fake_align(cfg, bag, chunk, cam, frame, disparity, calib, fallback):
+        fallback.append(frame.camera_seq)
+        aligned.append((cam, frame.camera_seq, fallback))
+        if frame.camera_seq % 3 == 2:
+            return None  # FAILED: nothing to write
+        return np.full((4, 5), frame.camera_seq, np.float16), {"fit": cam}
+
+    written: list[tuple[str, int, float]] = []
+    monkeypatch.setattr(pipeline, "_align_depth", fake_align)
+    monkeypatch.setattr(
+        pipeline,
+        "_write_depth_artifact",
+        lambda bag, chunk, cam, seq, depth_m, fit: written.append(
+            (cam, seq, float(depth_m[0, 0]))
+        ),
+    )
+    cfg = ComponentConfig()
+    cfg.depth.batch_size = 2
+    calib = {
+        c: CameraCalibration(cam_id=c, K=np.eye(3), ego_T_cam=np.eye(4))
+        for c in ("cam_a", "cam_b")
+    }
+    frames = {c: [_frame(i) for i in range(9)] for c in calib}
+
+    pipeline._run_depth_pass(cfg, "bag", "chunk_0000", frames, calib)
+
+    assert [(c, s) for c, s, _ in aligned] == [
+        (c, i) for c in ("cam_a", "cam_b") for i in range(9)
+    ]
+    first = {c: next(w for cam, _, w in aligned if cam == c) for c in calib}
+    assert all(w is first[cam] for cam, _, w in aligned)
+    assert first["cam_a"] is not first["cam_b"]
+    assert sorted(written) == sorted(
+        (c, i, float(i)) for c in ("cam_a", "cam_b") for i in range(9) if i % 3 != 2
+    )
