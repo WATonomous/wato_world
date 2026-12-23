@@ -145,8 +145,8 @@ bag. Scripts and per-run tables: `data/artifacts/eval_runs/2026-11-22_speedups/`
 ## LiDAR brightness (2026-12-23)
 
 BEVFusion reads each return's brightness, and was trained on one scanner's:
-nuScenes' HDL-32E. A Velodyne corrects its brightness for distance, and each
-model does so differently, so one surface reads differently on each scanner by
+nuScenes' HDL-32E. A Velodyne corrects its brightness for distance, and not
+every one alike, so one surface reads differently on each scanner by
 an amount that depends on how far it is. The car's node (`bevfusion_node.cpp`)
 passes brightness through, and so did this stage. It now puts the VLP-32C's on
 the HDL-32E's scale (`wato_common.sensor_model.AsTrained`); **the car still
@@ -186,6 +186,13 @@ It holds between recordings and roughly between surfaces. The exception is
 dark upright surfaces (near reading under 27) at 13-17 m: the VLP-32C reads
 them about 1.5 × the HDL-32E and the mapped reading is about half of it.
 
+**It fits this car's unit, not every VLP-32C.** Argoverse 2's cars carry the
+same model. On four of its logs (checking only, nothing fit) a road patch that
+reads 6-12 from 7-13 m reads 0.75 × that at 13-17 m and 0.78 × at 22-28 m;
+ours reads 2.0 × at both. The driver's own distance term is zero
+(`focal_slope` in its VLP-32C file), so our scanner reports it, and why is
+unknown. A recording from another VLP-32C needs its own measurement.
+
 **The detector on chunk 0005** (hand labels, 4,766 vehicle boxes within 54 m,
 found within 2 m; 95 % intervals paired by car). Halving is a control: a plain
 factor, the ratio of the two scanners' median brightness.
@@ -203,6 +210,15 @@ factor, the ratio of the two scanners' median brightness.
 
 The gain isn't bought with false boxes: at 0.25 false boxes per frame the
 mapped input finds 91.6 % against 83.6 %.
+
+**A second detector** trained on nuScenes (CenterPoint, LiDAR only; 134 of the
+frames, cars within 51 m) also gains from less far brightness, but no more from
+the curve than from halving:
+
+| false boxes per frame | unchanged | halved | mapped |
+|---|---|---|---|
+| 0.3 | 62.1 | 67.3, +5.2 [+2.5, +7.9] | 60.6, −1.5 [−5.8, +2.6] |
+| 1.0 | 74.0 | 81.1, +7.2 [+4.3, +11.0] | 81.8, +7.9 [+4.8, +12.0] |
 
 **What got worse.** Boxes grow. Against the published sizes of 28 of the cars,
 width goes from 0.04 to 0.17 m too wide and length from 0.12 m short to 0.10 m

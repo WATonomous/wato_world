@@ -107,10 +107,10 @@ _NO_CHANGE_M = 10.0
 class AsTrained:
     """A scanner's brightness as the training scanner would have read it.
 
-    A Velodyne corrects its brightness for distance, and each model does so
-    differently, so the ratio between two of them depends on the distance as
-    well as on the brightness. Fit on static patches, road and upright, that
-    each scanner saw from 7-13 m and again from further away at the same angle
+    A Velodyne corrects its brightness for distance, and not every one alike,
+    so the ratio between two of them depends on the distance as well as on the
+    brightness. Fit on static patches, road and upright, that each scanner saw
+    from 7-13 m and again from further away at the same angle
     (docs/detection_3d_measurements.md, "LiDAR brightness").
 
     by_range: (range [m], what the training scanner reads at each of
@@ -275,7 +275,8 @@ class SensorModel:
 
 
 # fmt: off
-# July 7 drive, seven chunks; the training scanner on nuScenes scene-0061.
+# July 7 drive, seven chunks: this car's unit. Argoverse 2's VLP-32C reads the
+# same road darker with distance where ours reads it brighter. The training scanner on nuScenes scene-0061.
 _VLP32C_AS_TRAINED = AsTrained((
     (15.0, (0.0,  0.7,  1.9,  3.1,  4.1,  6.0,  7.7, 12.2, 13.9, 17.2, 27.2, 32.9, 40.5)),
     (19.5, (0.0,  0.0,  0.4,  1.2,  1.9,  3.3,  4.7,  5.7,  6.7,  8.0, 27.0, 33.6, 41.7)),

@@ -376,7 +376,8 @@ doesn't load; the trim-bag end-to-end test skips).
   brightness curve onto the training scanner's scale (`AsTrained`), which
   detection_3d applies to its input (the VLS-128's is empty: measured, no
   help); the car's node passes brightness through.
-  A new scanner needs its curve measured first
+  A new scanner, or another unit of the same model, needs its curve measured
+  first
   (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry does
   live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
