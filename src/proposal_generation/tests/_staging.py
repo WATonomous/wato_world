@@ -33,6 +33,7 @@ from wato_common.artifacts import (
     lidar_sweeps,
     lifted_candidates,
     lifted_labels,
+    masklets,
     motion_proposals,
 )
 from wato_common.artifacts.calibration import (
@@ -327,4 +328,22 @@ def _stage_camera() -> None:
                 for lid in ("lidar_cc", "lidar_ne")
             },
         ),
+    )
+
+
+def stage_masks(rows: slice) -> None:
+    """Masklet "mA" in every image, on these pixel rows. Car A's box, x 8-12,
+    y -1 to 1, up to z 1.5, fills rows 21-23 of columns 30-33; what stands
+    behind and above it fills the rows over those. "mB" isn't in view."""
+    mask = np.zeros((H, W), bool)
+    mask[rows, 30:34] = True
+    for f in range(N_FRAMES):
+        masklets.write_mask(BAG, CHUNK, "mA", f, mask)
+    masklets.write(
+        BAG,
+        CHUNK,
+        [
+            masklets.MaskletRecord("mA", CAM, "car", 0.9, tuple(range(N_FRAMES))),
+            masklets.MaskletRecord("mB", CAM, "car", 0.9, ()),
+        ],
     )

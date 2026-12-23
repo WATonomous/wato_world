@@ -11,7 +11,7 @@
    its first.
 3. Per track, over one observation per instant (the owning chunk's where both
    saw it): class, parked / moving / unknown, kept or dropped (summary.py):
-   short and weak, or, with `confirmation`, too few confident instants
+   short and weak, or, with `confirmation`, too few confirming instants
    (MS3D++'s retroactive labelling), or, for vehicles with `existence`, more
    likely no object than one on all of its evidence (existence.py). A track
    with no owned frame is dropped too: the chunks that label its instants
@@ -175,11 +175,12 @@ def _existence(
     cfg: ComponentConfig,
     bag_id: str,
     judged: dict[str, tuple[TrackSummary, dict[str, list[Observation]]]],
+    confirmed: dict[str, bool],
     windows: dict[str, tuple[float, float]],
 ) -> dict[str, float]:
     """{track: its log-odds of being an object} (existence.py) of the vehicle
     tracks; empty when there are too few to tell. judged: each track's summary
-    and its observations by chunk."""
+    and its observations by chunk; confirmed: confirmation's verdict on it."""
     vehicles = {
         t: x for t, x in judged.items() if x[0].cls in cfg.confirmation.vehicle_classes
     }
@@ -232,7 +233,7 @@ def _existence(
         lines[tid].append(i)
     verdicts = existence.judge(
         list(lines.values()),
-        [summary.confirmed(s, cfg.confirmation) for s, _ in vehicles.values()],
+        [confirmed[t] for t in vehicles],
     )
     return dict(zip(lines, verdicts.log_odds.tolist()))
 
@@ -281,6 +282,10 @@ def link_and_summarize(
         line = [obs_at[(f.chunk_id, f.sweep_id)] for f in tracks.per_instant(rows)]
         s = summary.summarize(tid, line, cfg.motion)
         whole[tid] = (s, chain, line, rows)
+    confirmed = {
+        tid: summary.confirmed(s, line, cfg.confirmation)
+        for tid, (s, _, line, _) in whole.items()
+    }
     odds = (
         _existence(
             cfg,
@@ -289,6 +294,7 @@ def link_and_summarize(
                 tid: (s, dict(obs_of[m.track_id] for m in chain))
                 for tid, (s, chain, _, _) in whole.items()
             },
+            confirmed,
             windows,
         )
         if cfg.existence.enabled
@@ -298,7 +304,7 @@ def link_and_summarize(
         if tid in odds:
             real = odds[tid] > 0
         else:
-            real = not confirming or summary.confirmed(s, cfg.confirmation)
+            real = not confirming or confirmed[tid]
         if not summary.keep(s, cfg.filter):
             decision = io.SHORT_WEAK
             n_weak += 1
@@ -351,9 +357,11 @@ def _judgement(
         last_timestamp_ns=s.last_timestamp_ns,
         n_strong=s.n_strong,
         n_confident=s.n_confident,
+        n_confirming=sum(d.confirming for d in dets),
         n_lidar_mos=sum(d.has_lidar_mos for d in dets),
         n_lift_verified=sum(d.lift_verified is True for d in dets),
         n_lift_unverified=sum(d.lift_verified is False for d in dets),
+        n_mask_disagrees=sum(d.mask_agrees is False for d in dets),
         n_detector_only=sum(d.detector_only and d.can_birth for d in dets),
         n_required=(
             summary.required_confident(s, cfg.confirmation)

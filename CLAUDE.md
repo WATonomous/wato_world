@@ -285,7 +285,12 @@ doesn't load; the trim-bag end-to-end test skips).
   from recovered geometry. Lifted rows carry `lidar_verified` with
   `lifted.verification` on (the default): whether a distinct LiDAR segment
   backs the instance in that frame (SAL's best-IoU scan cluster > 0.5 lying
-  ≥ 0.8 inside its frustum, FGR); geometry is unchanged. A camera mask's
+  ≥ 0.8 inside its frustum, FGR); and `mask_agrees`: whether the mask shows
+  the thing those returns are on (`min_mask_iou`: the detector's box that
+  matches the mask in the image holds them, or with no such box the lifted box
+  matches it itself; so proposal_generation reads masks and calibration).
+  Tracking's confirmation counts a lift only with both; label_refinement's
+  geometry (`confident`) needs only the first. Geometry is unchanged. A camera mask's
   visible returns are the object only if the LiDAR hit it — a car behind a
   hedge is otherwise boxed on the hedge. One scan still passes a few points
   of hedge or sign inside a small frustum, so the WATO profile verifies on

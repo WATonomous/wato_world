@@ -893,6 +893,10 @@ class ProposalRow(DetectorColumns):
     # lying >= 0.8 inside the masks' 2D box frustum, FGR). Lifted rows only;
     # null when verification is off and on legacy proposals.
     lidar_verified: Optional[bool] = None
+    # Whether the mask shows the thing the box is on (proposal_generation's
+    # sight.py). Lifted rows whose segment verified only; null when it was not
+    # asked or no posed image shows the instance.
+    mask_agrees: Optional[bool] = None
 
 
 PROPOSAL_SCHEMA = pa.schema(
@@ -925,6 +929,7 @@ PROPOSAL_SCHEMA = pa.schema(
         pa.field("lift_confidence", pa.float64()),
         pa.field("lift_seed_point_count", pa.int64()),
         pa.field("lidar_verified", pa.bool_()),
+        pa.field("mask_agrees", pa.bool_()),
         *_DETECTOR_FIELDS,
     ]
 )
@@ -963,8 +968,7 @@ class TrackRow(DetectorColumns):
     shared span's midpoint (wato_common.chunk_spans), so a track has at most
     one owned row per instant. The box is the proposal's, as measured;
     label_refinement refines it. cls is the track's class (TrackSummaryRow),
-    on every row. confident: LiDAR evidence backs this frame's box (what
-    tracking's confirmation counts: a lidar_mos member, a LiDAR-verified
+    on every row. confident: LiDAR evidence backs this frame's box (a lidar_mos member, a LiDAR-verified
     lifted member, or a detector-only box scored to start a track); a lift
     without it may be boxed on whatever its mask's frustum hit first, so
     label_refinement takes a track's geometry from its confident frames. The

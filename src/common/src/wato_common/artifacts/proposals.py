@@ -18,8 +18,9 @@ Invariants, checked on write and on read: proposal_ids are unique; provenance
 is one of PROVENANCES; sweep_id is among sweep_ids; a fused row lists at least
 one member, every member is a non-fused row of the same file and frame (same
 sweep_id), and only fused rows list members. lift_seed_point_count and
-lidar_verified appear on lifted rows only. A detector box (detector_box) is on
-its own source row and on the fused row that lists it, nowhere else; a file
+lidar_verified appear on lifted rows only, and mask_agrees only where
+lidar_verified is true. A detector box (detector_box) is on its own source row
+and on the fused row that lists it, nowhere else; a file
 written before it was recorded has none (records_detector).
 """
 
@@ -87,14 +88,15 @@ class Proposal:
     lift_confidence: Optional[float] = None
     lift_seed_point_count: Optional[int] = None
     lidar_verified: Optional[bool] = None
+    mask_agrees: Optional[bool] = None
     detector: Optional[DetectorBox] = None
 
 
 # Columns older files lack, read as None: lift_seed_point_count predates scan
 # refinement (labeled support was the total count), lidar_verified predates
-# verification. Every other missing column is a format error rather than
+# verification and mask_agrees its image half. Every other missing column is a format error rather than
 # silently defaulted evidence.
-_LEGACY_OPTIONAL = ("lift_seed_point_count", "lidar_verified")
+_LEGACY_OPTIONAL = ("lift_seed_point_count", "lidar_verified", "mask_agrees")
 
 
 def _problem(proposals: list[Proposal]) -> Optional[str]:
@@ -123,6 +125,8 @@ def _problem(proposals: list[Proposal]) -> Optional[str]:
                 )
         if p.lidar_verified is not None and p.provenance != "lifted":
             return f"{where}: only lifted rows carry lidar_verified"
+        if p.mask_agrees is not None and not p.lidar_verified:
+            return f"{where}: only a verified lifted row carries mask_agrees"
         if p.detector is not None:
             holder = by_id.get(p.detector.id)
             if holder is None or holder.provenance != p.detector.source:

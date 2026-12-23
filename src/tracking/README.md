@@ -25,7 +25,9 @@ step; then the chunks' tracks are linked and judged:
   frames) is its key. It is *confident* when LiDAR evidence backs it: a
   lidar_mos member, a lifted member proposal_generation verified against a
   distinct LiDAR segment (`lidar_verified`), or a detector-only box scored to
-  start a track. Only `confirmation` counts these.
+  start a track. It is *confirming* when, in addition, the lifted member's
+  mask shows the thing its box is on (`mask_agrees`): only `confirmation`
+  counts these.
 - **Duplicates.** Before association, each frame's boxes go through
   CenterPoint's circle NMS: a box within 2 m of a higher-ranked car box (3.46 m
   truck, 3.16 m bus) is dropped. Motion/lifted boxes rank before detector-only
@@ -92,16 +94,19 @@ step; then the chunks' tracks are linked and judged:
 - **Confirmation** (`confirmation.enabled`, on by default; needs
   proposal_generation's `lifted.verification`, and stops on proposals
   without it): MS3D++'s retroactive
-  labelling. A track is a label only with enough confident instants over the
+  labelling. A track is a label only with enough confirming instants over the
   linked track, one frame per instant — a vehicle (car, truck, bus) 7, a
   parked one 3, any other class 1 (MS3D++'s code defaults) — and then keeps
-  its whole life, including the instants that weren't confident. A camera
+  its whole life, including the instants that weren't confirming. A camera
   mask on the hedge in front of a car or the tree line behind it seldom gets
   a verified frame, but seldom isn't never: a small piece of hedge or sign
   inside the mask's frustum can verify in a few frames, and a parked track
   needs only 3, however long it is. proposal_generation's multi-frame
-  verification (`aggregate_frames`, on in the WATO profile) stops most of
-  these; MS3D++'s own evidence (a detector box above 0.7) was tried in its
+  verification (`aggregate_frames`, on in the WATO profile) stops many of
+  these, and asking whether the mask shows the thing the returns are on
+  (`mask_agrees`) stops more: it doesn't count a frame boxed on a hedge as
+  evidence of the car. The same verdict isn't held against the box's geometry,
+  since a real car's box on few returns misses its mask too; MS3D++'s own evidence (a detector box above 0.7) was tried in its
   place and dropped nearly every WATO parked car, which BEVFusion scores
   lower (`docs/research/lidar_verified_lifting.md`, "Parking lots"). A
   vehicle track shorter than 7 instants
@@ -205,7 +210,7 @@ Bag-level, through `wato_common.artifacts.tracks`:
   proposal it took in that chunk's frame (or the `fusion_detector` one that
   filled it), its box as proposed, the track's
   class on every row, `owned`, and `confident` (LiDAR evidence backs this
-  frame's box, as confirmation counts it; label_refinement takes a track's
+  frame's box; label_refinement takes a track's
   geometry from these frames). `track_id` is `<chunk_id>-<n>`, named after
   the track's first chunk. A linked track has rows from each of its chunks, so
   an instant of a shared span can have two rows, one per chunk; `owned` marks
@@ -223,7 +228,8 @@ Bag-level, through `wato_common.artifacts.tracks`:
   reads it): every track that reached its summary, kept or dropped, with its
   motion state's evidence (net displacement, largest box side), its
   confident instants by kind (lidar_mos, verified lift, detector-only), the
-  unverified lifts, the count it needed and the decision (`kept`,
+  unverified lifts, the verified ones whose mask shows something else, the
+  confirming instants, the count it needed and the decision (`kept`,
   `short_weak`, `unconfirmed`).
 
 Configuration: `config/tracking.yaml`; every field is documented in
