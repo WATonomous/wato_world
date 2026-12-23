@@ -91,7 +91,8 @@ subclass (`segmentation.dam4sam`: update spacing 2 images, SAMURAI's RAM gate),
 never by editing the vendored files. A box starts a track only past
 `tracking.birth_gate` (SAM2MOT's untracked area against tracked masks, or SAM 3's
 mask IoU), and each later birth is back-filled backwards from its prompt
-(`tracking.backfill_frames`). A third pass writes one DINOv2 appearance
+(`tracking.backfill_frames`). A third pass, off by default
+(`embeddings.enabled`, which `embed` ignores), writes one DINOv2 appearance
 descriptor per masklet per image (`masklet_embeddings.npz`, mask-pooled patch
 tokens) from the saved masks; `./watod run perception_2d embed` redoes only
 that pass, and `./watod run perception_2d depth` only the depth pass (after a
@@ -214,7 +215,10 @@ doesn't load; the trim-bag end-to-end test skips).
   bottoms, Step F's height floor) holds Patchwork++ ground within its first
   zone (12.1 m) of each sweep's sensor, other cells filled from the nearest:
   further out Patchwork++ labels truck sides and walls ground. The per-sweep
-  `ground_mask` still includes them.
+  `ground_mask` still includes them. A filled cell's height can come from tens
+  of metres away: label_refinement reads the grid `with_measured` and seats a
+  box on it only where a ground return lies under the box, else keeps the
+  track's own bottoms; proposal_generation still reads the filled grid.
 - **Lifted instances are chunk-local merged masklets.** `tracking` (the owner
   of cross-camera identity) runs after semantic_lifting, so lifting merges one
   object's per-camera masklets itself from the LiDAR points they both claim;
@@ -333,7 +337,9 @@ doesn't load; the trim-bag end-to-end test skips).
   `wato_common.artifacts.masklets.read_embeddings`; rows of different
   model or pooling don't compare. tracking's `appearance` (off by default)
   uses them in the re-link under a threshold calibrated on the bag's own
-  masklet pairs. When changing the descriptor, its use or the default, read
+  masklet pairs. Nothing else reads the file, so perception_2d doesn't write
+  it by default: run `embed` before turning `appearance` on, or tracking
+  raises. When changing the descriptor, its use or the default, read
   `src/tracking/README.md` ("Appearance") and the measurement behind it in
   `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
   and a tracking rerun.

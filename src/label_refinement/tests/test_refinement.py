@@ -99,9 +99,18 @@ def _stage_claims(chunk, sid, claims):
     )
 
 
-def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False, neighbour=False):
+def _road(z):
+    """A ground return in every cell of the staged grid."""
+    x, y = np.meshgrid(np.arange(-48.75, 50, 2.5), np.arange(-48.75, 50, 2.5))
+    return np.column_stack([x.ravel(), y.ravel(), np.full(x.size, z)])
+
+
+def _stage_chunk(
+    chunk, ks, owned, ground_z=0.0, masklets=False, neighbour=False, measured=True
+):
     """Chunk `chunk` sees frames ks (its sweeps numbered from 0); returns its
-    track frames, owned where owned(k). neighbour: another parked car's right
+    track frames, owned where owned(k). measured: ground returns cover the grid,
+    else only its corner did and the rest is filled from there. neighbour: another parked car's right
     side 0.2 m beside P's left (y 6.1-6.4), no track's and no lift's."""
     os.makedirs(local_path(lidar_proc_dir(BAG, chunk)), exist_ok=True)
     normals = np.zeros((40, 40, 3), np.float32)
@@ -115,7 +124,7 @@ def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False, neighbour=False
             np.array([-50.0, -50.0]),
             2.5,
         ),
-        np.empty((0, 3)),
+        _road(ground_z) if measured else np.array([[-49.0, -49.0, ground_z]]),
     )
     meta, frames = [], []
     for sid, k in enumerate(ks):
@@ -312,6 +321,21 @@ def test_a_track_across_two_chunks_is_refined_whole():
     assert bottom == pytest.approx({"0000": 0.0, "0001": 0.5}, abs=1e-6)
 
 
+def test_boxes_off_the_measured_ground_keep_their_own_bottoms():
+    # The grid says 3 m everywhere, from one return in its far corner.
+    _write_tracks(
+        _stage_chunk(CHUNK, range(N), lambda tid, k: True, ground_z=3.0, measured=False)
+    )
+    run(PHASE3, bag_id=BAG)
+    observed = {(f.track_id, f.sweep_id): f.cz - f.h / 2 for f in tracks.read(BAG)[0]}
+    out = refined_labels.read(BAG)
+    assert {b.size_source for b in out} == {"aggregate", "percentile"}
+    for b in out:
+        assert b.cz - b.h / 2 == pytest.approx(
+            observed[(b.track_id, b.sweep_id)], abs=0.1
+        )
+
+
 # A camera at the ego, 1.5 m up, looking at the mover's side (bearing ~243°).
 CAM_POS = np.array([0.0, 0.0, 1.5])
 CAM_K = np.array([[300.0, 0.0, 600.0], [0.0, 300.0, 400.0], [0.0, 0.0, 1.0]])
@@ -447,6 +471,78 @@ def test_local_linear_recovers_a_constant_velocity():
 
 def test_too_few_points_leave_a_parked_track_to_the_moving_path():
     assert refine.refine_parked(np.zeros((5, 3)), None, ParkedConfig()) is None
+
+
+def _grid(z, measured_x_below):
+    """1 m cells over x, y in [-10, 40), all at height z, with ground returns
+    only at x < measured_x_below."""
+    measured = np.zeros((50, 50), bool)
+    measured[:, : measured_x_below + 10] = True
+    normals = np.zeros((50, 50, 3), np.float32)
+    normals[..., 2] = 1.0
+    return ground.GroundGrid(
+        np.full((50, 50), z, np.float32),
+        normals,
+        np.array([-10.0, -10.0]),
+        1.0,
+        measured,
+    )
+
+
+def test_a_moving_track_leaves_the_grid_where_its_ground_was_not_measured():
+    """A car driving 0 -> 30 m uphill, the ground measured up to x = 10: the
+    grid's 0 m past there is the last measured cell's, so the box follows the
+    track's own bottoms, which its smoothing takes the noise out of."""
+    n = 61
+    t = np.arange(n) * 0.1
+    x = 5.0 * t
+    road = 0.1 * x
+    noise = np.random.default_rng(5).normal(0, 0.1, n)
+    boxes = [
+        Box3D(cx=xi, cy=0, cz=r + e + 0.75, w=1.8, l=4.0, h=1.5, heading=0.0)
+        for xi, r, e in zip(x, road, noise)
+    ]
+    r = refine.refine_moving(
+        (t * 1e9).astype(np.int64),
+        boxes,
+        np.full(n, 50),
+        np.zeros((n, 2)),
+        [_grid(0.0, 10)] * n,
+        MovingConfig(),
+    )
+    bottom = np.array([b.cz - b.h / 2 for b in r.boxes])
+    # Measured ground under some of its 4 m footprint, then none.
+    np.testing.assert_allclose(bottom[x < 11.5], 0.0, atol=1e-6)
+    far = x > 12.5
+    assert np.abs(bottom[far] - road[far]).max() < 0.15
+    assert np.std(bottom[far] - road[far]) < 0.6 * np.std(noise[far])
+
+
+def test_an_untrusted_frames_bottom_comes_from_the_trusted_ones():
+    boxes = [
+        Box3D(cx=0, cy=0, cz=0.75, w=1.8, l=4.0, h=1.5, heading=0.0) for _ in range(10)
+    ]
+    boxes[5] = replace(boxes[5], cz=4.0)  # boxed on a wall
+    trusted = np.arange(10) != 5
+    r = refine.refine_moving(
+        np.arange(10) * 100 * MS,
+        boxes,
+        np.full(10, 50),
+        np.zeros((10, 2)),
+        [None] * 10,
+        MovingConfig(),
+        trusted=trusted,
+    )
+    assert [b.cz - b.h / 2 for b in r.boxes] == pytest.approx([0.0] * 10, abs=1e-6)
+
+
+@pytest.mark.parametrize("measured_x_below,bottom", [(30, -1.0), (5, 0.3)])
+def test_a_parked_box_is_lowered_only_to_measured_ground(measured_x_below, bottom):
+    rng = np.random.default_rng(6)
+    pts = rng.uniform([18.0, -0.9, 0.3], [22.0, 0.9, 1.5], (600, 3))
+    box = refine.refine_parked(pts, _grid(-1.0, measured_x_below), ParkedConfig())
+    assert box.cz - box.h / 2 == pytest.approx(bottom, abs=0.05)
+    assert box.cz + box.h / 2 == pytest.approx(1.5, abs=0.05)
 
 
 def test_size_is_a_high_percentile_of_the_densest_frames():

@@ -8,6 +8,7 @@ writes valid empty parquets without touching any model.
 
 from __future__ import annotations
 
+import json
 import os
 
 import numpy as np
@@ -17,7 +18,7 @@ import pytest
 from PIL import Image as PILImage
 
 from wato_common.artifact_store import poses_path
-from wato_common.artifacts import calibration, frame_index
+from wato_common.artifacts import calibration, frame_index, masklets
 from wato_common.artifacts.calibration import Calibration, CameraCalibration
 from wato_common.io.parquet_io import write_table
 from wato_common.schemas import POSES_SCHEMA, FrameIndexRow
@@ -219,9 +220,54 @@ def test_pipeline_writes_valid_parquets(empty_bag):
     assert pq.read_table(trk_path).schema is not None
 
 
-def test_manifest_records_effective_config_including_runtime_override(empty_bag):
-    import json
+def _manifest(root, bag_id, chunk_id):
+    path = root / "raw" / bag_id / "chunks" / chunk_id / "manifest_perception_2d.json"
+    return json.loads(path.read_text())
 
+
+def test_descriptors_are_written_only_when_enabled(empty_bag):
+    bag_id, chunk_id, root = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    assert not masklets.embeddings_exist(bag_id, chunk_id)
+    assert "masklet_embeddings" not in _manifest(root, bag_id, chunk_id)["outputs"]
+
+    cfg = ComponentConfig()
+    cfg.embeddings.enabled = True
+    run(cfg, bag_id=bag_id, force=True)
+    assert masklets.embeddings_exist(bag_id, chunk_id)
+    assert "masklet_embeddings" in _manifest(root, bag_id, chunk_id)["outputs"]
+
+    # Off again: the masks are new, so the old descriptors must not outlive
+    # them for tracking to read.
+    run(ComponentConfig(), bag_id=bag_id, force=True)
+    assert not masklets.embeddings_exist(bag_id, chunk_id)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dino_weights_are_checked_only_when_enabled(tmp_path, monkeypatch, enabled):
+    from wato_perception_2d import pipeline
+
+    checked = []
+    monkeypatch.setattr(pipeline, "check_dino_model", checked.append)
+    cfg = ComponentConfig()
+    cfg.segmentation.checkpoint = str(tmp_path / "sam2.pt")
+    (tmp_path / "sam2.pt").write_bytes(b"")
+    cfg.embeddings.enabled = enabled
+    pipeline._check_tracking_weights(cfg, detector=None)
+    assert checked == (["dinov2_vitl14"] if enabled else [])
+
+
+def test_embed_writes_descriptors_with_the_pass_off(empty_bag, monkeypatch):
+    from wato_perception_2d import pipeline
+
+    monkeypatch.setattr(pipeline, "check_dino_model", lambda model: None)
+    bag_id, chunk_id, _ = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    pipeline.embed(ComponentConfig(), bag_id=bag_id)
+    assert masklets.embeddings_exist(bag_id, chunk_id)
+
+
+def test_manifest_records_effective_config_including_runtime_override(empty_bag):
     bag_id, chunk_id, root = empty_bag
     cfg = ComponentConfig()
     cfg.segmentation.refinement.enabled = True

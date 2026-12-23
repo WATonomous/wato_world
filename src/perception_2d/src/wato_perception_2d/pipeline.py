@@ -12,6 +12,9 @@ Large + SAM2 + DINOv2 don't fit together on ~6 GB):
     keyframes, SAM2's video predictor masks and tracks each box, DINOv2 embeds
     each masklet → tracklets_2d.parquet + detections_2d.parquet + mask PNGs.
 
+DINOv2 loads and runs only with embeddings.enabled (off by default) or in the
+`embed` command.
+
 Model loading and inference are fail-loud: a detector, SAM2 or DINOv2 failure
 stops the run rather than leaving a camera with fewer masklets or no
 embeddings. SAM2 + the detector are import-checked, and the SAM2, YOLO, SAM 3
@@ -422,7 +425,7 @@ def _check_tracking_weights(cfg: ComponentConfig, detector: Detector) -> None:
         )
     if isinstance(detector, (YoloDetector, Sam3Detector, EnsembleDetector)):
         detector.load()
-    if cfg.embeddings.every_k_frames > 0:
+    if cfg.embeddings.enabled:
         check_dino_model(cfg.embeddings.model)
 
 
@@ -844,11 +847,14 @@ def _write_masklets(
 ) -> None:
     """The chunk's descriptors, then its tables: the tables mark the chunk
     complete, so a run that stops in between is redone, not left without
-    descriptors."""
+    descriptors. With embeddings off, an earlier run's descriptors go: they
+    describe masks this run replaced."""
     syn2cls = cfg.synonym_to_class_map()
     records = [_masklet_record(m, syn2cls) for m in all_masklets]
-    if cfg.embeddings.every_k_frames > 0:
+    if cfg.embeddings.enabled:
         _write_embeddings(cfg, bag_id, chunk_id, records, frames_by_cam, device)
+    else:
+        masklets.remove_embeddings(bag_id, chunk_id)
     masklets.write(bag_id, chunk_id, records)
 
 
@@ -860,12 +866,10 @@ def embed(
     force: bool = False,
 ) -> None:
     """Write the descriptors of chunks already tracked, from their masks on
-    disk: a chunk tracked before masklet_embeddings.npz existed, or with
-    another descriptor. Masks, tables and the chunk's manifest are untouched;
+    disk: a chunk tracked with embeddings off (the default; this ignores
+    `enabled`), or with another descriptor. Masks, tables and the chunk's manifest are untouched;
     the file names the model and pooling that made it.
     """
-    if cfg.embeddings.every_k_frames <= 0:
-        raise ValueError("embeddings.every_k_frames is 0: embeddings are off")
     chunks = load_chunks(bag_id)
     if chunk_id:
         chunks = [c for c in chunks if c["chunk_id"] == chunk_id]
@@ -929,8 +933,10 @@ def redo_depth(
 
 
 def _write_empty(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> None:
-    if cfg.embeddings.every_k_frames > 0:
+    if cfg.embeddings.enabled:
         _write_embeddings(cfg, bag_id, chunk_id, [], {}, "cpu")
+    else:
+        masklets.remove_embeddings(bag_id, chunk_id)
     masklets.write(bag_id, chunk_id, [])
 
 
@@ -1044,7 +1050,7 @@ def _write_chunk_manifest(
                 "masks_2d": masks_2d_dir(bag_id, chunk_id),
                 **(
                     {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                    if cfg.embeddings.every_k_frames > 0
+                    if cfg.embeddings.enabled
                     else {}
                 ),
                 "depth_2d": depth_2d_dir(bag_id, chunk_id),

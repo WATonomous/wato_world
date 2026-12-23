@@ -16,7 +16,8 @@ On disk, per chunk:
                          image), MaskletEmbeddings: unit-norm float16 rows
                          with their masklet, camera, camera_seq and image
                          time, and the model and pooling that made them.
-                         Absent when perception_2d ran with embeddings off.
+                         Absent when perception_2d ran with embeddings off,
+                         its default, until its `embed` command.
 
 The row's mask_path column records the masklet's directory as the writer saw
 it. Readers derive the directory from the artifact root instead, so a tree
@@ -263,14 +264,23 @@ def embeddings_exist(bag_id: str, chunk_id: str) -> bool:
     return os.path.exists(local_path(masklet_embeddings_path(bag_id, chunk_id)))
 
 
+def remove_embeddings(bag_id: str, chunk_id: str) -> None:
+    """Drop the chunk's descriptors, if any: its masks are being replaced and
+    no new ones written."""
+    path = local_path(masklet_embeddings_path(bag_id, chunk_id))
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def read_embeddings(bag_id: str, chunk_id: str) -> MaskletEmbeddings:
     """The chunk's descriptors. Raises FileNotFoundError when perception_2d
     wrote none, ArtifactFormatError when the file isn't what it writes."""
     path = local_path(masklet_embeddings_path(bag_id, chunk_id))
     if not os.path.exists(path):
         raise FileNotFoundError(
-            f"{path}: no masklet embeddings (run perception_2d, or its `embed` "
-            "command on a chunk tracked before they existed)"
+            f"{path}: no masklet embeddings. perception_2d writes none by "
+            "default: run `./watod run perception_2d embed --bag <bag_id>`, or "
+            "perception_2d with embeddings.enabled: true"
         )
     with np.load(path, allow_pickle=False) as z:
         missing = [k for k in ("model", "pooling", *_EMBEDDING_ARRAYS) if k not in z]

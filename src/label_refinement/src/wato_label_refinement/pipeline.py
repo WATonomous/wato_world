@@ -78,7 +78,7 @@ def _box(f: TrackFrame) -> Box3D:
 
 def _ground(bag_id: str, chunk_id: str) -> Optional[GroundGrid]:
     try:
-        return ground_artifact.read(bag_id, chunk_id)
+        return ground_artifact.read(bag_id, chunk_id, with_measured=True)
     except (FileNotFoundError, ground_artifact.GroundUnavailableError):
         log.warning("chunk %s: no ground grid — boxes keep their own bottoms", chunk_id)
         return None

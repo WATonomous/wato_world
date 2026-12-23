@@ -534,6 +534,41 @@ more often (15% of 62 vs 10% of 316), and 7 of the 9 have a side under
 (the bus, 0001-236): the rest are undersized cars, and OpenBox gates only
 boxes too large.
 
+## Box bottoms (2026-12-22)
+
+Every refined box used to be seated on the ground grid. The grid is measured
+only within 12.1 m of a sensor (11.6 % of the cells of WATO chunk 0005) and
+filled elsewhere from the nearest measured cell. It is now used only where a
+ground return lies under the box's footprint; elsewhere a moving track keeps
+its own bottoms, smoothed over 1 s, and a parked box its points' bottom.
+
+Hand-labelled chunk 0005 of the 2026-07-07 drive (45 objects, 5,804 labelled
+boxes with LiDAR points, matched within 2 m), points gained over the old rule.
+Intervals are 95 %, paired, the wider of resampling objects and 3.5 s blocks.
+"Own everywhere" ignores the grid for every moving track.
+
+| | old | now | own everywhere |
+|---|---|---|---|
+| IoU ≥ 0.5, YOLO masks | 67.4 % | +2.1 [+0.4, +4.5] | +4.3 [+1.9, +7.0] |
+| IoU ≥ 0.5, SAM 3 masks | 67.7 % | +2.1 [+0.3, +4.5] | +4.2 [+1.9, +7.0] |
+| IoU ≥ 0.7, YOLO masks | 39.9 % | +0.0 [−0.5, +0.6] | +0.4 [−0.4, +1.5] |
+| 2D IoU against SAM 3's boxes, no labels used | 0.649 | +0.009 [+0.002, +0.018] | +0.023 [+0.009, +0.040] |
+| recall, centre, yaw | | unchanged | unchanged |
+
+SLF off in the table. With SLF on (its default), on YOLO masks, IoU ≥ 0.5 gains 2.2
+[+0.4, +4.5] over 67.5 % and IoU ≥ 0.7 +0.0 [−0.5, +0.6]. nuScenes, vehicle
+median IoU, SLF off: 0061 0.595 → 0.600 (own everywhere 0.596), 1100 0.437 →
+0.457 (0.452); recall, precision and identity switches unchanged.
+
+On measured ground own bottoms gain 2.7 points that the new rule doesn't. It
+gets 0.6 of them back from parked boxes on unmeasured ground, which "own
+everywhere" left on the grid. 2.1 of the 2.7 are at places the car drove past on the other
+side of a pose step: this chunk's LISO poses jump at 13.2 and 22.6 s, and the
+returns under one car form two road layers 1 m apart. That ground was measured,
+but not in the world frame the box is in. Ground kept per time, or poses
+without steps, would fix that; choosing own bottoms everywhere on this evidence
+would fit the rule to one recording's pose fault.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

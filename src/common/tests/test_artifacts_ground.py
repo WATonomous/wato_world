@@ -62,6 +62,42 @@ def test_lookups_use_row_y_col_x_and_clamp():
     np.testing.assert_allclose(grid.normal_at(xy[1:2]), [[0.6, 0.0, 0.8]])
 
 
+def test_measured_marks_the_cells_with_a_return():
+    ground.write(
+        BAG, CHUNK, _grid(), np.array([[100.1, 200.2, 0.0], [101.0, 200.9, 0.3]])
+    )
+    got = ground.read(BAG, CHUNK, with_measured=True)
+    want = np.zeros((3, 4), bool)
+    want[0, 0] = want[1, 2] = True
+    np.testing.assert_array_equal(got.measured, want)
+    assert ground.read(BAG, CHUNK).measured is None
+
+
+def test_measured_under_a_footprint():
+    measured = np.zeros((20, 20), bool)
+    measured[4, 4] = True  # centre (4.5, 4.5)
+    g = _grid(20, 20)
+    grid = ground.GroundGrid(g.height_grid, g.normal_grid, np.zeros(2), 1.0, measured)
+
+    def square(cx, cy, half, turn=0.0):
+        a = turn + np.pi / 4 + np.arange(4) * np.pi / 2
+        return half * np.sqrt(2) * np.column_stack([np.cos(a), np.sin(a)]) + [cx, cy]
+
+    assert grid.measured_under(square(6.0, 6.0, 2.0))
+    # The same square turned 45 degrees no longer reaches the cell, though its
+    # bounding box does.
+    assert not grid.measured_under(square(6.4, 6.4, 2.0, np.pi / 4))
+    # Smaller than a cell, and missing its centre: the cell under it counts.
+    assert grid.measured_under(square(4.1, 4.1, 0.05))
+    assert not grid.measured_under(square(12.0, 12.0, 2.0))
+    # Beyond the grid the lookup clamps to an edge cell; nothing was measured.
+    measured[19, 19] = True
+    assert not grid.measured_under(square(30.0, 30.0, 2.0))
+    assert not grid.measured_under(square(-30.0, 4.5, 2.0))
+    with pytest.raises(ValueError, match="with_measured"):
+        g.measured_under(square(1.0, 1.0, 1.0))
+
+
 @pytest.mark.parametrize("status", ["empty", "skipped_no_ground_mask"])
 def test_sentinel_raises_unavailable_but_keeps_points(status):
     ground.write(BAG, CHUNK, _grid(1, 1), np.empty((0, 3)), status=status)

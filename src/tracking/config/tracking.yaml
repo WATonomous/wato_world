@@ -33,7 +33,7 @@ tracking:
     shared_instance: true            # same lifted instance: fuse within max_centre_dist_m
 
   appearance:                        # ReID from perception_2d's masklet descriptors
-    enabled: false                   # needs masklet_embeddings.npz on every chunk
+    enabled: false                   # first: ./watod run perception_2d embed (its descriptors are off too)
     relink: true                     # look-alike tracks fuse within max_centre_dist_m
     association: false               # per-frame use: hurt the night scene
     budget: 100                      # descriptors kept per masklet (DeepSORT's gallery)
