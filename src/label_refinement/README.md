@@ -2,9 +2,9 @@
 
 Per-track refinement of tracking's tracks: one box per parked vehicle from its
 points over every frame, one size, a corner anchor and a smoothed path per
-moving track (Phase 3, training-free). SLF, off by default, is a box shape fit
-to a vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
-size where it explains the masks better. It runs in PyTorch on the GPU (a CPU path for
+moving track (Phase 3, training-free), then SLF: a box shape fit to a
+vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
+size where it explains the masks better (off by default). It runs in PyTorch on the GPU (a CPU path for
 tests and GPU-less hosts); a learned refiner (LabelFormer) and a car mesh
 prior for SLF come later. Measurements: `docs/label_refinement_measurements.md`.
 
