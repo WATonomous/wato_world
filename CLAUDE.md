@@ -360,8 +360,13 @@ doesn't load; the trim-bag end-to-end test skips).
   `src/tracking/README.md` ("Appearance") and the measurement behind it in
   `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
   and a tracking rerun.
-- **Sensor physics lives in `sensor_model.py`** (profiles `vlp32c`, `vlp16`,
-  `hdl32e`, `vls128`), never in YAML. Rig geometry does live in YAML: lidar_preprocessing's
+- **Sensor physics lives in `wato_common/sensor_model.py`** (profiles `vlp32c`,
+  `vlp16`, `hdl32e`, `vls128`), never in YAML. It also holds each scanner's
+  brightness curve onto the training scanner's scale (`AsTrained`), which
+  detection_3d applies to its input (the VLS-128's is empty: measured, no
+  help); the car's node passes brightness through.
+  A new scanner needs its curve measured first
+  (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,
   so changing it means rerunning from lidar_preprocessing.

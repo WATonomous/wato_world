@@ -40,6 +40,7 @@ MAX_POINTS = 300_000
 class SweepPoints:
     """One sweep's world points, as an earlier or current input sweep."""
 
+    lidar_id: str
     sweep_id: int
     timestamp_ns: int
     sweep: WorldSweep
@@ -56,8 +57,8 @@ def assemble_points(
     reference_timestamp_ns: int,
     cfg: PointsConfig,
 ) -> tuple[np.ndarray, tuple[int, ...]]:
-    """(N, 5) float32 x, y, z, intensity, age in seconds, in the model frame,
-    and the sweeps that contributed points.
+    """(N, 5) float32 x, y, z, intensity on the training scanner's scale, age
+    in seconds, in the model frame, and the sweeps that contributed points.
 
     Points outside the model's voxel range are dropped first (it ignores them
     anyway); if more than MAX_POINTS remain, the oldest go first.
@@ -67,6 +68,11 @@ def assemble_points(
     for s in sweeps:
         if s.sweep.intensity is None:
             raise ValueError(f"sweep {s.sweep_id} has no intensity; the model needs it")
+        if s.sweep.origin is None:
+            raise ValueError(
+                f"sweep {s.sweep_id} has no sensor origin; brightness depends on range"
+            )
+        scanner = cfg.sensor_model.build(s.lidar_id)
         xyz = s.sweep.xyz
         keep = np.ones(xyz.shape[0], dtype=bool)
         if s.sensor_T_world is not None and cfg.remove_close_m > 0:
@@ -80,7 +86,10 @@ def assemble_points(
         age = max(0.0, (reference_timestamp_ns - s.timestamp_ns) * 1e-9)
         part = np.empty((pts.shape[0], 5), dtype=np.float32)
         part[:, :3] = pts
-        part[:, 3] = np.asarray(s.sweep.intensity)[keep][inside]
+        part[:, 3] = scanner.intensity_as_trained(
+            np.asarray(s.sweep.intensity)[keep][inside],
+            np.linalg.norm(xyz[keep][inside] - s.sweep.origin, axis=1),
+        )
         part[:, 4] = age
         parts.append(part)
         used.append(s.sweep_id)

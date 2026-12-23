@@ -28,6 +28,8 @@ detection_3d:
     past_sweeps: 0                     # one sweep fills the point budget
     max_time_lag_s: 0.5                # unused with no earlier sweeps
     remove_close_m: 1.0                # LoadPointsFromMultiSweeps remove_close
+    sensor_model:
+      profile: vls128                  # its brightness is passed through unchanged
 
   input_frame:
     kind: nuscenes_lidar               # the training frame (sensor: the car's)

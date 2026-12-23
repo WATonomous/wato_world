@@ -19,6 +19,8 @@ detection_3d:
     past_sweeps: 9
     max_time_lag_s: 0.5
     remove_close_m: 1.0
+    sensor_model:
+      profile: vlp32c
   input_frame:
     kind: nuscenes_lidar
     height_m: 1.84

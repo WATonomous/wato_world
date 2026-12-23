@@ -16,28 +16,38 @@ S = 1_000_000_000  # ns
 def _sweep(xyz, intensity=None) -> WorldSweep:
     xyz = np.asarray(xyz, dtype=np.float64)
     i = np.full(len(xyz), 7.0, dtype=np.float32) if intensity is None else intensity
-    return WorldSweep(x=xyz[:, 0], y=xyz[:, 1], z=xyz[:, 2], intensity=i)
+    return WorldSweep(
+        x=xyz[:, 0], y=xyz[:, 1], z=xyz[:, 2], origin=np.zeros(3), intensity=i
+    )
+
+
+def _points(scanner="hdl32e", **fields) -> PointsConfig:
+    return PointsConfig(sensor_model={"profile": scanner}, **fields)
 
 
 def test_pick_sweeps_newest_first_within_count_and_age():
     history = {"cc": [(t * S // 10, t) for t in range(20)]}  # 10 Hz
-    cfg = PointsConfig(past_sweeps=9, max_time_lag_s=0.5)
+    cfg = _points(past_sweeps=9, max_time_lag_s=0.5)
     out = inputs.pick_sweeps(19 * S // 10, {"cc": (19, 19 * S // 10)}, history, cfg)
     assert out[0] == ("cc", 19, 19 * S // 10, True)
     # 0.5 s at 10 Hz: five earlier sweeps, newest first; the count doesn't bind.
     assert [sid for _, sid, _, cur in out[1:]] == [18, 17, 16, 15, 14]
-    cfg = PointsConfig(past_sweeps=2, max_time_lag_s=0.5)
+    cfg = _points(past_sweeps=2, max_time_lag_s=0.5)
     out = inputs.pick_sweeps(19 * S // 10, {"cc": (19, 19 * S // 10)}, history, cfg)
     assert [sid for _, sid, _, _ in out[1:]] == [18, 17]
 
 
 def test_assemble_points_ages_ranges_and_drops_close_points_of_earlier_sweeps():
-    cfg = PointsConfig(remove_close_m=1.0)
+    cfg = _points(remove_close_m=1.0)
     near = [0.5, 0.2, 0.0]  # within 1 m of a sensor at the origin
     far = [10.0, 0.0, 0.0]
     out_of_range = [80.0, 0.0, 0.0]
-    current = inputs.SweepPoints(5, 10 * S, _sweep([near, far, out_of_range]), None)
-    earlier = inputs.SweepPoints(4, 10 * S - S // 4, _sweep([near, far]), np.eye(4))
+    current = inputs.SweepPoints(
+        "cc", 5, 10 * S, _sweep([near, far, out_of_range]), None
+    )
+    earlier = inputs.SweepPoints(
+        "cc", 4, 10 * S - S // 4, _sweep([near, far]), np.eye(4)
+    )
     points, used = inputs.assemble_points([current, earlier], np.eye(4), 10 * S, cfg)
     assert used == (4, 5)
     assert points.dtype == np.float32 and points.shape == (3, 5)
@@ -49,9 +59,9 @@ def test_assemble_points_ages_ranges_and_drops_close_points_of_earlier_sweeps():
 
 def test_assemble_points_caps_by_dropping_the_oldest(monkeypatch):
     monkeypatch.setattr(inputs, "MAX_POINTS", 3)
-    cfg = PointsConfig(remove_close_m=0.0)
-    a = inputs.SweepPoints(1, 9 * S, _sweep([[5, 0, 0], [6, 0, 0]]), np.eye(4))
-    b = inputs.SweepPoints(2, 10 * S, _sweep([[7, 0, 0], [8, 0, 0]]), None)
+    cfg = _points(remove_close_m=0.0)
+    a = inputs.SweepPoints("cc", 1, 9 * S, _sweep([[5, 0, 0], [6, 0, 0]]), np.eye(4))
+    b = inputs.SweepPoints("cc", 2, 10 * S, _sweep([[7, 0, 0], [8, 0, 0]]), None)
     points, _ = inputs.assemble_points([a, b], np.eye(4), 10 * S, cfg)
     # The current sweep's two points stay; one of the earlier sweep's goes.
     assert len(points) == 3
@@ -63,8 +73,29 @@ def test_assemble_points_needs_intensity():
     s = WorldSweep(x=np.zeros(1), y=np.zeros(1), z=np.zeros(1))
     with pytest.raises(ValueError, match="intensity"):
         inputs.assemble_points(
-            [inputs.SweepPoints(1, 0, s, None)], np.eye(4), 0, PointsConfig()
+            [inputs.SweepPoints("cc", 1, 0, s, None)], np.eye(4), 0, _points()
         )
+
+
+def test_brightness_goes_onto_the_training_scanners_scale():
+    """The detector reads one brightness scale, the training scanner's. A
+    VLP-32C return is mapped by its own distance from its own sensor, not from
+    the frame's origin; the training scanner's is passed through."""
+    xyz = [[5.0, 0, 0], [30.0, 0, 0], [30.0, 0, 0]]
+    sweep = _sweep(xyz, np.array([40, 40, 200], dtype=np.float32))
+    feed = [inputs.SweepPoints("cc", 1, 0, sweep, None)]
+
+    def brightness(profile):
+        cfg = _points(profile)
+        return inputs.assemble_points(feed, np.eye(4), 0, cfg)[0][:, 3]
+
+    np.testing.assert_array_equal(brightness("hdl32e"), [40, 40, 200])
+    near, far, sign = brightness("vlp32c")
+    assert near == pytest.approx(40, abs=1e-3)
+    assert far < 20
+    assert sign == 200
+    with pytest.raises(ValueError, match="never measured"):
+        brightness("vlp16")
 
 
 def test_img_aug_matrix_is_the_nuscenes_test_crop():

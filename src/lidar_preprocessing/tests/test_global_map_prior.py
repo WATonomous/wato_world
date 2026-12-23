@@ -148,7 +148,7 @@ def test_global_map_prior_query_sweep_matches_within_radius():
 def test_sensor_model_range_weight_attenuates_past_crossover():
     """Credibility weight = min(1, d_star/d) decays past the beam-footprint
     crossover. This is the physics that replaced GlobalMapPrior's old r_max."""
-    from wato_lidar_preprocessing.sensor_model import get_sensor_model
+    from wato_common.sensor_model import get_sensor_model
 
     sm = get_sensor_model("vlp32c")
     voxel = 0.30  # d_star = 0.30 / 0.003 = 100 m

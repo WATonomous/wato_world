@@ -27,7 +27,7 @@ from wato_lidar_preprocessing.ray_traversal import (
     compute_normal_table,
     make_cov_dicts,
 )
-from wato_lidar_preprocessing.sensor_model import SensorModel
+from wato_common.sensor_model import SensorModel
 from wato_lidar_preprocessing.voxel import voxel_indices
 
 from .global_map_prior import GlobalMapPrior

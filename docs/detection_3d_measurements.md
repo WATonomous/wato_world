@@ -142,6 +142,89 @@ and tracks built on them, therefore differ slightly between reruns of one
 bag. Scripts and per-run tables: `data/artifacts/eval_runs/2026-11-22_speedups/`
 (`verify_det_inputs.py`, `det_diff.py`).
 
+## LiDAR brightness (2026-12-23)
+
+BEVFusion reads each return's brightness, and was trained on one scanner's:
+nuScenes' HDL-32E. A Velodyne corrects its brightness for distance, and each
+model does so differently, so one surface reads differently on each scanner by
+an amount that depends on how far it is. The car's node (`bevfusion_node.cpp`)
+passes brightness through, and so did this stage. It now puts the VLP-32C's on
+the HDL-32E's scale (`wato_common.sensor_model.AsTrained`); **the car still
+does not**, so the two see different inputs until the node does the same.
+
+**How it was fit.** Static patches (0.4 m upright planes, 0.5 m road cells)
+that one scanner saw from 7-13 m and again from further away, upright ones only
+where both views had the same angle to the surface. Each scanner's far reading
+as a function of its near one, then the two chained at equal near readings:
+what the HDL-32E would read where this scanner reads x at distance d. Road and
+upright weigh the same. Returns within 10 m and retroreflectors (100 and up)
+are unchanged. VLP-32C: seven July 7 chunks, none of them 0005 or its
+neighbours. VLS-128: the one Nov 24 chunk that is ingested. HDL-32E: scene-0061.
+
+Quartiles of brightness by distance, returns that are not road. Nothing was fit
+to these, and the streets differ:
+
+| | 0-7 m | 7-13 | 13-17 | 17-22 | 22-28 | 28-36 | 36-54 |
+|---|---|---|---|---|---|---|---|
+| HDL-32E, 0061 | 7/21/39 | 14/28/47 | 5/16/39 | 4/8/18 | 4/8/13 | 6/11/17 | 11/17/23 |
+| VLP-32C | 1/3/12 | 4/33/60 | 26/48/68 | 24/42/61 | 23/42/60 | 20/37/55 | 26/35/50 |
+| VLP-32C, mapped | 1/3/12 | 3/25/44 | 9/17/30 | 5/7/20 | 4/7/14 | 4/8/15 | 11/16/35 |
+| VLS-128 | 8/22/38 | 3/11/24 | 4/14/23 | 4/11/19 | 3/9/17 | 2/7/14 | 3/7/13 |
+| VLS-128, mapped (not used) | 8/22/38 | 3/10/21 | 3/8/13 | 2/6/7 | 2/5/7 | 3/5/9 | 7/10/14 |
+
+**Does one curve hold?** Fit on one kind of surface or one half of the data,
+then used on the other: typical factor off the HDL-32E's reading, unchanged →
+mapped, and in how many brightness × distance cells the mapped one is worse.
+
+| | VLP-32C | VLS-128 |
+|---|---|---|
+| fit on half the chunks (VLS-128: patches), road | 3.4 → 1.15, 1 of 51 | 1.4 → 1.13, 8 of 43 |
+| fit on road, used on upright | 2.0 → 1.44, 5 of 14 | 2.0 → 1.39, 3 of 10 |
+| fit on upright, used on road | 3.4 → 1.56, 0 of 20 | 1.6 → 1.37, 4 of 16 |
+
+It holds between recordings and roughly between surfaces. The exception is
+dark upright surfaces (near reading under 27) at 13-17 m: the VLP-32C reads
+them about 1.5 × the HDL-32E and the mapped reading is about half of it.
+
+**The detector on chunk 0005** (hand labels, 4,766 vehicle boxes within 54 m,
+found within 2 m; 95 % intervals paired by car). Halving is a control: a plain
+factor, the ratio of the two scanners' median brightness.
+
+| | unchanged | halved | mapped |
+|---|---|---|---|
+| found, score ≥ 0.3 | 74.5 | 82.8, +8.4 [+5.7, +11.8] | 88.0, +13.6 [+9.7, +18.6] |
+| 0-20 m | 99.6 | 99.9 | 99.9, +0.3 [+0.0, +1.1] |
+| 40-54 m | 44.9 | 59.0, +14.0 [+10.4, +17.4] | 70.1, +25.1 [+19.4, +31.4] |
+| under 0.5 m/s | 49.3 | 68.4, +19.1 [+9.3, +26.6] | 82.9, +33.5 [+23.1, +40.5] |
+| over 2 m/s | 79.5 | 86.1, +6.6 [+4.4, +9.6] | 89.5, +10.0 [+6.8, +14.1] |
+| found and IoU ≥ 0.5 | 74.3 | 82.6, +8.3 [+5.7, +11.7] | 87.7, +13.4 [+9.5, +18.4] |
+| found and IoU ≥ 0.7 | 63.6 | 67.7, +4.1 [+1.5, +7.2] | 64.2, +0.5 [−4.3, +5.8] |
+| average precision, 2 m | 0.913 | 0.958 | 0.981 |
+
+The gain isn't bought with false boxes: at 0.25 false boxes per frame the
+mapped input finds 91.6 % against 83.6 %.
+
+**What got worse.** Boxes grow. Against the published sizes of 28 of the cars,
+width goes from 0.04 to 0.17 m too wide and length from 0.12 m short to 0.10 m
+long (mean absolute length error 0.19 → 0.18 m). That costs what better
+detection gains at IoU 0.7. On nuScenes itself the detector's boxes are as wide
+as the labels, so something in the WATO input still differs.
+
+**The VLS-128's curve is not used.** Its 7-28 m readings are already near the
+HDL-32E's, and mapping makes them half as bright. There are no labels for that
+drive, so "vehicle" here is any place either run marks in at least nine of the
+ten neighbouring frames; on 0005 this test shows the gain the labels show
+(74.2 → 88.9 % at 0.3). On the Nov 24 chunk the mapped input finds 87.4 %
+against 89.7 % unchanged. The likely reason is the assumption that the scanners
+read alike up close, which nothing here can test. Its brightness is passed
+through (an empty `AsTrained`).
+
+**Limits.** One recording, scene-0061, sets the training scanner's side: 1100
+barely moves. Equal readings within 10 m are assumed, not shown. Nothing was
+measured past 54 m, where the detector's input ends. An earlier fit stopped at
+36 m and held its last value beyond; it found more cars (92.1 %) with boxes
+0.2 m too long, because the HDL-32E gets brighter again out there.
+
 ## GPU input audit (2026-11-11)
 
 The rebuilt detection image and TensorRT 10.16 engines ran three real frames

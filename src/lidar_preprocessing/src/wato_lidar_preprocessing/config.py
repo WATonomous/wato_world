@@ -14,44 +14,7 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from wato_lidar_preprocessing.sensor_model import SensorModel, get_sensor_model
-
-
-class SensorModelParams(BaseModel):
-    """Selects a datasheet scanner profile, optionally one per lidar_id.
-
-    ``profile`` is the rig default; ``per_lidar`` overrides it for a mixed rig
-    (WATO: VLP-32C centre, two VLP-16 corners), so per-sweep work uses each
-    scanner's own geometry. The chunk-level decision constants are identical
-    across profiles by construction (sensor_model.py).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    profile: str = "vlp32c"
-    per_lidar: dict[str, str] = Field(default_factory=dict)
-
-    @field_validator("profile")
-    @classmethod
-    def _known_profile(cls, v: str) -> str:
-        get_sensor_model(v)  # raises ValueError listing valid profiles
-        return v
-
-    @field_validator("per_lidar")
-    @classmethod
-    def _known_per_lidar(cls, v: dict[str, str]) -> dict[str, str]:
-        for lidar_id, prof in v.items():
-            try:
-                get_sensor_model(prof)
-            except ValueError as exc:
-                raise ValueError(f"per_lidar[{lidar_id!r}]: {exc}") from None
-        return v
-
-    def build(self, lidar_id: Optional[str] = None) -> SensorModel:
-        """The profile for ``lidar_id``, falling back to the rig default."""
-        if lidar_id is not None and lidar_id in self.per_lidar:
-            return get_sensor_model(self.per_lidar[lidar_id])
-        return get_sensor_model(self.profile)
+from wato_common.sensor_model import SensorModel, SensorModelParams
 
 
 class FrameSyncParams(BaseModel):
