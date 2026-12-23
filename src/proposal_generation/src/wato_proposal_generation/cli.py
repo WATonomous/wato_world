@@ -41,8 +41,20 @@ def main() -> None:
     type=int,
     help="number of concurrent worker processes (default 1 = sequential).",
 )
+@click.option(
+    "--accept-existing",
+    is_flag=True,
+    default=False,
+    help="compute nothing: record finished outputs that predate the record of "
+    "what made them as made with this config (wato_common.made_from).",
+)
 def run_cmd(
-    bag_id: str, chunk_id: str | None, config_path: str, force: bool, workers: int
+    bag_id: str,
+    chunk_id: str | None,
+    config_path: str,
+    force: bool,
+    workers: int,
+    accept_existing: bool,
 ) -> None:
     cfg = load_config(config_path)
     from wato_proposal_generation.pipeline import run as run_pipeline
@@ -54,6 +66,7 @@ def run_cmd(
         force=force,
         workers=workers,
         config_path=config_path,
+        accept_existing=accept_existing,
     )
 
 

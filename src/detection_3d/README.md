@@ -126,8 +126,8 @@ Per chunk, through `wato_common.artifacts.detections_3d`:
 
 `manifest_detection_3d.json` records the model files' hashes, the TensorRT
 version, GPU, fork commit, camera-count ABI, engine directory and full resolved
-inference configuration. Existing detections with a different or unrecorded
-configuration require `--force` and a downstream rerun.
+inference configuration. Existing detections made with other settings, model
+files or inputs stop the run ("Reusing outputs" in the root README).
 
 ## Configuration
 
