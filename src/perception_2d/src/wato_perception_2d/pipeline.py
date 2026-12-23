@@ -36,6 +36,7 @@ from tqdm.auto import tqdm
 
 import numpy as np
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
@@ -97,6 +98,20 @@ from wato_perception_2d.models.sam3_detector import (
 )
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "perception_2d"
+#: The manifest's two parts: the masks need only the images, the depth is
+#: fitted to the LiDAR and can be redone alone (``redo_depth``).
+_MASKS, _DEPTH = "masks", "depth"
+#: Settings that can't change what a later stage reads. embeddings: their file
+#: names what made it, and tracking raises when it needs one that isn't there.
+_UNRELATED = (
+    "embeddings",
+    "segmentation.mask_quality",
+    "tracking.offload_video_to_cpu",
+    "depth.batch_size",
+    "prompts_path",  # its content is compared, as the vocabulary
+)
 
 # A (text_prompt, canonical_class) concept fed to the detector.
 Concept = tuple[str, str]
@@ -906,7 +921,8 @@ def redo_depth(
     masklet tables and descriptors come from the images alone (the tracking
     pass reads the calibration only to skip a camera without one) and stay as
     they are. Each chunk's old depth maps are removed first, since a frame
-    whose fit now fails writes none; its manifest is rewritten.
+    whose fit now fails writes none; its manifest is rewritten. Raises when
+    the masks it keeps were made with other settings or images.
     """
     if not cfg.depth.enabled:
         raise ValueError("depth.enabled is false: there is no depth to redo")
@@ -924,12 +940,23 @@ def redo_depth(
             raise FileNotFoundError(
                 f"chunk {cid}: not tracked yet (run perception_2d first)"
             )
+        recipes = _recipes(cfg, bag_id, cid)
+        made_from.check(_COMPONENT, bag_id, cid, {_MASKS: recipes[_MASKS]})
+        made_from.begin(_COMPONENT, bag_id, cid, [_DEPTH])
         frames_by_cam = FrameIndex.load(bag_id, cid).by_camera()
         shutil.rmtree(local_path(depth_2d_dir(bag_id, cid)), ignore_errors=True)
         log.info("chunk %s: redoing depth", cid)
         _run_depth_pass(cfg, bag_id, cid, frames_by_cam, calibration)
         clear_lidar_caches(bag_id, cid)
-        _write_chunk_manifest(bag_id, cid, config_path, cfg, device)
+        _write_chunk_manifest(
+            bag_id,
+            cid,
+            config_path,
+            cfg,
+            device,
+            {_DEPTH: recipes[_DEPTH]},
+            keep=(_MASKS,),
+        )
 
 
 def _write_empty(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> None:
@@ -1026,14 +1053,85 @@ def _build_member(cfg: ComponentConfig, backend: str, fixed_concepts: list[Conce
     )
 
 
+def _unused(cfg: ComponentConfig) -> list[str]:
+    """Settings of backends that aren't running."""
+    det, members = cfg.detection, _member_backends(cfg)
+    out = [f"detection.{b}" for b in ("yolo", "sam3") if b not in members]
+    if "grounding_dino" not in members:
+        out += [
+            f"detection.{k}"
+            for k in ("model", "box_threshold", "text_threshold", "nms_iou")
+        ]
+    if det.backend != "ensemble":
+        out.append("detection.ensemble")
+    if cfg.discovery.backend == "fixed":
+        out += [f"discovery.{k}" for k in ("model", "min_confidence", "sample_every_k")]
+    if cfg.segmentation.backend != "dam4sam":
+        out.append("segmentation.dam4sam")
+    return out
+
+
+def _recipes(
+    cfg: ComponentConfig, bag_id: str, chunk_id: str
+) -> dict[str, made_from.Recipe]:
+    frames = made_from.file_id(frame_index_path(bag_id, chunk_id))
+    unused = (*_UNRELATED, *_unused(cfg))
+    vocabulary = {
+        "vocabulary": [list(c) for c in cfg.concept_prompts()],
+        "synonyms": cfg.synonym_to_class_map(),
+    }
+    return {
+        _MASKS: made_from.Recipe.of(
+            cfg, {"frame_index": frames}, ignore=(*unused, "depth"), extra=vocabulary
+        ),
+        _DEPTH: made_from.Recipe.of(
+            cfg,
+            {
+                "frame_index": frames,
+                "calibration": made_from.calibration_id(bag_id, ["cameras"]),
+                "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+                "lidar_preprocessing": made_from.run_of(
+                    "lidar_preprocessing", bag_id, chunk_id
+                ),
+            },
+            ignore=unused,
+            only=("depth",),
+            remake=(
+                f"./watod run perception_2d depth --bag {bag_id} --config <config>, "
+                "then the pipeline with --from semantic_lifting --force semantic_lifting"
+            ),
+        ),
+    }
+
+
+def _recorded_settings(cfg: ComponentConfig, manifest: dict) -> dict[str, dict]:
+    """The settings a manifest older than ``made_from`` kept."""
+    if "effective_config" not in manifest:
+        return {}
+    was, unused = manifest["effective_config"], (*_UNRELATED, *_unused(cfg))
+    return {
+        _MASKS: {
+            **made_from.settings_of(was, ignore=(*unused, "depth")),
+            # Not kept then.
+            "vocabulary": [list(c) for c in cfg.concept_prompts()],
+            "synonyms": cfg.synonym_to_class_map(),
+        },
+        _DEPTH: made_from.settings_of(was, ignore=unused, only=("depth",)),
+    }
+
+
 def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
     cfg: ComponentConfig,
     device: str,
+    made: dict[str, made_from.Recipe],
+    keep: tuple[str, ...] = (),
 ) -> None:
-    """Record the models (``model_revisions()``), config and inputs behind this
+    """made / keep: the parts this run made, and those it left alone.
+
+    Record the models (``model_revisions()``), config and inputs behind this
     chunk's 2D labels. Best-effort: never fails a chunk that succeeded."""
     try:
         common_manifest.write(
@@ -1064,6 +1162,12 @@ def _write_chunk_manifest(
             config_path=config_path,
             models=model_revisions(),
             extra={
+                **made_from.record(_COMPONENT, bag_id, chunk_id, made, keep),
+                # So a map lost later isn't taken for a frame whose fit failed.
+                depth.MAPS_WRITTEN: {
+                    cam: depth.count(bag_id, chunk_id, cam)
+                    for cam in FrameIndex.load(bag_id, chunk_id).by_camera()
+                },
                 "effective_config": cfg.model_dump(mode="json"),
                 "mask_propagation": propagation_provenance(
                     cfg.segmentation.backend, device
@@ -1087,15 +1191,19 @@ def run(
     chunk_id: Optional[str] = None,
     force: bool = False,
     config_path: Optional[str] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Process one bag (or one chunk) end-to-end.
 
-    Skips chunks whose output parquets already exist unless force=True.  Model
+    Skips chunks whose output parquets already exist unless force=True, and
+    raises before any work when one was made with other settings or inputs.  Model
     loading is fail-loud: a chunk that needs a model the environment can't
     provide raises rather than emitting empty placeholder output.
 
     Args:
         config_path: the config behind ``cfg``, hashed into each manifest.
+        accept_existing: perceive nothing; record finished chunks that predate
+            the record of what made them as made with ``cfg``.
     """
     if cfg.discovery.backend == "fixed" and not os.path.exists(cfg.prompts_path):
         log.info(
@@ -1114,6 +1222,23 @@ def run(
         chunks = [c for c in chunks if c["chunk_id"] == chunk_id]
         if not chunks:
             raise ValueError(f"chunk_id {chunk_id!r} not found for bag {bag_id!r}")
+
+    done = {
+        c["chunk_id"]
+        for c in chunks
+        if not force and _chunk_complete(bag_id, c["chunk_id"])
+    }
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        sorted(done),
+        lambda cid: _recipes(cfg, bag_id, cid),
+        accept_existing=accept_existing,
+        config_path=config_path,
+        recorded_settings=lambda m: _recorded_settings(cfg, m),
+    )
+    if accept_existing:
+        return
 
     log.info("=" * 70)
     log.info(
@@ -1146,12 +1271,14 @@ def run(
     try:
         for chunk in chunks:
             cid = chunk["chunk_id"]
-            if not force and _chunk_complete(bag_id, cid):
+            if cid in done:
                 log.info("chunk %s already complete — skipping (use force=True)", cid)
                 n_skip += 1
                 continue
             # Fail loud: a chunk failure (e.g. a missing model) propagates out of
             # run() rather than being swallowed into a log line.
+            recipes = _recipes(cfg, bag_id, cid)
+            made_from.begin(_COMPONENT, bag_id, cid, recipes)
             _process_chunk(
                 cfg,
                 bag_id,
@@ -1162,7 +1289,7 @@ def run(
                 device,
                 force=force,
             )
-            _write_chunk_manifest(bag_id, cid, config_path, cfg, device)
+            _write_chunk_manifest(bag_id, cid, config_path, cfg, device, recipes)
             n_ok += 1
     finally:
         # Don't leave SAM2 parked in VRAM after the bag finishes.

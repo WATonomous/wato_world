@@ -10,8 +10,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from wato_common import made_from, manifest
 from wato_common.artifact_store import (
     chunks_index_path,
+    depth_2d_path,
     frame_index_path,
     lidar_proc_index_path,
     lidar_proc_dir,
@@ -384,11 +386,60 @@ def test_one_objects_masklets_merge_into_one_instance():
     assert (inst.n_points_labeled, inst.n_sweeps) == (3, 1)
 
 
+def _drop_depth(cam):
+    os.remove(local_path(depth_2d_path(BAG, CHUNK, cam, SEQ)))
+
+
 def test_a_frame_without_depth_is_skipped():
-    _stage_chunk(depth_m=None)
+    """One camera's fit failed; the other's frame is lifted."""
+    _stage_chunk(cams=(("CAM_A", 0.8), ("CAM_B", 0.8)))
+    _drop_depth("CAM_B")
     run(ComponentConfig(), bag_id=BAG)
     (stats,) = lifted_labels.read_stats(BAG, CHUNK)
-    assert stats.n_cameras_used == 0 and stats.n_points_labeled == 0
+    assert stats.n_cameras_used == 1 and stats.n_points_labeled == 3
+
+
+def test_masks_without_any_depth_stop_the_run():
+    """It used to write a chunk with no instances and call it done."""
+    _stage_chunk(depth_m=None)
+    with pytest.raises(FileNotFoundError, match="perception_2d depth --bag b"):
+        run(ComponentConfig(), bag_id=BAG)
+    assert not lifted_labels.exists(BAG, CHUNK)
+
+
+def _perceived(**extra):
+    manifest.write(
+        component="perception_2d",
+        bag_id=BAG,
+        chunk_id=CHUNK,
+        extra=extra,
+        filename=manifest.component_manifest_name("perception_2d"),
+    )
+
+
+def test_depth_maps_lost_since_the_depth_pass_stop_the_run():
+    _stage_chunk(cams=(("CAM_A", 0.8), ("CAM_B", 0.8)))
+    _drop_depth("CAM_B")
+    _perceived(**{depth.MAPS_WRITTEN: {"CAM_A": 1, "CAM_B": 1}})
+    with pytest.raises(FileNotFoundError, match="CAM_B.*0 of 1"):
+        run(ComponentConfig(), bag_id=BAG)
+    # As many as the pass wrote: CAM_B's fit failed.
+    _perceived(**{depth.MAPS_WRITTEN: {"CAM_A": 1, "CAM_B": 0}})
+    run(ComponentConfig(), bag_id=BAG)
+
+
+def test_labels_made_from_other_masks_are_not_reused():
+    _stage_chunk()
+    _perceived(
+        **made_from.record("perception_2d", BAG, CHUNK, {"masks": made_from.Recipe({})})
+    )
+    run(ComponentConfig(), bag_id=BAG)
+    run(ComponentConfig(), bag_id=BAG)
+    _perceived(
+        **made_from.record("perception_2d", BAG, CHUNK, {"masks": made_from.Recipe({})})
+    )
+    with pytest.raises(made_from.OutdatedOutputsError, match="masks has changed"):
+        run(ComponentConfig(), bag_id=BAG)
 
 
 def test_a_missing_world_sweep_stops_the_run():
@@ -488,6 +539,9 @@ def test_an_instance_without_claims_has_no_frustum():
 
 
 def test_a_frame_without_depth_records_no_frustum():
-    _stage_chunk(depth_m=None)
+    _stage_chunk(cams=(("CAM_A", 0.8), ("CAM_B", 0.8)))
+    _drop_depth("CAM_B")
     run(ComponentConfig(), bag_id=BAG)
-    assert _frustum() == []
+    assert {name for _, name in _frustum()} == {"m_CAM_A"}
+    (instance,) = lifted_labels.read_instances(BAG, CHUNK)
+    assert instance.masklet_ids == ("m_CAM_A",)

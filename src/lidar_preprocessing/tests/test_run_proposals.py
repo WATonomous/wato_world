@@ -10,11 +10,15 @@ import pytest
 
 from wato_common.artifact_store import (
     chunk_root,
+    chunks_index_path,
     global_iwu_path,
     local_path,
     motion_clusters_path,
 )
+from wato_common.io.parquet_io import write_table
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.manifest import component_manifest_name
+from wato_common.schemas import CHUNK_SCHEMA
 from wato_lidar_preprocessing import pipeline
 
 from ._staging import write_global_static_map
@@ -93,3 +97,54 @@ def test_run_proposals_disabled_writes_nothing(tmp_env):
     _stage_scene(bag, "c0")
     pipeline.run_proposals(_cfg(enabled=False), bag_id=bag, with_iwu=False)
     assert not os.path.exists(local_path(motion_clusters_path(bag, "c0")))
+
+
+def test_a_chunk_whose_proposals_fail_raises_after_the_others(tmp_env, monkeypatch):
+    bag = "bag_rp_fail"
+    for cid in ("c0", "c1"):
+        _stage_scene(bag, cid)
+    real = pipeline.motion_proposals.process_chunk
+
+    def failing(cfg, bag_id, chunk_id):
+        if chunk_id == "c0":
+            raise RuntimeError("bad cluster")
+        return real(cfg, bag_id, chunk_id)
+
+    monkeypatch.setattr(pipeline.motion_proposals, "process_chunk", failing)
+    write_table(
+        [
+            {
+                "bag_id": bag,
+                "chunk_id": c,
+                "t_start_ns": i,
+                "t_end_ns": i + 1,
+                "t_overlap_start_ns": i,
+                "t_overlap_end_ns": i + 1,
+            }
+            for i, c in enumerate(("c0", "c1", "never_ran"))
+        ],
+        CHUNK_SCHEMA,
+        chunks_index_path(bag),
+    )
+    with pytest.raises(RuntimeError, match=r"Step F\) failed.*c0.*never_ran"):
+        pipeline.run_proposals(_cfg(), bag_id=bag, with_iwu=False)
+    assert os.path.exists(local_path(motion_clusters_path(bag, "c1")))
+
+
+def test_iwu_without_its_map_raises(tmp_env):
+    bag = "bag_rp_nomap"
+    _stage_scene(bag, "c0", with_iwu=False)
+    with pytest.raises(FileNotFoundError, match="global_static_map"):
+        pipeline.run_proposals(_cfg(), bag_id=bag)
+
+
+def test_proposals_made_with_other_settings_raise(tmp_env):
+    bag = "bag_rp_settings"
+    _stage_scene(bag, "c0")
+    pipeline.run_proposals(_cfg(), bag_id=bag, with_iwu=False)
+    pipeline.run_proposals(_cfg(), bag_id=bag, with_iwu=False)
+    other = _cfg()
+    other.motion_proposals.max_side_m += 1.0
+    with pytest.raises(OutdatedOutputsError, match="motion_proposals.max_side_m"):
+        pipeline.run_proposals(other, bag_id=bag, with_iwu=False)
+    pipeline.run_proposals(other, bag_id=bag, with_iwu=False, force=True)

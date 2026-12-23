@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import os
 import json
+from dataclasses import replace
 
 import pytest
 
+from wato_common import made_from
 from wato_common.artifact_store import chunks_index_path, local_path, manifest_path
 from wato_common.artifacts import gt_boxes
 from wato_common.io.parquet_io import write_table
 from wato_common.schemas import CHUNK_SCHEMA
 from wato_ingest.config import load_config
-from wato_ingest.pipeline import bag_ingested, chunk_ingested, run_bag
+from wato_ingest.pipeline import _recipe, bag_ingested, chunk_ingested, run_bag
 
 BAG = "some_bag_mcap"
 CONFIG = os.path.join(os.path.dirname(__file__), "..", "config", "ingest.yaml")
@@ -44,23 +46,24 @@ def _index(*chunk_ids):
 def _manifest(chunk_id, extra_lidar=None, pose=None):
     path = local_path(manifest_path(BAG, chunk_id))
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    cfg = load_config(CONFIG)
+    lidars = list(cfg.topics.lidars.values())
+    if extra_lidar:
+        lidars.append(extra_lidar)
+    made = replace(
+        _recipe(cfg, "/nonexistent/some_bag.mcap", None),
+        inputs={"recording": "7 bytes", "calibration": "the recording's"},
+    )
+    manifest = {
+        **made_from.record("ingest", BAG, chunk_id, {made_from.OUTPUTS: made}),
+        "topic_check": {
+            "found_camera_images": [c.image for c in cfg.topics.cameras.values()],
+            "found_lidars": lidars,
+            "found_pose": [pose or cfg.topics.pose],
+        },
+    }
     with open(path, "w", encoding="utf-8") as fh:
-        cfg = load_config(CONFIG)
-        lidars = list(cfg.topics.lidars.values())
-        if extra_lidar:
-            lidars.append(extra_lidar)
-        json.dump(
-            {
-                "topic_check": {
-                    "found_camera_images": [
-                        c.image for c in cfg.topics.cameras.values()
-                    ],
-                    "found_lidars": lidars,
-                    "found_pose": [pose or cfg.topics.pose],
-                }
-            },
-            fh,
-        )
+        json.dump(manifest, fh)
 
 
 def test_a_bag_is_ingested_when_every_chunk_has_its_manifest():
@@ -123,3 +126,33 @@ def test_a_labelled_bag_refuses_another_pose_topic_even_forced():
             bag_id=BAG,
             force=True,
         )
+
+
+def _rerun(cfg, bag_path="/nonexistent/some_bag.mcap", **kw):
+    return run_bag(
+        bag_path=str(bag_path), cfg=cfg, config_path=CONFIG, bag_id=BAG, **kw
+    )
+
+
+def test_chunks_ingested_with_other_settings_are_not_reused():
+    _index("0000")
+    _manifest("0000")
+    cfg = load_config(CONFIG)
+    cfg.quality_thresholds["low_light_v_max"] = 1.0  # tags for a person only
+    assert _rerun(cfg) == []
+    cfg.max_cam_offset_ms += 1.0
+    with pytest.raises(made_from.OutdatedOutputsError, match="max_cam_offset_ms was"):
+        _rerun(cfg)
+
+
+def test_another_recording_or_authored_calibration_is_not_ignored(tmp_path):
+    _index("0000")
+    _manifest("0000")
+    bag = tmp_path / "bag.mcap"
+    bag.write_bytes(b"7 bytes")
+    assert _rerun(load_config(CONFIG), bag) == []
+    with pytest.raises(made_from.OutdatedOutputsError, match="input calibration"):
+        _rerun(load_config(CONFIG), bag, calibration_source=str(bag))
+    bag.write_bytes(b"another recording")
+    with pytest.raises(made_from.OutdatedOutputsError, match="input recording"):
+        _rerun(load_config(CONFIG), bag)

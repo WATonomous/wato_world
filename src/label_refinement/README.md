@@ -173,7 +173,8 @@ python /ws/src/label_refinement/scripts/eval_refined.py <bag_id> [--canonical-li
 ```
 
 tracking must have run. The bag is skipped if `refined_labels.parquet` exists
-unless `--force`. Each chunk gets `manifest_label_refinement.json`.
+unless `--force`; labels made with other settings or inputs stop the run
+("Reusing outputs" in the root README). Each chunk gets `manifest_label_refinement.json`.
 `eval_refined.py` scores the owned refined boxes and the track boxes they came
 from against `gt_boxes.parquet`, side by side, each labelled instant once, in
 the chunk that owns it. It also writes both sources' symptom profile

@@ -10,8 +10,10 @@ Step D (reduce) follows run(); in two_pass mode run() also does reduce + a
 classify-only pass 2. Steps E (IWU) and F (motion proposals) run via
 run_proposals().
 
-A chunk whose summary (written last) exists is skipped unless force=True. One
-chunk failing doesn't stop the others.
+A chunk whose summary (written last) exists is skipped unless force=True, and
+only if it was made with this run's settings and inputs (wato_common.made_from):
+anything else raises. One chunk failing doesn't stop the others; the run then
+raises naming it, so nothing downstream starts from a partial bag.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import os
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunks_index_path,
@@ -52,6 +55,66 @@ from wato_lidar_preprocessing.config import ComponentConfig
 from wato_lidar_preprocessing.reduce import reduce_static_map
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "lidar_preprocessing"
+#: The manifest's two parts: Steps A-C, and Step F with the bag-level steps
+#: (D, E) it reads.
+_PROPOSALS = "proposals"
+_BAG_STEPS = ("global_map_voxel_size_m", "iwu", "motion_proposals")
+#: Settings that can't change what a later stage reads.
+_UNRELATED = (
+    "cache_world_xyz_in_memory",
+    "patchwork.verbose",
+    "save_voxel_occupancy",
+    "save_voxel_diagnostics",
+    "save_per_frame_voxel_occupancy",
+)
+
+
+def _recipe(
+    cfg: ComponentConfig, bag_id: str, chunk_id: str, two_pass: bool = False
+) -> made_from.Recipe:
+    """Steps A-C. Two-pass classifies against the bag's map, so there the map's
+    voxel size counts too."""
+    return made_from.Recipe.of(
+        cfg,
+        {
+            "lidar_sweeps": made_from.file_id(lidar_sweeps_path(bag_id, chunk_id)),
+            "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+            "calibration": made_from.calibration_id(bag_id, ["lidars"]),
+        },
+        ignore=(*_UNRELATED, *(_BAG_STEPS[1:] if two_pass else _BAG_STEPS)),
+        extra={"two_pass": two_pass},
+    )
+
+
+def _proposals_recipe(cfg: ComponentConfig, bag_id: str) -> made_from.Recipe:
+    """Steps D-F. No inputs: these steps redo themselves when older than what
+    they read (``proposals_up_to_date``)."""
+    run = "./watod run lidar_preprocessing"
+    config = f"--bag {bag_id} --config <config>"
+    return made_from.Recipe.of(
+        cfg,
+        {},
+        only=_BAG_STEPS,
+        remake=(
+            f"{run} reduce {config} && {run} iwu {config} && "
+            f"{run} proposals {config} --force, then the pipeline with "
+            "--from proposal_generation --force proposal_generation"
+        ),
+    )
+
+
+def _raise_failures(step: str, failures: list[tuple[str, str]]) -> None:
+    """Every chunk that failed, after the others ran."""
+    if not failures:
+        return
+    for cid, err in failures:
+        log.error("--- %s, chunk %s ---\n%s", step, cid, err)
+    raise RuntimeError(
+        f"{step} failed on chunk(s) {sorted(c for c, _ in failures)}: "
+        + "; ".join(f"{c}: {err.splitlines()[0]}" for c, err in failures)
+    )
 
 
 def _write_chunk_summary(
@@ -122,14 +185,17 @@ def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: str | None,
+    made: made_from.Recipe,
     *,
     with_proposals: bool = False,
 ) -> None:
     """Record what this chunk was produced from, and by what.
 
-    Best-effort: a manifest failure never fails a chunk that succeeded. Step F
-    rewrites it with with_proposals=True to add motion_clusters.parquet and
-    the global_iwu.npz it read.
+    Best-effort: a manifest failure never fails a chunk that succeeded (the
+    next run then says it can't tell what made the chunk). Step F rewrites it
+    with with_proposals=True to add motion_clusters.parquet and the
+    global_iwu.npz it read; Steps A-C's own record stays, so their readers
+    aren't told anything changed. made: the recipe of the part just made.
     """
     inputs = {
         "lidar_sweeps": lidar_sweeps_path(bag_id, chunk_id),
@@ -154,6 +220,13 @@ def _write_chunk_manifest(
             inputs=inputs,
             outputs=outputs,
             config_path=config_path,
+            extra=made_from.record(
+                _COMPONENT,
+                bag_id,
+                chunk_id,
+                {_PROPOSALS if with_proposals else made_from.OUTPUTS: made},
+                keep=[made_from.OUTPUTS] if with_proposals else [],
+            ),
             filename=common_manifest.component_manifest_name("lidar_preprocessing"),
         )
     except Exception:  # noqa: BLE001
@@ -180,6 +253,8 @@ def _process_one_chunk(
     """
     try:
         _validate_chunk_inputs(bag_id, chunk_id)
+        made = _recipe(cfg, bag_id, chunk_id)
+        made_from.begin(_COMPONENT, bag_id, chunk_id, [made_from.OUTPUTS, _PROPOSALS])
 
         log.info("=== chunk %s: step A — deskew ===", chunk_id)
         deskew.process_chunk(cfg, bag_id, chunk_id)
@@ -190,7 +265,7 @@ def _process_one_chunk(
         ground_result = ground.process_chunk(cfg, bag_id, chunk_id)
 
         _write_chunk_summary(bag_id, chunk_id, seg_result, ground_result)
-        _write_chunk_manifest(bag_id, chunk_id, config_path)
+        _write_chunk_manifest(bag_id, chunk_id, config_path, made)
         return (chunk_id, True, "")
     except Exception as exc:  # noqa: BLE001 — one chunk failing must not stop the rest
         log.exception("chunk %s failed", chunk_id)
@@ -223,8 +298,10 @@ def _run_classify_pass2(
     chunk_id: str | None,
     workers: int,
     global_map_path: str,
+    config_path: str | None = None,
 ) -> None:
-    """Re-run classify on every chunk with the global map as a prior.
+    """Re-run classify on every chunk with the global map as a prior. Raises
+    naming the chunks it failed on, after the others.
 
     Skips deskew/ground — their outputs are unchanged. Rewrites static_map.npz
     / dynamic_map.npz / lidar_proc_index per chunk.
@@ -239,8 +316,11 @@ def _run_classify_pass2(
         chunk_rows = [r for r in chunk_rows if r["chunk_id"] == chunk_id]
 
     n_total = len(chunk_rows)
-    n_ok = 0
+    done: list[str] = []
     failures: list[tuple[str, str]] = []
+    for row in chunk_rows:
+        # Pass 1's outputs, until pass 2 has replaced them.
+        made_from.begin(_COMPONENT, bag_id, row["chunk_id"])
 
     if workers <= 1:
         set_classify_threads(_classify_threads(1))
@@ -253,7 +333,7 @@ def _run_classify_pass2(
             cid = row["chunk_id"]
             try:
                 classify.process_chunk(cfg, bag_id, cid, global_map_prior=prior)
-                n_ok += 1
+                done.append(cid)
             except Exception as exc:  # noqa: BLE001 — one chunk failing must not stop the rest
                 log.exception("pass 2 chunk %s failed", cid)
                 failures.append(
@@ -281,7 +361,7 @@ def _run_classify_pass2(
                 cid = futs[fut]
                 try:
                     fut.result()
-                    n_ok += 1
+                    done.append(cid)
                 except Exception as exc:  # noqa: BLE001
                     log.exception("pass 2 chunk %s failed", cid)
                     failures.append((cid, f"{type(exc).__name__}: {exc}"))
@@ -289,13 +369,14 @@ def _run_classify_pass2(
     log.info(
         "two-pass mode: pass 2 complete for bag %s: %d/%d chunks succeeded",
         bag_id,
-        n_ok,
+        len(done),
         n_total,
     )
-    if failures:
-        log.warning("pass 2 failed chunks:")
-        for cid, err in failures:
-            log.warning("--- chunk %s ---\n%s", cid, err)
+    for cid in done:
+        _write_chunk_manifest(
+            bag_id, cid, config_path, _recipe(cfg, bag_id, cid, two_pass=True)
+        )
+    _raise_failures("lidar_preprocessing's second pass", failures)
 
 
 def run(
@@ -307,8 +388,10 @@ def run(
     workers: int = 1,
     two_pass: bool = False,
     config_path: str | None = None,
+    accept_existing: bool = False,
 ) -> None:
-    """Process all chunks (or one) for a bag.
+    """Process all chunks (or one) for a bag. Raises RuntimeError naming every
+    chunk that failed, after the others ran.
 
     Args:
         cfg: parsed ComponentConfig.
@@ -321,6 +404,8 @@ def run(
             doubles classify time; helps sparsely observed far structure.
         config_path: the config file behind ``cfg``, hashed into each
             chunk's manifest.
+        accept_existing: process nothing; record finished chunks that predate
+            the record of what made them as made with ``cfg`` (Step F too).
     """
     chunks_idx = chunks_index_path(bag_id)
     if not os.path.exists(local_path(chunks_idx)):
@@ -340,9 +425,26 @@ def run(
     for row in chunk_rows:
         cid = row["chunk_id"]
         if not force and _chunk_complete(bag_id, cid):
+            if accept_existing:
+                _accept_chunk(cfg, bag_id, cid, two_pass, config_path)
+            else:
+                made_from.check(
+                    _COMPONENT,
+                    bag_id,
+                    cid,
+                    {made_from.OUTPUTS: _recipe(cfg, bag_id, cid, two_pass)},
+                )
             skipped.append(cid)
             continue
         pending.append(cid)
+
+    if accept_existing:
+        log.info(
+            "lidar_preprocessing: %d finished chunk(s) recorded, %d not made yet",
+            len(skipped),
+            len(pending),
+        )
+        return
 
     if skipped:
         log.info(
@@ -401,15 +503,7 @@ def run(
         n_ok,
         n_total,
     )
-    if failures:
-        log.warning("failed chunks:")
-        for cid, err in failures:
-            log.warning("--- chunk %s ---\n%s", cid, err)
-
-    if n_ok == 0 and n_total > 0:
-        raise RuntimeError(
-            f"lidar_preprocessing: all {n_total} chunks failed for bag {bag_id!r}"
-        )
+    _raise_failures("lidar_preprocessing", failures)
 
     if two_pass:
         log.info(
@@ -421,7 +515,25 @@ def run(
             "two-pass mode: starting pass 2 (classify only, global map prior at %s)",
             global_map_path_str,
         )
-        _run_classify_pass2(cfg, bag_id, chunk_id, workers, global_map_path_str)
+        _run_classify_pass2(
+            cfg, bag_id, chunk_id, workers, global_map_path_str, config_path
+        )
+
+
+def _accept_chunk(
+    cfg: ComponentConfig,
+    bag_id: str,
+    chunk_id: str,
+    two_pass: bool,
+    config_path: str | None,
+) -> None:
+    recipes = {made_from.OUTPUTS: _recipe(cfg, bag_id, chunk_id, two_pass)}
+    if os.path.exists(local_path(motion_clusters_path(bag_id, chunk_id))):
+        recipes[_PROPOSALS] = _proposals_recipe(cfg, bag_id)
+    for note in made_from.accept(
+        _COMPONENT, bag_id, chunk_id, recipes, config_path=config_path
+    ):
+        log.warning(note)
 
 
 def _proposals_chunk_worker(
@@ -429,8 +541,15 @@ def _proposals_chunk_worker(
 ) -> tuple[str, bool, str]:
     """Step F for one chunk. Module-scope so ProcessPoolExecutor can pickle it."""
     try:
+        made_from.begin(_COMPONENT, bag_id, chunk_id, [_PROPOSALS])
         motion_proposals.process_chunk(cfg, bag_id, chunk_id)
-        _write_chunk_manifest(bag_id, chunk_id, config_path, with_proposals=True)
+        _write_chunk_manifest(
+            bag_id,
+            chunk_id,
+            config_path,
+            _proposals_recipe(cfg, bag_id),
+            with_proposals=True,
+        )
         return (chunk_id, True, "")
     except Exception as exc:  # noqa: BLE001 — one chunk failing must not stop the rest
         log.exception("proposals chunk %s failed", chunk_id)
@@ -464,29 +583,36 @@ def run_proposals(
             it read, and F on chunks whose motion_clusters.parquet is.
         with_iwu: False skips Step E (the `proposals` subcommand; `iwu` is its
             own subcommand for multi-machine runs).
+
+    Raises naming every chunk that failed or never got Steps A-C, after the
+    others ran, and before anything runs when a finished chunk was made with
+    other settings.
     """
+    chunk_rows = read_rows(chunks_index_path(bag_id))
+    if chunk_id:
+        chunk_rows = [r for r in chunk_rows if r["chunk_id"] == chunk_id]
+    if cfg.motion_proposals.enabled and not force:
+        recipe = _proposals_recipe(cfg, bag_id)
+        for r in chunk_rows:
+            if motion_proposals.proposals_up_to_date(bag_id, r["chunk_id"]):
+                made_from.check(_COMPONENT, bag_id, r["chunk_id"], {_PROPOSALS: recipe})
     if with_iwu and chunk_id is None and cfg.iwu.enabled:
         if not force and iwu_step.iwu_up_to_date(bag_id):
             log.info("bag %s: global_iwu.npz up to date — skipping step E", bag_id)
         else:
             log.info("=== bag %s: step E — iwu ===", bag_id)
-            try:
-                iwu_step.run_iwu(cfg, bag_id)
-            except FileNotFoundError as exc:
-                log.warning("bag %s: IWU skipped (%s)", bag_id, exc)
+            iwu_step.run_iwu(cfg, bag_id)
 
     if not cfg.motion_proposals.enabled:
         log.info("motion_proposals.enabled=false — skipping step F")
         return
 
-    chunk_rows = read_rows(chunks_index_path(bag_id))
-    if chunk_id:
-        chunk_rows = [r for r in chunk_rows if r["chunk_id"] == chunk_id]
     pending: list[str] = []
+    failures: list[tuple[str, str]] = []
     for r in chunk_rows:
         cid = r["chunk_id"]
         if not os.path.exists(local_path(lidar_proc_summary_path(bag_id, cid))):
-            log.warning("chunk %s: not processed by steps A–C — no proposals", cid)
+            failures.append((cid, "not processed by steps A–C"))
             continue
         if not force and motion_proposals.proposals_up_to_date(bag_id, cid):
             continue
@@ -495,15 +621,12 @@ def run_proposals(
         "=== bag %s: step F — motion proposals on %d chunk(s) (%d up to date) ===",
         bag_id,
         len(pending),
-        len(chunk_rows) - len(pending),
+        len(chunk_rows) - len(pending) - len(failures),
     )
-    if not pending:
-        return
 
     worker = functools.partial(
         _proposals_chunk_worker, cfg=cfg, bag_id=bag_id, config_path=config_path
     )
-    failures: list[tuple[str, str]] = []
     if workers <= 1:
         for cid in pending:
             _, ok, err = worker(cid)
@@ -514,10 +637,7 @@ def run_proposals(
             for cid, ok, err in pool.map(worker, pending):
                 if not ok:
                     failures.append((cid, err))
-    if failures:
-        log.warning("step F failed chunks:")
-        for cid, err in failures:
-            log.warning("--- chunk %s ---\n%s", cid, err)
+    _raise_failures("motion proposals (Step F)", failures)
 
 
 __all__ = ["run", "run_proposals", "_chunk_complete", "_process_one_chunk"]

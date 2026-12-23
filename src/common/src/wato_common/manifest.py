@@ -124,8 +124,11 @@ def write(
     if filename:
         out_uri = out_uri.rsplit("/", 1)[0] + "/" + filename
     ensure_local_dir(os.path.dirname(local_path(out_uri)))
-    with open(local_path(out_uri), "w", encoding="utf-8") as fh:
+    # Whole or not at all: the next run decides from it (made_from).
+    partial = local_path(out_uri) + ".tmp"
+    with open(partial, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
+    os.replace(partial, local_path(out_uri))
     return out_uri
 
 

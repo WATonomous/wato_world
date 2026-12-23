@@ -32,13 +32,26 @@ def main() -> None:
     default=False,
     help="re-run even if the bag's tracks exist.",
 )
-def run_cmd(bag_id: str, config_path: str, force: bool) -> None:
+@click.option(
+    "--accept-existing",
+    is_flag=True,
+    default=False,
+    help="compute nothing: record finished outputs that predate the record of "
+    "what made them as made with this config (wato_common.made_from).",
+)
+def run_cmd(bag_id: str, config_path: str, force: bool, accept_existing: bool) -> None:
     """Track the whole bag: tracks are linked across chunks, so no chunk is
     tracked alone."""
     cfg = load_config(config_path)
     from wato_tracking.pipeline import run as run_pipeline
 
-    run_pipeline(cfg, bag_id=bag_id, force=force, config_path=config_path)
+    run_pipeline(
+        cfg,
+        bag_id=bag_id,
+        force=force,
+        config_path=config_path,
+        accept_existing=accept_existing,
+    )
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@
 
 chunk_seconds: 30.0
 chunk_overlap_seconds: 2.0
-reference_clock: lidar
 
 max_cam_offset_ms: 60.0
 

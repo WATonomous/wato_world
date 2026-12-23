@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import pytest
 
+from wato_common import manifest
 from wato_common.artifact_store import chunks_index_path
 from wato_common.artifacts import proposals, tracks
 from wato_common.artifacts.proposals import Proposal
 from wato_common.io.parquet_io import write_table
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import CHUNK_SCHEMA
 from wato_tracking import detections, summary
 from wato_tracking.config import ComponentConfig, MotionConfig, StrongConfig
@@ -427,3 +429,20 @@ def test_the_confirmation_table_is_a_listed_output():
     with open(local_path(f"{chunk_root(BAG, '0000')}/manifest_tracking.json")) as fh:
         manifest = _json.load(fh)
     assert "track_confirmation" in manifest["outputs"]
+
+
+def test_tracks_made_from_other_settings_or_proposals_are_not_reused():
+    _stage()
+    run(ComponentConfig(), bag_id=BAG)
+    cfg = ComponentConfig()
+    cfg.association.max_centre_dist_m = 3.0
+    with pytest.raises(OutdatedOutputsError, match="max_centre_dist_m was 2.0"):
+        run(cfg, bag_id=BAG)
+    manifest.write(
+        component="proposal_generation",
+        bag_id=BAG,
+        chunk_id="0000",
+        filename=manifest.component_manifest_name("proposal_generation"),
+    )
+    with pytest.raises(OutdatedOutputsError, match="proposal_generation has changed"):
+        run(ComponentConfig(), bag_id=BAG)

@@ -154,7 +154,9 @@ python /ws/src/tracking/scripts/eval_tracks.py <bag_id> [--canonical-lidar lidar
 
 proposal_generation must have run on every chunk. The whole bag is tracked at
 once (tracks are linked across chunks, so no chunk is tracked alone); it is
-skipped if its tracks exist unless `--force`. Each chunk gets
+skipped if its tracks exist unless `--force`, and the run stops if they were
+made with other settings or proposals ("Reusing outputs" in the root README).
+Each chunk gets
 `manifest_tracking.json`. `eval_tracks.py` scores against `gt_boxes.parquet`,
 each labelled instant once, in the chunk that owns it: frame recall /
 precision, true and false tracks, fragmentation, TrackEval's association

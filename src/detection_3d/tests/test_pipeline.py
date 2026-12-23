@@ -301,6 +301,6 @@ def test_cached_detections_reject_changed_sensor_inputs():
     _write_chunk()
     fake = _Fake()
     _run(_cfg(), fake)
-    with pytest.raises(ValueError, match="inputs/model differ"):
+    with pytest.raises(ValueError, match="points.past_sweeps was 9, is now 0"):
         _run(_cfg(points={"past_sweeps": 0}), fake)
     assert len(fake.calls) == 4

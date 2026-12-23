@@ -21,6 +21,7 @@ from wato_common.artifact_store import poses_path
 from wato_common.artifacts import calibration, frame_index, masklets
 from wato_common.artifacts.calibration import Calibration, CameraCalibration
 from wato_common.io.parquet_io import write_table
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import POSES_SCHEMA, FrameIndexRow
 from wato_perception_2d.config import ComponentConfig
 from wato_perception_2d.pipeline import run
@@ -480,3 +481,44 @@ def test_redo_depth_replaces_depth_keeps_masks_and_rewrites_the_manifest(
     assert os.path.exists(mask)
     assert os.path.getmtime(tables) == before[1]
     assert os.path.getmtime(manifest) > before[0]
+
+
+def test_masks_made_with_another_detector_are_not_reused(empty_bag):
+    bag_id, _, _ = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    unrelated = ComponentConfig()
+    unrelated.detection.sam3.score_threshold = 0.9  # the detector is YOLO
+    unrelated.depth.batch_size = 4
+    unrelated.embeddings.every_k_frames = 3
+    run(unrelated, bag_id=bag_id)
+    other = ComponentConfig()
+    other.detection.yolo.conf = 0.9
+    with pytest.raises(OutdatedOutputsError, match="detection.yolo.conf was 0.25"):
+        run(other, bag_id=bag_id)
+
+
+def test_other_depth_settings_name_the_depth_command(empty_bag):
+    """The masks are hours of GPU time and don't depend on the depth."""
+    bag_id, _, _ = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    cfg = ComponentConfig()
+    cfg.depth.min_lidar_anchors = 5
+    with pytest.raises(OutdatedOutputsError, match="run perception_2d depth"):
+        run(cfg, bag_id=bag_id)
+
+
+def test_an_old_manifests_own_config_decides_whether_it_can_be_accepted(empty_bag):
+    bag_id, chunk_id, root = empty_bag
+    run(ComponentConfig(), bag_id=bag_id)
+    path = root / "raw" / bag_id / "chunks" / chunk_id / "manifest_perception_2d.json"
+    old = json.loads(path.read_text())
+    del old["made_from"]
+    path.write_text(json.dumps(old))
+    other = ComponentConfig()
+    other.detection.yolo.conf = 0.9
+    with pytest.raises(OutdatedOutputsError, match="detection.yolo.conf"):
+        run(other, bag_id=bag_id, accept_existing=True)
+    with pytest.raises(OutdatedOutputsError, match="--accept-existing"):
+        run(ComponentConfig(), bag_id=bag_id)
+    run(ComponentConfig(), bag_id=bag_id, accept_existing=True)
+    run(ComponentConfig(), bag_id=bag_id)

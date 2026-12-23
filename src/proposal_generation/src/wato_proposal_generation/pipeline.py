@@ -48,6 +48,7 @@ from typing import Optional
 
 import numpy as np
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
@@ -81,6 +82,8 @@ from wato_proposal_generation.scan_refinement import build_bank, build_pooled_ba
 from wato_proposal_generation.verification import verify
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "proposal_generation"
 
 
 def _check_inputs(bag_id: str, chunk_id: str, with_detector: bool) -> None:
@@ -297,8 +300,27 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
     return counts
 
 
+def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
+    inputs = {
+        "lidar_preprocessing": made_from.run_of(
+            "lidar_preprocessing", bag_id, chunk_id
+        ),
+        "lidar_preprocessing proposals": made_from.run_of(
+            "lidar_preprocessing", bag_id, chunk_id, "proposals"
+        ),
+        "semantic_lifting": made_from.run_of("semantic_lifting", bag_id, chunk_id),
+    }
+    if cfg.fusion_detector.enabled:
+        inputs["detection_3d"] = made_from.run_of("detection_3d", bag_id, chunk_id)
+    return made_from.Recipe.of(cfg, inputs)
+
+
 def _write_chunk_manifest(
-    bag_id: str, chunk_id: str, config_path: Optional[str], with_detector: bool
+    bag_id: str,
+    chunk_id: str,
+    config_path: Optional[str],
+    with_detector: bool,
+    made: made_from.Recipe,
 ) -> None:
     """Record the config and inputs behind this chunk's proposals.
     Best-effort: never fails a chunk that succeeded.
@@ -337,6 +359,9 @@ def _write_chunk_manifest(
             },
             config_path=config_path,
             extra={
+                **made_from.record(
+                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
+                ),
                 "unhashed_inputs": {
                     "world_sweeps_and_motion_proposals": lidar_proc_dir(
                         bag_id, chunk_id
@@ -345,7 +370,7 @@ def _write_chunk_manifest(
                     "lifted_candidates": (
                         f"{semantic_lifting_dir(bag_id, chunk_id)}/lifted_candidates"
                     ),
-                }
+                },
             },
             filename=common_manifest.component_manifest_name("proposal_generation"),
         )
@@ -361,14 +386,18 @@ def run(
     force: bool = False,
     workers: int = 1,
     config_path: Optional[str] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Process one bag (or one chunk) end-to-end.
 
-    Skips chunks whose proposals.parquet exists unless force=True.
+    Skips chunks whose proposals.parquet exists unless force=True, and raises
+    before any work when one was made with other settings or inputs.
 
     Args:
         workers: concurrent worker processes (>=1); chunks are independent.
         config_path: the config behind ``cfg``, hashed into each manifest.
+        accept_existing: compute nothing; record finished chunks that predate
+            the record of what made them as made with ``cfg``.
 
     Raises:
         RuntimeError: naming every chunk that failed, after the others ran.
@@ -392,6 +421,16 @@ def run(
             n_skip += 1
             continue
         pending.append(cid)
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        [c["chunk_id"] for c in chunks if c["chunk_id"] not in pending],
+        lambda cid: {made_from.OUTPUTS: _recipe(cfg, bag_id, cid)},
+        accept_existing=accept_existing,
+        config_path=config_path,
+    )
+    if accept_existing:
+        return
 
     n_procs = max(1, min(workers, len(pending)))
     worker = functools.partial(
@@ -445,9 +484,11 @@ def _chunk_worker(
     failure doesn't stop the rest."""
     try:
         with _dbscan_kernel.running_chunk():
+            made = _recipe(cfg, bag_id, chunk_id)
+            made_from.begin(_COMPONENT, bag_id, chunk_id)
             process_chunk(cfg, bag_id, chunk_id)
         _write_chunk_manifest(
-            bag_id, chunk_id, config_path, cfg.fusion_detector.enabled
+            bag_id, chunk_id, config_path, cfg.fusion_detector.enabled, made
         )
         return (chunk_id, True, "")
     except Exception as exc:  # noqa: BLE001 — reported and raised by run()

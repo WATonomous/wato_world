@@ -26,7 +26,9 @@ Per chunk, sweeps in time order:
   lifted_stats.parquet (wato_common.artifacts.lifted_labels).
 
 A failure in one chunk propagates: an upstream artifact that is missing or
-malformed stops the run rather than leaving partial labels behind.
+malformed stops the run rather than leaving partial labels behind. Masks
+without depth maps are one: every frame would be skipped and the chunk written
+with no instances (``_require_depth``).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from typing import Optional
 
 import numpy as np
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     calibration_path,
@@ -54,7 +57,12 @@ from wato_common.artifact_store import (
     semantic_lifting_dir,
     tracklets_2d_path,
 )
-from wato_common.artifacts import ArtifactFormatError, lifted_candidates, lifted_labels
+from wato_common.artifacts import (
+    ArtifactFormatError,
+    depth,
+    lifted_candidates,
+    lifted_labels,
+)
 from wato_common.artifacts.calibration import Calibration
 from wato_common.artifacts.frame_index import CameraFrame, FrameIndex
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps, WorldSweep
@@ -83,6 +91,8 @@ from wato_semantic_lifting.voting import (
 )
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "semantic_lifting"
 
 # A frame is paired with the sweeps nearest to it in time (~5 on WATO), so
 # with sweeps processed in time order a few cached frames per camera suffice.
@@ -274,6 +284,30 @@ def _instances_table(
     ]
 
 
+def _require_depth(bag_id: str, chunk_id: str, records: list[MaskletRecord]) -> None:
+    """Raise when perception_2d's depth maps are gone or incomplete. A single
+    frame may have none (its fit failed); a chunk, or a camera with fewer maps
+    than the depth pass wrote, has lost them."""
+    masked = {(r.cam_id, seq) for r in records for seq in r.frames_present}
+    if not masked:
+        return
+    wrote = depth.maps_written(bag_id, chunk_id)
+    if wrote is None:
+        lost = not any(depth.exists(bag_id, chunk_id, c, s) for c, s in sorted(masked))
+        what = f"none of the {len(masked)} images with masks has a depth map"
+    else:
+        found = {cam: depth.count(bag_id, chunk_id, cam) for cam in wrote}
+        short = {c: f"{found[c]} of {n}" for c, n in wrote.items() if found[c] < n}
+        lost = bool(short) or not any(wrote.values())
+        what = f"depth maps are missing ({short or 'the depth pass wrote none'})"
+    if lost:
+        raise FileNotFoundError(
+            f"bag {bag_id} chunk {chunk_id}: {what}, so the masks can't be "
+            "lifted. Rewrite the depth (the masks are kept): ./watod run "
+            f"perception_2d depth --bag {bag_id} --chunk {chunk_id} --config <config>"
+        )
+
+
 def _process_chunk(
     cfg: ComponentConfig, bag_id: str, chunk_id: str, calibration: Calibration
 ) -> None:
@@ -287,6 +321,7 @@ def _process_chunk(
 
     frame_index = FrameIndex.load(bag_id, chunk_id)
     masklets = MaskletIndex.load(bag_id, chunk_id)
+    _require_depth(bag_id, chunk_id, masklets.records)
     lifter = _ChunkLifter(cfg, bag_id, chunk_id, calibration, masklets)
 
     # Pass 1: every sweep's votes, and which masklets claim the same points.
@@ -375,8 +410,28 @@ def _process_chunk(
     )
 
 
+def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
+    return made_from.Recipe.of(
+        cfg,
+        {
+            "calibration": made_from.calibration_id(bag_id, ["cameras"]),
+            "frame_index": made_from.file_id(frame_index_path(bag_id, chunk_id)),
+            "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+            "lidar_preprocessing": made_from.run_of(
+                "lidar_preprocessing", bag_id, chunk_id
+            ),
+            "perception_2d masks": made_from.run_of(
+                "perception_2d", bag_id, chunk_id, "masks"
+            ),
+            "perception_2d depth": made_from.run_of(
+                "perception_2d", bag_id, chunk_id, "depth"
+            ),
+        },
+    )
+
+
 def _write_chunk_manifest(
-    bag_id: str, chunk_id: str, config_path: Optional[str]
+    bag_id: str, chunk_id: str, config_path: Optional[str], made: made_from.Recipe
 ) -> None:
     """Record the config and inputs behind this chunk's lifted labels.
     Best-effort: never fails a chunk that succeeded.
@@ -410,11 +465,14 @@ def _write_chunk_manifest(
             },
             config_path=config_path,
             extra={
+                **made_from.record(
+                    _COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}
+                ),
                 "unhashed_inputs": {
                     "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
                     "masks_2d": masks_2d_dir(bag_id, chunk_id),
                     "depth_2d": depth_2d_dir(bag_id, chunk_id),
-                }
+                },
             },
             filename=common_manifest.component_manifest_name("semantic_lifting"),
         )
@@ -429,13 +487,17 @@ def run(
     chunk_id: Optional[str] = None,
     force: bool = False,
     config_path: Optional[str] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Process one bag (or one chunk) end-to-end.
 
-    Skips chunks whose lifted_stats.parquet exists unless force=True.
+    Skips chunks whose lifted_stats.parquet exists unless force=True, and
+    raises before any work when one was made with other settings or inputs.
 
     Args:
         config_path: the config behind ``cfg``, hashed into each manifest.
+        accept_existing: lift nothing; record finished chunks that predate
+            the record of what made them as made with ``cfg``.
     """
     chunks = load_chunks(bag_id)
     if not chunks:
@@ -448,17 +510,35 @@ def run(
         if not chunks:
             raise ValueError(f"chunk_id {chunk_id!r} not found for bag {bag_id!r}")
 
+    done = {
+        c["chunk_id"]
+        for c in chunks
+        if not force and lifted_labels.exists(bag_id, c["chunk_id"])
+    }
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        sorted(done),
+        lambda cid: {made_from.OUTPUTS: _recipe(cfg, bag_id, cid)},
+        accept_existing=accept_existing,
+        config_path=config_path,
+    )
+    if accept_existing:
+        return
+
     calibration = Calibration.load(bag_id)
 
     n_ok = n_skip = 0
     for chunk in chunks:
         cid = chunk["chunk_id"]
-        if not force and lifted_labels.exists(bag_id, cid):
+        if cid in done:
             log.info("chunk %s already complete — skipping (use --force)", cid)
             n_skip += 1
             continue
+        made = _recipe(cfg, bag_id, cid)
+        made_from.begin(_COMPONENT, bag_id, cid)
         _process_chunk(cfg, bag_id, cid, calibration)
-        _write_chunk_manifest(bag_id, cid, config_path)
+        _write_chunk_manifest(bag_id, cid, config_path, made)
         n_ok += 1
 
     log.info(

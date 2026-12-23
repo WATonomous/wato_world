@@ -659,6 +659,13 @@ def manifest_cmd(bag_path: str, bag_id: str, chunk_id: str, config_path: str) ->
     default=False,
     help="re-ingest chunks whose manifest.json already exists.",
 )
+@click.option(
+    "--accept-existing",
+    is_flag=True,
+    default=False,
+    help="compute nothing: record finished outputs that predate the record of "
+    "what made them as made with this config (wato_common.made_from).",
+)
 def run_cmd(
     bag_path: str,
     bag_id: str | None,
@@ -666,6 +673,7 @@ def run_cmd(
     calib_source: str | None,
     config_path: str,
     force: bool,
+    accept_existing: bool,
 ) -> None:
     """Full pass: register, validate, chunk, decode, frame-index, quality, manifest."""
     cfg = load_config(config_path)
@@ -677,7 +685,10 @@ def run_cmd(
         calibration_source=calib_source,
         only_chunk=only_chunk,
         force=force,
+        accept_existing=accept_existing,
     )
+    if accept_existing:
+        return
     if not results:
         click.echo(
             "nothing to ingest: every chunk has its manifest (--force re-ingests)"

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from wato_common import manifest as common_manifest
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.artifact_store import (
     chunk_root,
     local_path,
@@ -530,3 +531,13 @@ def test_sal_refines_on_the_one_scan_while_verification_pools(monkeypatch, metho
         f = 0 if r["sweep_id"] == sweep_id(0, "lidar_cc") else 1
         own = sum(lidar_points(s) for s in _sweeps(f))
         assert r["n_bank_points"] > own  # the verification bank's size
+
+
+def test_proposals_made_with_other_settings_are_not_reused():
+    stage_chunk()
+    run(_cfg(), bag_id=BAG)
+    other = _cfg()
+    other.fusion.min_shared_points += 1
+    with pytest.raises(OutdatedOutputsError, match="fusion.min_shared_points"):
+        run(other, bag_id=BAG)
+    run(other, bag_id=BAG, force=True)

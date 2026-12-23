@@ -36,6 +36,7 @@ from wato_common.artifacts import (
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_common.geometry.objects import ClassSizeGate
 from wato_common.io.parquet_io import write_table
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import (
     POSES_SCHEMA,
     PROCESSED_SWEEPS_SCHEMA,
@@ -909,3 +910,14 @@ def test_frames_without_lidar_evidence_are_untrusted():
     # A track with no confident frame (confirmation off) uses every frame.
     none = [replace(f, confident=False) for f in parked]
     assert trusted_frames(PHASE3, none, "car").all()
+
+
+def test_labels_made_with_other_settings_are_not_reused():
+    _stage()
+    run(PHASE3, bag_id=BAG)
+    other = PHASE3.model_copy(deep=True)
+    other.slf.max_views += 1  # SLF is off
+    run(other, bag_id=BAG)
+    other.moving.size_percentile = 80.0
+    with pytest.raises(OutdatedOutputsError, match="size_percentile was 90.0"):
+        run(other, bag_id=BAG)
