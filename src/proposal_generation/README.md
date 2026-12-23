@@ -50,8 +50,12 @@ corner sweeps):
   removal (half the points as neighbours, 2 σ). A narrow mask's bleed onto
   whatever is behind it is a large share of its support. Such a box, once
   gated, is extended to at least its class mean (`size_gate.class_size_m`)
-  on the ground grid at the mean height, as OpenBox's (`refine_z_deform`):
-  the cleaned support is the visible part of a person. Candidates are visited by descending support size (ties use
+  on the ground grid, as OpenBox's (`refine_z_deform`), and at least the mean
+  height: the cleaned support is the visible part of a person. OpenBox stops at
+  the mean; here the box reaches its own highest return, since a rider sits up
+  to half a metre over a bicycle's mean. Where no ground was seen under it, the
+  box is the mean's height around those returns, as near the grid's copied
+  height as that allows. Candidates are visited by descending support size (ties use
   ascending instance ID). A candidate is suppressed at point-set IoM strictly
   above `max_support_iom` (0.5) with an accepted owner; otherwise contested
   points go to the earlier owner. With ≥ 5 remaining points it is boxed

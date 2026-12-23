@@ -15,7 +15,9 @@ points as open3d 0.19 on 400 test clouds; open3d is not in this image).
 A gated box OpenBox then extends to at least its class's mean size and stands
 on the ground at the class's mean height (``gen_bbox``,
 ``boxes.refine_z_deform``): the cleaned support is the visible part of a
-person, short of its head and feet and one side deep. class_box does that
+person, short of its head and feet and one side deep. Here the mean is the
+least height, not the height: the box reaches its own highest return, since a
+rider sits up to half a metre over a bicycle's mean. class_box does that
 for every box fit to points under a deformable class (lifted, a
 camera-classed Step F box, a lidar_mos + lifted pair: the size gate's scope),
 and lowers any other box to the ground.
@@ -23,6 +25,7 @@ and lowers any other box to the ground.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Mapping, Optional
 
 import hdbscan
@@ -32,6 +35,7 @@ from scipy.spatial import cKDTree
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.geometry.objects import CLASS_MEAN_SIZE_M, ClassSizeGate, to_ground
 from wato_common.schemas import Box3D
+from wato_common.tracking.boxes import bev_corners
 from wato_proposal_generation.config import DeformableConfig
 
 
@@ -107,24 +111,23 @@ def extend_to_class_mean(
 ) -> Box3D:
     """OpenBox's deformable box from a fit (l >= w, as fit_bev_box returns
     it): length and width at least the class mean's (l, w) about its centre;
-    then the bottom on the ground under its centre and the height the
-    class's mean height. With no ground grid (OpenBox: no point around the
-    box) the bottom stays and the height is at least the mean."""
-    length, width = max(box.l, mean[0]), max(box.w, mean[1])
+    then the bottom on the ground, and the height the class's mean or up to the
+    fit's top, whichever is higher (OpenBox: the mean).
+
+    Where no ground was seen under the box, its cell holds the nearest seen
+    cell's height, right beside a kerb and wrong 25 m away. There the box is
+    the mean's height around the fit, as near that ground as it can be.
+    With no ground grid (OpenBox: no point around the box) the bottom stays."""
+    lowest, top = box.cz - box.h / 2.0, box.cz + box.h / 2.0
+    box = replace(box, l=max(box.l, mean[0]), w=max(box.w, mean[1]))
     if ground is None:
-        bottom, height = box.cz - box.h / 2.0, max(box.h, mean[2])
+        bottom = lowest
     else:
         bottom = float(ground.height_at(np.array([[box.cx, box.cy]]))[0])
-        height = mean[2]
-    return Box3D(
-        cx=box.cx,
-        cy=box.cy,
-        cz=bottom + height / 2.0,
-        w=width,
-        l=length,
-        h=height,
-        heading=box.heading,
-    )
+        if not ground.measured_under(bev_corners(box)):
+            bottom = min(lowest, max(bottom, top - mean[2]))
+    height = max(top - bottom, mean[2])
+    return replace(box, cz=bottom + height / 2.0, h=height)
 
 
 def class_box(

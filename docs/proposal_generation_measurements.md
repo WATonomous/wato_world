@@ -453,7 +453,7 @@ The gate bounds proposals, not refined tracks. Of the 10 oversized refined track
 3. The too-large gate on the box fit to what is left.
 4. The kept box extended to at least the class's mean size (`np.maximum(box.s, stat_size)`), then its bottom snapped to the local ground at the class's mean height (`refine_z_deform`).
 
-`lifted.deformable` (`deformable.py`) does the same.
+`lifted.deformable` (`deformable.py`) does the same, but for the height: the mean is the least, and the box reaches its own top ("Riders", below).
 - Steps 1–2 apply to a lifted pedestrian's or bicycle's support, after the height cap and before ownership, the box fit and the gate.
 - Step 4 applies to every box fit under those classes, the size gate's scope: lifted boxes, camera-classed Step F boxes, and lidar_mos + lifted pairs. The means are the gate's (`size_gate.class_size_m`), as OpenBox's one `statistical_box_size` feeds both; the ground is Step C's grid under the box centre. With no grid, the bottom stays and only the height grows to the mean.
 - It calls the `hdbscan` package OpenBox calls. scikit-learn's HDBSCAN raised in its `cluster_selection_epsilon` search on 241 of 390 test clouds under the locked numpy 2.5; where it ran, it partitioned identically at `min_samples` + 1.
@@ -504,6 +504,42 @@ Split `_2` (`pano_lidar_cc_20261124_124947_2_mapanything`), `--profile wato_vls1
 - **10 moving car and truck tracks** sized by percentile or SLF.
 - **10 pedestrian tracks** that SLF grew, or that a cross-class track mixed. In 0006-66, a pedestrian beside a parked truck, the truck's lifted box held the pedestrian's track for 61 frames before the pedestrian's own boxes did. The track votes pedestrian, and its percentile size is 5.2 × 2.5 × 2.6 m. In the gate run the same mix had voted truck and pooled to a 9.2 × 9.0 × 9.4 m aggregate. Tracking associates across classes (`src/tracking/README.md`, "Association").
 - Class-less Step F tracks (out of the gate's scope, uncounted above) reach 21.6 m tall (0007-118, 9 frames).
+
+### Riders (2026-12-23)
+
+OpenBox's box is the class's mean height from the ground up. nuScenes'
+mean bicycle (1.28 m) counts parked ones with nobody on them, so a rider's box
+could end 0.4 m below the rider's own returns. The mean is now the least height, and the
+box reaches its highest return.
+
+This leans on the ground under the box ("Roofs on the grid",
+`docs/lidar_preprocessing_measurements.md`): a grid cell nobody saw holds the
+nearest seen cell's height. So where no ground was seen under the box, it keeps
+the mean's height around its returns.
+
+Boxes whose top is more than 2 cm below the returns they were fit to, and the
+fused boxes against the labels, before → after (both fixes):
+
+| | boxes | top below own returns | worst | bottom error | top error | 3D IoU |
+|---|---:|---|---|---|---|---|
+| synthetic cyclist, exact truth | 403 | | | 0.00 → 0.00 m | −0.42 → 0.00 m | |
+| 0061 bicycle | 66 | 1.5 % → 0 | 0.20 → 0 m | 0.20 → 0.20 m | 0.31 → 0.31 m | 0.134 → 0.134 |
+| 0061 pedestrian | 2,012 | 13.1 % → 0 | 4.05 → 0 m | 0.39 → 0.37 m | 0.40 → 0.36 m | 0.282 → 0.282 |
+| 1100 pedestrian | 2,731 | 0.8 % → 0 | 3.65 → 0 m | 0.46 → 0.45 m | 0.42 → 0.40 m | 0.342 → 0.342 |
+
+Synthetic errors are signed medians, nuScenes ones mean absolute (11, 231 and
+225 labelled instants). The nuScenes riders are too few and too low to show the
+gain; only the synthetic scene does. July 7's chunk `0005` has no bicycle
+proposals.
+
+What grew: 7 % of 0061's pedestrian boxes are now taller than the mean, the
+tallest 2.83 m: whatever a mask holds above a person now counts as the person.
+
+**Tried and dropped.** Always taking the grid's height gave pedestrians up to
+7 m tall, on ground copied from 25 m away. Leaving the bottom at the lowest
+return wherever no ground was seen under the box raised 0061's bicycles by
+0.8 m (3D IoU 0.134 → 0.087): the copied height was right there, from beside
+them.
 
 ## L-shape fit (2026-11-27)
 

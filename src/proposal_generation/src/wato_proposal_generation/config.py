@@ -143,8 +143,9 @@ class DeformableConfig(BaseModel):
     outlier_neighbour_fraction: int = Field(default=2, ge=1)
     outlier_std_ratio: float = Field(default=2.0, gt=0)
     # A gated box is then at least the class's mean (size_gate.class_size_m)
-    # and stands on the ground at its mean height, as OpenBox's (gen_bbox,
-    # refine_z_deform): its cleaned support is the visible part of a person.
+    # and stands on the ground, as OpenBox's (gen_bbox, refine_z_deform): its
+    # cleaned support is the visible part of a person. It keeps its own top
+    # where that is over the mean height (OpenBox: the mean).
     # Applies to every box fit under these classes: lifted, a camera-classed
     # Step F box, a lidar_mos + lifted pair.
     extend_to_class_mean: bool = True
