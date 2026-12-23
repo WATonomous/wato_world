@@ -70,6 +70,18 @@ The nuScenes scene is
 chunks, `NuScenes_v1_0_mini_scene_0061_2chunk`, scores a chunk seam
 (`docs/tracking_measurements.md`).
 
+perception_2d's box source is `detection.backend`: `yolo` (default, COCO
+YOLO26-x), `grounding_dino`, `ensemble` (each `ensemble.members` backend, YOLO
+and SAM 3 by default, boxes every keyframe; Weighted Boxes Fusion's grouping and
+fusion, Casado-García & Heras's vote, `unanimous` by default) or `sam3` (the
+WATO config's; SAM 3 image mode, one noun phrase per
+class; it boxes the vehicles YOLO does and almost none of the bins, signs and
+storefronts YOLO starts tracks on, but starts its own on storage containers,
+a dumpster and garage openings, so the Nov 24 labels carry about as many false
+instants in fewer tracks; ~13× YOLO's time per keyframe; gated weights;
+SAM 3's and 3.1's own video trackers were measured and are not used:
+`docs/perception_2d_measurements.md`, "Detector" and "`detection.backend:
+sam3` end to end").
 perception_2d's mask tracker is `segmentation.backend`: `dam4sam` (default;
 the authors' source vendored at a pinned commit in `_vendor/d4sm/`, whose two
 copied files must stay byte-identical) or `sam2`, both on the same SAM2.1
@@ -82,7 +94,8 @@ mask IoU), and each later birth is back-filled backwards from its prompt
 (`tracking.backfill_frames`). A third pass writes one DINOv2 appearance
 descriptor per masklet per image (`masklet_embeddings.npz`, mask-pooled patch
 tokens) from the saved masks; `./watod run perception_2d embed` redoes only
-that pass. CUDA runs need SAM2's compiled `sam2._C` hole-filling kernel,
+that pass, and `./watod run perception_2d depth` only the depth pass (after a
+calibration change: masks don't depend on it). CUDA runs need SAM2's compiled `sam2._C` hole-filling kernel,
 checked before the depth pass. Mask refinement (`--refine-masks`) and mask
 diagnostics (`segmentation.mask_quality`) are off by default. Details:
 `src/perception_2d/README.md`.
@@ -124,7 +137,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -363,8 +376,9 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   recording's `/tf_static` already carries `calibration_rotfix_v2`, so ingest
   takes the bag's calibration, never `--calibration` v2. So does
   `perception_2d.wato.yaml` = `perception_2d.yaml` + the rig's per-camera
-  `ego_mask` polygons (roof rack, hood, antenna; a test fails on any other
-  drift): without it the rack is tracked as a truck. `./watod run perception_2d
+  `ego_mask` polygons (roof rack, hood, antenna) + `detection.backend: sam3`
+  (a test fails on any other drift): without the mask the rack is tracked as
+  a truck. `./watod run perception_2d
   ego-mask` drafts a new rig's polygons from a run without them and, after a
   run with them, reports body masklets they miss.
 - **WATO LiDAR: ingest only `/lidar_cc/velodyne_points`**:
@@ -412,7 +426,8 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `--static-topic`, or there is no common window.
 - **`debug-bag` (ingest) merges the bag's boxes into a copy of the source bag**
   as `visualization_msgs/MarkerArray` topics (`/wato_world/proposals/<provenance>`,
-  `/wato_world/tracks`, `/wato_world/refined_labels`), in the ego frame at
+  `/wato_world/tracks`, `/wato_world/refined_labels`,
+  `/wato_world/gt_boxes/<source>`: the annotator's after `export-labels`), in the ego frame at
   each frame's reference time (the bag has no usable TF for the pipeline's
   world frame); each instant from the chunk that owns it, or one `--chunk`
   over its decoded window. `--masks` / `--depth` add perception_2d's masklets
@@ -484,7 +499,7 @@ labels aren't comparable.
 | Surface | Where | Mechanism |
 |---|---|---|
 | Python deps | `docker/requirements/{ingest,lidar_preprocessing,perception_2d,semantic_lifting,detection_3d,proposal_generation,tracking,label_refinement}.txt` | exact `==` for the full transitive closure, installed `--no-deps` |
-| `sam2` | `docker/perception_2d.Dockerfile` | `ARG SAM2_COMMIT` (no PyPI release); manifests read the installed package's commit back, so there is no second pin |
+| `sam2`, `sam3` | `docker/perception_2d.Dockerfile` | `ARG SAM2_COMMIT`, `ARG SAM3_COMMIT` (no PyPI release); manifests read the installed packages' commits back, so there is no second pin |
 | Model weights | `src/perception_2d/src/wato_perception_2d/model_registry.py` | HF `revision=`, torch.hub `repo:<sha>`, raw `.pt` from an HF commit loaded by path |
 | Component bases | `docker/{ingest,lidar_preprocessing,perception_2d,semantic_lifting,detection_3d,proposal_generation,tracking,label_refinement}.Dockerfile` | `base:<tag>@sha256:...` |
 | BEVFusion runtime | `docker/detection_3d.Dockerfile` | `ARG WATO_CUDA_BEVFUSION_COMMIT`, `PYBIND11_COMMIT`, `TENSORRT_VERSION` + exact apt versions; `CUDASM` |
@@ -553,11 +568,9 @@ Postgres / any database (`psycopg`, `sqlalchemy`, `PG_DSN`, `PG_PORT`,
 `watod-config.local.sh.example`. MF-MOS, with `--seg mos|union`, `union/` and
 torch/CUDA in the lidar_preprocessing image: Step B is the AW classifier, CPU
 only, and bit 3 of Step F's `source_bits` stays unused.
-The `traffic_cone` / `barrier` classes and SAM 3 (as segmenter or detector):
-no detector tried finds cones or barriers on WATO
-(`docs/perception_2d_measurements.md`), a class never detected is labelled
-absent everywhere, and SAM 3's case rested on those classes; perception_2d's
-detector-support rules already port its track rules onto SAM2.
+The `traffic_cone` / `barrier` classes: no detector tried finds cones or
+barriers on WATO (`docs/perception_2d_measurements.md`), and a class never
+detected is labelled absent everywhere.
 The `camera_calibration` component (per-bag Koide NID extrinsic fits, the
 correspondence picker, `wato_common.artifacts.calibration_refinement` and every
 consumer's `calibration_source: recorded|validated`): its WATO fits were

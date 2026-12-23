@@ -1,6 +1,6 @@
 """Pydantic config for perception_2d, sourced from perception_2d.yaml.
 
-A per-keyframe box detector (``detection.backend``: YOLO26 or GroundingDINO)
+A per-keyframe box detector (``detection.backend``: YOLO26, GroundingDINO or SAM 3)
 feeds SAM2's video predictor, which tracks each box into a masklet. The class
 vocabulary comes from ``discovery.backend``: ``fixed`` (the closed-set
 taxonomy) or ``florence2`` (open-vocab phrases, GroundingDINO only). DINOv2
@@ -59,6 +59,54 @@ class YoloConfig(BaseModel):
     class_map: dict[str, str] = Field(default_factory=_default_yolo_class_map)
 
 
+def _default_sam3_prompts() -> dict[str, str]:
+    return {
+        "car": "car",
+        "truck": "truck",
+        "bus": "bus",
+        "motorcycle": "motorcycle",
+        "bicycle": "bicycle",
+        "pedestrian": "person",
+    }
+
+
+class Sam3Config(BaseModel):
+    """SAM 3 image detector (detection.backend: sam3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Pinned weights (model_registry.RAW_CHECKPOINTS["sam3"]), loaded by path;
+    # facebook/sam3 is gated on HuggingFace.
+    checkpoint: str = "/data/models/sam3.pt"
+    # A box is kept at score (query x presence) >= this: Sam3Processor's
+    # default, the operating point measured on WATO and nuScenes.
+    score_threshold: float = Field(default=0.5, ge=0, le=1)
+    # Taxonomy class -> the noun phrase SAM 3 is prompted with, one prompt per
+    # class (each costs a decoder pass on the shared image encoding). A
+    # taxonomy class with no entry is never detected (logged at startup).
+    prompts: dict[str, str] = Field(default_factory=_default_sam3_prompts)
+
+
+class EnsembleConfig(BaseModel):
+    """Several detectors voting per keyframe (detection.backend: ensemble;
+    models/ensemble.py: WBF's grouping and fusion, Casado-García & Heras's
+    vote)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Member backends, each configured by its own block (yolo, sam3, or the
+    # grounding_dino fields).
+    members: list[Literal["yolo", "grounding_dino", "sam3"]] = Field(
+        default_factory=lambda: ["yolo", "sam3"], min_length=2
+    )
+    # affirmative: every group; consensus: boxed by >= ceil(m/2) members;
+    # unanimous: boxed by all (with two members, the only one that votes).
+    vote: Literal["affirmative", "consensus", "unanimous"] = "unanimous"
+    # A box joins a same-class cluster at IoU > this: Casado-García & Heras's
+    # 0.5 (WBF's default is 0.55).
+    iou_threshold: float = Field(default=0.5, gt=0, lt=1)
+
+
 class DetectionConfig(BaseModel):
     """Per-keyframe box source for SAM2."""
 
@@ -67,8 +115,16 @@ class DetectionConfig(BaseModel):
     # "yolo": closed-set COCO weights mapped onto the taxonomy (yolo.class_map).
     # "grounding_dino": open-vocabulary, text-prompted by the taxonomy (and by
     # Florence-2 discovery when discovery.backend is florence2).
-    backend: Literal["yolo", "grounding_dino"] = "yolo"
+    # "sam3": SAM 3 image mode, one noun phrase per taxonomy class
+    # (sam3.prompts); boxes junk (bins, signs, storefronts) far less than
+    # COCO YOLO at its recall, ~13x its time per keyframe
+    # (docs/perception_2d_measurements.md, "Detector").
+    # "ensemble": the ensemble.members, each with its own block, voting per
+    # box (ensemble.vote).
+    backend: Literal["yolo", "grounding_dino", "sam3", "ensemble"] = "yolo"
     yolo: YoloConfig = Field(default_factory=YoloConfig)
+    sam3: Sam3Config = Field(default_factory=Sam3Config)
+    ensemble: EnsembleConfig = Field(default_factory=EnsembleConfig)
 
     # --- grounding_dino ---------------------------------------------------
     # HuggingFace zero-shot detection checkpoint. The Transformers backend needs
@@ -196,7 +252,7 @@ class TrackingConfig(BaseModel):
     # tracked masks (tracks still live at the keyframe, plus births already
     # accepted there, highest score first):
     #   untracked_area: SAM2MOT (arXiv 2504.04519, "object addition"): more
-    #     than birth_untracked_fraction (its 0.5) of the box lies outside
+    #     than birth_untracked_fraction (the paper gives no value in v1-v3, "e.g., 0.7" in v4; ours is 0.5) of the box lies outside
     #     every tracked mask;
     #   mask_iou: SAM 3 (arXiv 2511.16719, App. C.3): SAM2's image-decoder
     #     mask for the box has IoU below birth_max_mask_iou (its 0.1) with

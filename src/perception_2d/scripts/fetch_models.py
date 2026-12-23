@@ -7,7 +7,8 @@ Run on the host BEFORE launching the container so that ${MODELS_ROOT}
 Layout produced:
 
     ${MODELS_ROOT}/
-      sam2.1_hiera_large.pt, yolo26x.pt   # raw checkpoints (loaded by path)
+      sam2.1_hiera_large.pt, yolo26x.pt,  # raw checkpoints (loaded by path)
+      sam3.pt                             # gated: needs --hf-token / $HF_TOKEN
       hf/                                 # HuggingFace cache (HF_HOME)
         hub/models--IDEA-Research--grounding-dino-base/...
         hub/models--depth-anything--Depth-Anything-V2-Large/...
@@ -26,8 +27,9 @@ Usage:
     # Explicit path.
     MODELS_ROOT=/srv/wato_models python3 src/perception_2d/scripts/fetch_models.py
 
-    # Skip a model (e.g. depth if running with depth.enabled: false):
-    python3 src/perception_2d/scripts/fetch_models.py --skip depth_anything_v2
+    # Skip a model (e.g. depth if running with depth.enabled: false, or sam3
+    # without access to the gated facebook/sam3):
+    python3 src/perception_2d/scripts/fetch_models.py --skip depth_anything_v2 sam3
 
 Requires (on the host):
     pip install huggingface_hub torch
