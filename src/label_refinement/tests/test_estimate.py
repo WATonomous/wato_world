@@ -3,6 +3,8 @@ simulated cars whose errors are known."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -10,6 +12,18 @@ from wato_label_refinement import estimate, noise
 
 SIZE = np.array([4.5, 1.9, 1.6])
 MEAN = np.array([4.63, 1.97, 1.74])
+# Error scales like the simulated cars': their detector boxes jitter by 0.1 m,
+# which noise.START's drive's don't.
+NOISE = estimate.Noise(
+    sigma=dict(
+        seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
+        width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+    ),
+    memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
+    reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
+    returns_seen=0.08,
+    corner_m={},
+)  # fmt: skip
 
 
 def _car(
@@ -67,7 +81,7 @@ def _car(
 
 
 def _solve(trk, truth, offset=(0.4, -0.3, 0.05, 0.2), size=(3.5, 1.5, 1.4)):
-    return estimate.solve(trk, truth + np.array(offset), np.array(size), noise.START)
+    return estimate.solve(trk, truth + np.array(offset), np.array(size), NOISE)
 
 
 def test_the_jacobian_is_the_residuals_derivative():
@@ -80,7 +94,7 @@ def test_the_jacobian_is_the_residuals_derivative():
     v = np.r_[y.ravel(), ls]
 
     def r(v):
-        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], seen, noise.START)
+        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], seen, NOISE)
 
     J = r(v).J.toarray()
     rng = np.random.default_rng(0)
@@ -142,6 +156,73 @@ def test_a_stationary_car_keeps_its_heading_and_place():
     assert np.ptp(sol.state[:, 0]) < 0.15 and np.ptp(sol.state[:, 1]) < 0.15
 
 
+def test_a_parked_car_is_one_pose_whatever_side_is_seen():
+    # The ego drives past at 8 m/s: first the car's rear shows, then its side,
+    # then its front, so the boxes fit to the returns alone drift 2 m.
+    t = np.arange(40) * 0.1
+    trk, truth = _car(t=t, speed=0.0)
+    ego = np.column_stack([-28 + 8 * t, np.zeros(40)])
+    hulls = []
+    for e in ego:
+        side = [[-12 - 2.25, 5.05], [-12 + 2.25, 5.05], [-12, 5.35]]
+        if abs(e[0] + 12) > 2.25:
+            side.append([-12 + np.sign(e[0] + 12) * 2.25, 6.95])
+        hulls.append(np.array(side))
+    trk = replace(trk, ego=ego, hulls=hulls, still=True)
+    start = np.tile(estimate.detector_median(trk)[0], (40, 1))
+    sol = estimate.solve(trk, start, np.array([3.0, 1.2, 1.4]), NOISE)
+    assert sol.converged and (sol.state == sol.state[0]).all()
+    np.testing.assert_allclose(sol.state[0, :4], truth[0], atol=0.06)
+    np.testing.assert_allclose(sol.size, SIZE, atol=0.1)
+    # The noise is measured on parked tracks like on any other.
+    _, sols = noise.measure([(trk, start, SIZE), (*_car(seed=1), SIZE)])
+    np.testing.assert_allclose(sols[0].size, SIZE, atol=0.1)
+
+
+def test_a_parked_cars_jacobian_is_the_residuals_derivative():
+    trk, truth = _car(n_returns=50, speed=0.0)
+    trk = replace(trk, still=True)
+    Y = np.zeros((40, 6))
+    Y[:, :4] = truth[0] + [0.1, 0.1, 0.03, 0.05]
+    ls = np.log(SIZE)
+    seen = estimate.facing(trk, Y, SIZE)
+    base = estimate.residuals(trk, Y, ls, seen, NOISE)
+    assert base.J.shape[1] == 9
+    assert not {"slip", "acc", "turn", "climb"} & {
+        estimate.GROUPS[g] for g in np.unique(base.group)
+    }
+    for c in (0, 1, 2, 3, 6, 7, 8):
+        d = np.zeros(9)
+        d[c] = 1e-6
+        up = estimate.residuals(trk, Y + d[:6], ls + d[6:], seen, NOISE)
+        np.testing.assert_allclose(
+            (up.r - base.r) / 1e-6, base.J[:, [c]].toarray()[:, 0], atol=1e-3
+        )
+
+
+def test_a_car_followed_from_behind_keeps_its_length():
+    # Only its rear shows: 30 returns, 1.9 m wide and a few centimetres deep.
+    trk, truth = _car(speed=9.0, det_sigma=0.05)
+    rng = np.random.default_rng(3)
+    y = np.linspace(-0.95, 0.95, 30)
+    hulls = [
+        np.column_stack([np.full(30, x - 2.25), 6 + y]) + rng.normal(0, 0.02, (30, 2))
+        for x in truth[:, 0]
+    ]
+    trk = replace(
+        trk,
+        ego=truth[:, :2] - [20.0, 0.0],
+        hulls=hulls,
+        n_returns=np.full(40, 30.0),
+    )
+    # Its detector is off by 0.05 m, front and back.
+    exact = replace(NOISE, sigma={**NOISE.sigma, "seen": 0.05, "end": 0.05})
+    start = truth - [2.2, 0.0, 0.0, 0.0]
+    sol = estimate.solve(trk, start, np.array([1.0, 1.9, 1.6]), exact)
+    assert np.abs(sol.state[:, :2] - truth[:, :2]).max() < 0.1
+    np.testing.assert_allclose(sol.size, SIZE, atol=0.1)
+
+
 def test_frames_nothing_measured_are_carried_by_the_path():
     trk, truth = _car()
     trk.det[10:20] = np.nan
@@ -175,14 +256,14 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
     y[:, :4] = truth
     seen = estimate.facing(trk, y, SIZE)
     seen[:] = True
-    raw = estimate.residuals(trk, y, np.log(SIZE), seen, noise.START)
+    raw = estimate.residuals(trk, y, np.log(SIZE), seen, NOISE)
 
     def surprise(memory_s):
         n = estimate.Noise(
-            noise.START.sigma,
+            NOISE.sigma,
             {g: memory_s for g in estimate.MEASURED},
-            noise.START.reach,
-            noise.START.returns_seen,
+            NOISE.reach,
+            NOISE.returns_seen,
             {},
         )
         r = raw.innovations(trk.t, n)

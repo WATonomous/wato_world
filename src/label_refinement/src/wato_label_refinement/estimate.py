@@ -34,6 +34,10 @@ whose error scale (Noise) they share:
   turn, climb    random walks of the heading and the bottom
   size           log size about the class mean
 
+A parked track is the same estimate with one pose for every frame (Track.still)
+and no motion to explain: each frame measures the one box from where the car
+passed it, and a visible side's drift is what a returns' error is, not a path.
+
 A source's errors persist: a detector that puts a car 0.3 m too far back does
 so again 50 ms later, so N frames are not N looks. Each source's error on each
 face is a first-order Gauss-Markov process along the track (its scale, and the
@@ -151,6 +155,7 @@ class Track:
     slips: bool  # its velocity may cross its heading (a person's)
     cls: str = ""
     outlines: Outlines = field(default_factory=Outlines.none)
+    still: bool = False  # parked: every frame has the one pose
 
 
 @dataclass(frozen=True)
@@ -165,11 +170,23 @@ def _half_turn(a: np.ndarray) -> np.ndarray:
     return (a + np.pi / 2) % np.pi - np.pi / 2
 
 
+def detector_median(trk: Track) -> tuple[np.ndarray, np.ndarray]:
+    """((x, y, heading, bottom), (l, w, h)): the middle of the detector's
+    boxes, the headings' about their doubled angle's mean."""
+    d = trk.det[np.isfinite(trk.det[:, 0])]
+    x, y, z, _, *size = np.median(d, axis=0)
+    double = 2 * d[:, 3]
+    mean = 0.5 * math.atan2(np.sin(double).sum(), np.cos(double).sum())
+    heading = mean + np.median(_half_turn(d[:, 3] - mean))
+    return np.array([x, y, heading, z]), np.array(size)
+
+
 class _Rows:
     """Residuals and their Jacobian, gathered group by group."""
 
-    def __init__(self, n: int) -> None:
-        self.n = n
+    def __init__(self, n: int, still: bool) -> None:
+        self.n = 1 if still else n  # poses
+        self.still = still
         self.r: list[np.ndarray] = []
         self.group: list[np.ndarray] = []
         self.frame: list[np.ndarray] = []
@@ -191,6 +208,8 @@ class _Rows:
             col = (
                 np.full(m, _K * self.n + c)
                 if isinstance(c, int)
+                else np.full(m, c[1])
+                if self.still
                 else _K * (frames + c[0]) + c[1]
             )
             self._i.append(rows)
@@ -222,7 +241,7 @@ class _Rows:
 @dataclass(frozen=True)
 class Residuals:
     r: np.ndarray  # (M,)
-    J: sparse.csr_matrix  # (M, 6N + 3)
+    J: sparse.csr_matrix  # (M, 6N + 3); 6 + 3 of a still track
     group: np.ndarray  # (M,) index into GROUPS
     frame: np.ndarray  # (M,)
     series: np.ndarray  # (M,) -1 where the errors are independent
@@ -269,7 +288,7 @@ def residuals(
     """Every residual at a state, unscaled. seen: facing(), fixed for a whole
     solve so its objective doesn't jump."""
     n = len(trk.t)
-    out = _Rows(n)
+    out = _Rows(n, trk.still)
     s = np.exp(log_size)
     c, sn = np.cos(Y[:, _PSI]), np.sin(Y[:, _PSI])
 
@@ -384,7 +403,7 @@ def residuals(
                     64 + int(camera),
                 )
 
-    if not trk.slips:
+    if not trk.slips and not trk.still:
         k = np.arange(n)
         vx, vy = Y[:, _VX], Y[:, _VY]
         out.add(
@@ -393,7 +412,7 @@ def residuals(
             -sn * vx + c * vy,
             {(0, _VX): -sn, (0, _VY): c, (0, _PSI): -c * vx - sn * vy},
         )
-    if n > 1:
+    if n > 1 and not trk.still:
         k = np.arange(n - 1)
         dt = np.diff(trk.t)
         root = np.sqrt(dt)
@@ -459,7 +478,9 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     Y = np.zeros((n, _K))
     Y[:, :4] = start
     Y[:, _PSI] = np.unwrap(start[:, 2], period=np.pi)
-    if n > 1:
+    if trk.still:
+        Y[:] = Y[len(Y) // 2]
+    elif n > 1:
         Y[:, _VX] = np.gradient(start[:, 0], trk.t)
         Y[:, _VY] = np.gradient(start[:, 1], trk.t)
     ls = np.log(size)
@@ -469,8 +490,8 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     damp, converged = 1e-3, False
     for _ in range(60):
         step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
-        Y2 = Y + step[: _K * n].reshape(n, _K)
-        ls2 = ls + np.clip(step[_K * n :], -0.5, 0.5)
+        Y2 = Y + step[:-3].reshape(-1, _K)  # a still track's one step for all
+        ls2 = ls + np.clip(step[-3:], -0.5, 0.5)
         res2 = residuals(trk, Y2, ls2, seen, noise).innovations(trk.t, noise)
         w2, cost2 = _weights(res2, noise)
         if cost2 <= cost:

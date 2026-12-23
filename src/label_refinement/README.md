@@ -2,7 +2,7 @@
 
 Per-track refinement of tracking's tracks: one box per parked vehicle from its
 points over every frame, one size, a corner anchor and a smoothed path per
-moving track (Phase 3, training-free; or, opt-in, one estimate from every
+moving track (Phase 3, training-free; or, in the WATO profile, one estimate from every
 measurement), then SLF: a box shape fit to a
 vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
 size where it explains the masks better (off by default). It runs in PyTorch on the GPU (a CPU path for
@@ -95,10 +95,10 @@ with no confident frame (confirmation off) uses every frame.
     bottoms"). Measured is not always right: where the recording's poses step
     vertically, ground measured before the step is off for a box after it.
 
-### Whole-track estimate (`estimate.enabled`, off)
+### Whole-track estimate (`estimate.enabled`, on in the WATO profile)
 
 The steps above decide a size, then place each frame's box, then smooth. With
-`estimate.enabled`, a car, truck or bus not boxed from a parked pool gets one
+`estimate.enabled`, a car, truck or bus with a detector box gets one
 estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
@@ -115,6 +115,17 @@ once, everything that measured it.
   rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
   class with under 300 usable images has no radius, and its outlines aren't
   used.
+- **Parked.** A track tracking calls parked is the same estimate with one pose
+  for every frame and no motion. As the ego passes, the returns show one side
+  and then another; that drift is each face's own error, not a path. It starts
+  from the middle of the detector's boxes: a box fit to the pooled returns can
+  be a quarter turn off.
+- **Whose returns.** A return another track's masks claim in the same frame is
+  not the track's, here and in the parked pool above, nor is one Step B found
+  moving a parked track's: a cyclist riding past stretched a parked car's box
+  by 1.9 m on a synthetic scene.
+- **Bottoms.** A frame's own bottom counts only where ground was measured under
+  its box; elsewhere it is the grid repeating a distant cell.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
   the steps above, which also give the front.
@@ -126,8 +137,8 @@ once, everything that measured it.
   disagree about it, and the motion's by expectation-maximization. The
   outlines, a third opinion, say whose error the disagreement is (on the July 7
   drive the returns' for 90-95% of it); without enough of them it is split
-  evenly. A scale too few frames measure keeps the July 7 drive's
-  (`noise.START`).
+  evenly. A scale too few frames measure keeps that of the July 7 drive's
+  chunks 0004 and 0006 (`noise.START`).
 - **Who gets it.** A track with at least one detector box; without one there
   is no second source to weigh the returns against, and the steps above stay.
   Frames without returns, or without a detector box, are fine. Pedestrians and
@@ -135,10 +146,11 @@ once, everything that measured it.
   better, and there are too few two-wheelers to measure.
 
 It needs a `tracks.parquet` that carries detector boxes and stops on an older
-one. It is off because it isn't better everywhere: IoU ≥ 0.5 improves, IoU ≥
-0.7 gets worse, mostly past 30 m
-([measurements](../../docs/label_refinement_measurements.md), "Whole-track
-estimate").
+one. On the labelled WATO chunk slow and parked cars gain 31 points at IoU 0.5
+and fast ones neither gain nor lose. At IoU 0.7 fast cars score lower against
+the hand labels, whose cars are 0.3 m shorter than the real models
+([measurements](../../docs/label_refinement_measurements.md), "Slow and parked
+cars"). It is off in the nuScenes profile, which runs no detector.
 
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.

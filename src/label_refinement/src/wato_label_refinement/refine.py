@@ -22,8 +22,8 @@ stacked: 3DAL found aligning a mover's points by its noisy boxes hurt. A box's
 bottom is the ground's height where a ground return was measured under it, else
 the track's own (_bottoms).
 
-With config estimate.enabled, estimate.py's one estimate per track starts from
-these boxes and replaces them for the tracks not boxed from a parked pool.
+With config estimate.enabled, estimate.py's one estimate per track replaces
+these boxes for every track with a detector box; a mover's starts from them.
 
 With the opt-in size gate (config size_gate), both take a track's shape
 only from frames whose box passes OpenBox's too-large gate for the track's

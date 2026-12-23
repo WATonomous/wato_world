@@ -18,7 +18,9 @@ def test_wato_profile_is_the_default_with_the_rigs_canonical_lidar():
     default = load_config(str(CONFIG_DIR / "label_refinement.yaml"))
     wato = load_config(str(CONFIG_DIR / "label_refinement.wato.yaml"))
     assert wato.frames.canonical_lidar == "lidar_cc"
-    assert wato.model_copy(update={"frames": default.frames}) == default
+    assert wato.estimate.enabled and not default.estimate.enabled
+    same = {"frames": default.frames, "estimate": default.estimate}
+    assert wato.model_copy(update=same) == default
     assert default == ComponentConfig()
 
 
