@@ -194,7 +194,7 @@ class FilterConfig(BaseModel):
 class ConfirmationConfig(BaseModel):
     """MS3D++'s retroactive object labelling (Tsai et al. 2023, code defaults
     in docs/MS3D_PARAMETERS.md, TRACK_FILTERING): a track becomes a label only
-    with enough confident instants (detections.Detection.confident: LiDAR
+    with enough confirming instants (detections.Detection.confirming: LiDAR
     evidence the object exists), and then keeps its whole life. Counted over
     the linked track, one frame per instant. A vehicle track shorter than
     motion.min_frames is "unknown" and needs min_confident_vehicle, so with

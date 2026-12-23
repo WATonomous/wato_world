@@ -97,6 +97,7 @@ def _chunk() -> list[pr.Proposal]:
             lift_confidence=0.8,
             lift_seed_point_count=80,
             lidar_verified=True,
+            mask_agrees=False,
         ),
         _proposal(
             proposal_id="fused-0",
@@ -126,13 +127,34 @@ def test_record_tracks_the_row_schema():
     assert set(PROPOSAL_SCHEMA.names) == set(ProposalRow.model_fields)
 
 
-@pytest.mark.parametrize("column", ["lift_seed_point_count", "lidar_verified"])
-def test_legacy_proposals_without_an_optional_column_remain_readable(column):
+@pytest.mark.parametrize(
+    "columns",
+    [["lift_seed_point_count"], ["mask_agrees"], ["lidar_verified", "mask_agrees"]],
+)
+def test_legacy_proposals_without_an_optional_column_remain_readable(columns):
     pr.write(BAG, CHUNK, _chunk())
     uri = proposals_path(BAG, CHUNK)
-    old_schema = PROPOSAL_SCHEMA.remove(PROPOSAL_SCHEMA.get_field_index(column))
+    old_schema = PROPOSAL_SCHEMA
+    for c in columns:
+        old_schema = old_schema.remove(old_schema.get_field_index(c))
     write_table(read_rows(uri), old_schema, uri)
-    assert all(getattr(p, column) is None for p in pr.read(BAG, CHUNK))
+    assert all(getattr(p, c) is None for p in pr.read(BAG, CHUNK) for c in columns)
+
+
+@pytest.mark.parametrize("proposal_id", ["mos-4", "lifted-0"])
+def test_mask_agrees_needs_a_verified_segment(proposal_id):
+    proposals = [
+        dataclasses.replace(
+            p,
+            mask_agrees=True,
+            lidar_verified=False if p.provenance == "lifted" else None,
+        )
+        if p.proposal_id == proposal_id
+        else p
+        for p in _chunk()
+    ]
+    with pytest.raises(ValueError, match="verified lifted row carries mask_agrees"):
+        pr.write(BAG, CHUNK, proposals)
 
 
 @pytest.mark.parametrize("proposal_id", ["mos-4", "fused-0"])

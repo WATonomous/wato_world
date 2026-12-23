@@ -307,6 +307,11 @@ def _object_rows(chunk_id, objects, frames=range(N)):
                         cls=o["cls"],
                         lift_confidence=0.9,
                         lidar_verified=None if verified is None else k in verified,
+                        mask_agrees=(
+                            k not in o.get("disagrees", ())
+                            if verified and k in verified
+                            else None
+                        ),
                     )
                 )
             rows.append(
@@ -372,6 +377,20 @@ def test_a_parked_vehicle_needs_three_confident_instants(n_verified, kept):
     assert sorted(f.sweep_id for f in frames if f.confident) == (
         list(range(n_verified)) if kept else []
     )
+
+
+@pytest.mark.parametrize("n_agree, kept", [(2, False), (3, True)])
+def test_a_frame_boxed_on_what_the_mask_does_not_show_confirms_nothing(n_agree, kept):
+    """A hedge in front of a car is a distinct segment in every frame."""
+    _object_rows("0000", [_parked() | dict(disagrees=range(n_agree, N))])
+    _index((1_000, 1_600, 1_000, 1_600))
+    run(_confirming(), bag_id=BAG)
+    row = _judged()[("car", "parked")]
+    assert (row["n_confident"], row["n_confirming"]) == (N, n_agree)
+    assert row["n_mask_disagrees"] == N - n_agree
+    # Once confirmed, every verified frame still gives geometry.
+    frames, _ = tracks.read(BAG)
+    assert [f.confident for f in frames] == ([True] * N if kept else [])
 
 
 @pytest.mark.parametrize("n_verified, kept", [(6, False), (7, True)])

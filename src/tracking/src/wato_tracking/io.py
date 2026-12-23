@@ -29,7 +29,7 @@ from wato_tracking.detections import FUSION_DETECTOR
 
 # Every track that reached its summary, with the evidence its verdict rests
 # on: kept, short_weak (the short-and-weak filter) or unconfirmed (too few
-# confident instants, or more likely no object: existence.py). Component-local
+# confirming instants, or more likely no object: existence.py). Component-local
 # diagnostics, like proposal_generation's proposal_refinement.parquet; no other
 # component reads it.
 KEPT = "kept"
@@ -51,12 +51,17 @@ CONFIRMATION_SCHEMA = pa.schema(
         pa.field("last_timestamp_ns", pa.int64()),
         pa.field("n_strong", pa.int64()),
         pa.field("n_confident", pa.int64()),
+        # The confident instants whose mask doesn't show something else: what
+        # confirmation counts.
+        pa.field("n_confirming", pa.int64()),
         # What made its instants confident (one instant can count in several).
         pa.field("n_lidar_mos", pa.int64()),
         pa.field("n_lift_verified", pa.int64()),
         pa.field("n_lift_unverified", pa.int64()),
+        # Verified lifts whose mask shows something else (mask_agrees).
+        pa.field("n_mask_disagrees", pa.int64()),
         pa.field("n_detector_only", pa.int64()),
-        # Confident instants it needs; null with confirmation off.
+        # Confirming instants it needs; null with confirmation off.
         pa.field("n_required", pa.int64()),
         # existence.py's log-odds that it is an object; null when not asked.
         pa.field("existence_log_odds", pa.float64()),

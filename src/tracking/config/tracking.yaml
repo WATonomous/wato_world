@@ -54,8 +54,8 @@ tracking:
     min_strong: 1
 
   # MS3D++ retroactive labelling: a track is a label only with this many
-  # confident instants (LiDAR evidence: Step F motion, a lift a LiDAR segment
-  # backs, a detector-only box sure enough to start a track), then keeps its
+  # confirming instants (LiDAR evidence: Step F motion, a lift a LiDAR segment
+  # backs and whose mask shows that segment, a detector-only box sure enough to start a track), then keeps its
   # whole life. MS3D++'s code defaults (TRACK_FILTERING); its static-pedestrian
   # exclusion is left out (it dropped 31 true standing pedestrians on
   # nuScenes). Vehicle tracks under motion.min_frames (7) instants are

@@ -14,7 +14,10 @@ from wato_proposal_generation.viz.camera import write_camera
 
 from ._staging import BAG, CHUNK, N_FRAMES, stage_chunk
 
-CFG = ComponentConfig(frames=FramesConfig(canonical_lidar="lidar_cc"))
+CFG = ComponentConfig(
+    frames=FramesConfig(canonical_lidar="lidar_cc"),
+    lifted={"verification": {"min_mask_iou": None}},
+)
 
 
 @pytest.fixture(autouse=True)

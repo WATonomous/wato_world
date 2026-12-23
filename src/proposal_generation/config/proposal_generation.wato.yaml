@@ -40,6 +40,11 @@ proposal_generation:
       enabled: true
       min_iou: 0.5          # SAL App. A.1: best-IoU scan cluster, strictly above
       min_containment: 0.8  # FGR Sec. 3.1 theta_seg: share inside the 2D box frustum
+      # The other half (sight.py): seen by the camera, the lifted box matches
+      # its mask's rectangle at an IoU above this, or the detector's box that
+      # does holds its returns. A hedge in front of a parked car fits inside
+      # the car's mask but isn't its shape. null: not asked, no mask is read.
+      min_mask_iou: 0.5
       # CPD's multi-frame clustering: also cluster the static returns of the 5
       # frames before and after (CPD's n); judged on the frame's rows. A hedge
       # or sign in front of a parked car no longer verifies as the car
