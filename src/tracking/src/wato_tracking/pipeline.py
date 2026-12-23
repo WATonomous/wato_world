@@ -2,7 +2,8 @@
 
 1. Per chunk: its fused proposals as per-frame detections (detections.py),
    tracks over them (tracker.py), and the tracks that never exist at once
-   fused where they are one object (relink.py), named "<chunk_id>-<n>". With
+   fused where they are one object (relink.py), the frames they missed filled
+   with the detector's low-scored boxes (gaps.py), named "<chunk_id>-<n>". With
    `appearance` on, both also read perception_2d's masklet descriptors
    (appearance.py), under one threshold calibrated over the bag.
 2. Each chunk's tracks linked to the next chunk's across the span they share
@@ -11,8 +12,10 @@
 3. Per track, over one observation per instant (the owning chunk's where both
    saw it): class, parked / moving / unknown, kept or dropped (summary.py):
    short and weak, or, with `confirmation`, too few confident instants
-   (MS3D++'s retroactive labelling). A track with no owned frame is dropped
-   too: the chunks that label its instants didn't see it.
+   (MS3D++'s retroactive labelling), or, for vehicles with `existence`, more
+   likely no object than one on all of its evidence (existence.py). A track
+   with no owned frame is dropped too: the chunks that label its instants
+   didn't see it.
 4. Every kept track's frames from every chunk, `owned` set on those in their
    chunk's own half of each shared span (wato_common.chunk_spans).
 Then track_confirmation.parquet (every judged track's evidence and verdict,
@@ -25,6 +28,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from typing import Optional
 
 from wato_common import chunk_spans
@@ -40,8 +47,19 @@ from wato_common.artifact_store import (
     tracks_path,
 )
 from wato_common.artifacts import ArtifactFormatError, proposals, tracks
+from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
-from wato_tracking import appearance, detections, io, relink, stitch, summary, tracker
+from wato_tracking import (
+    appearance,
+    detections,
+    existence,
+    gaps,
+    io,
+    relink,
+    stitch,
+    summary,
+    tracker,
+)
 from wato_tracking.appearance import Calibration, MemberCost
 from wato_tracking.config import ComponentConfig
 from wato_tracking.tracker import Observation
@@ -89,6 +107,8 @@ def track_chunk(
             cfg.association.max_centre_dist_m,
             member_cost if cfg.appearance.relink else None,
         )
+    if cfg.gaps.enabled:
+        out = gaps.fill(out, rows, cfg.gaps, cfg.association, cfg.duplicates)
     log.info("chunk %s: %d frames, %d tracks", chunk_id, len(det_frames), len(out))
     return out
 
@@ -137,12 +157,94 @@ def _frame(
     )
 
 
+def _frame_files(bag_id: str, chunk_id: str) -> dict[int, tuple[str, ...]]:
+    """The world sweeps of each of the chunk's frames with a fused row, by its
+    reference time."""
+    sweeps = ProcessedSweeps.load(bag_id, chunk_id)
+    out = {}
+    for p in proposals.fused(io.load_proposals(bag_id, chunk_id)):
+        if p.reference_timestamp_ns not in out:
+            metas = [sweeps.get(s) for s in p.sweep_ids]
+            out[p.reference_timestamp_ns] = tuple(
+                m.world_path for m in metas if m is not None
+            )
+    return out
+
+
+def _existence(
+    cfg: ComponentConfig,
+    bag_id: str,
+    judged: dict[str, tuple[TrackSummary, dict[str, list[Observation]]]],
+    windows: dict[str, tuple[float, float]],
+) -> dict[str, float]:
+    """{track: its log-odds of being an object} (existence.py) of the vehicle
+    tracks; empty when there are too few to tell. judged: each track's summary
+    and its observations by chunk."""
+    vehicles = {
+        t: x for t, x in judged.items() if x[0].cls in cfg.confirmation.vehicle_classes
+    }
+    if len(vehicles) < cfg.existence.min_tracks:
+        log.warning(
+            "existence: %d vehicle tracks are too few to measure from (%d); "
+            "confirmation decides",
+            len(vehicles),
+            cfg.existence.min_tracks,
+        )
+        return {}
+    files = {
+        cid: _frame_files(bag_id, cid)
+        for cid in {c for _, by_chunk in vehicles.values() for c in by_chunk}
+    }
+    seen, owner = [], []
+    for tid, (_, by_chunk) in vehicles.items():
+        at: dict[int, tuple] = {}
+        for cid, obs in by_chunk.items():
+            have = {o.frame.t_ns: o.det for o in obs}
+            for t, paths in files[cid].items():
+                if not obs[0].frame.t_ns <= t <= obs[-1].frame.t_ns:
+                    continue
+                d = have.get(t)
+                # An instant two chunks share: the one with a box, else the
+                # chunk that labels it.
+                rank = (d is not None, windows[cid][0] <= t < windows[cid][1])
+                if t in at and at[t][0] >= rank:
+                    continue
+                at[t] = (
+                    rank,
+                    (
+                        gaps.between(obs, t),
+                        d.detector_score if d else None,
+                        d.lift_verified if d else None,
+                        bool(d and d.has_lidar_mos),
+                        paths,
+                    ),
+                )
+        for t in sorted(at):
+            seen.append(at[t][1])
+            owner.append(tid)
+    with ProcessPoolExecutor(
+        cfg.existence.workers or max(1, (os.cpu_count() or 2) // 2),
+        multiprocessing.get_context("spawn"),
+    ) as pool:
+        found = existence.instants(seen, partial(pool.map, chunksize=8))
+    lines: dict[str, list[existence.Instant]] = {t: [] for t in vehicles}
+    for tid, i in zip(owner, found):
+        lines[tid].append(i)
+    verdicts = existence.judge(
+        list(lines.values()),
+        [summary.confirmed(s, cfg.confirmation) for s, _ in vehicles.values()],
+    )
+    return dict(zip(lines, verdicts.log_odds.tolist()))
+
+
 def link_and_summarize(
     cfg: ComponentConfig,
+    bag_id: str,
     index: list[dict],
     per_chunk: dict[str, list[list[Observation]]],
-) -> tuple[list[TrackFrame], list[TrackSummary]]:
-    """Every chunk's tracks (per_chunk, by chunk_id) as the bag's tracks."""
+) -> tuple[list[TrackFrame], list[TrackSummary], list[dict]]:
+    """Every chunk's tracks (per_chunk, by chunk_id) as the bag's tracks, and
+    what each was judged on."""
     order = [r["chunk_id"] for r in sorted(index, key=lambda r: r["t_start_ns"])]
     windows = chunk_spans.owned_windows(index)
     obs_of: dict[str, tuple[str, list[Observation]]] = {}
@@ -162,6 +264,7 @@ def link_and_summarize(
     frames: list[TrackFrame] = []
     summaries: list[TrackSummary] = []
     judged: list[dict] = []
+    whole: dict[str, tuple] = {}
     n_weak = n_unconfirmed = n_unowned = n_linked = 0
     confirming = cfg.confirmation.enabled
     for chain in joined:
@@ -177,15 +280,34 @@ def link_and_summarize(
             continue
         line = [obs_at[(f.chunk_id, f.sweep_id)] for f in tracks.per_instant(rows)]
         s = summary.summarize(tid, line, cfg.motion)
+        whole[tid] = (s, chain, line, rows)
+    odds = (
+        _existence(
+            cfg,
+            bag_id,
+            {
+                tid: (s, dict(obs_of[m.track_id] for m in chain))
+                for tid, (s, chain, _, _) in whole.items()
+            },
+            windows,
+        )
+        if cfg.existence.enabled
+        else {}
+    )
+    for tid, (s, chain, line, rows) in whole.items():
+        if tid in odds:
+            real = odds[tid] > 0
+        else:
+            real = not confirming or summary.confirmed(s, cfg.confirmation)
         if not summary.keep(s, cfg.filter):
             decision = io.SHORT_WEAK
             n_weak += 1
-        elif confirming and not summary.confirmed(s, cfg.confirmation):
+        elif not real:
             decision = io.UNCONFIRMED
             n_unconfirmed += 1
         else:
             decision = io.KEPT
-        judged.append(_judgement(s, chain, line, decision, cfg))
+        judged.append(_judgement(s, chain, line, decision, cfg, odds.get(tid)))
         if decision != io.KEPT:
             continue
         n_linked += len(chain) > 1
@@ -213,6 +335,7 @@ def _judgement(
     line: list[Observation],
     decision: str,
     cfg: ComponentConfig,
+    log_odds: Optional[float],
 ) -> dict:
     """The track's row of track_confirmation.parquet."""
     dets = [o.det for o in line]
@@ -237,6 +360,7 @@ def _judgement(
             if cfg.confirmation.enabled
             else None
         ),
+        existence_log_odds=log_odds,
         decision=decision,
     )
 
@@ -260,6 +384,15 @@ def _write_chunk_manifest(
                 "chunks_index": chunks_index_path(bag_id),
                 "manifest_proposal_generation": (
                     f"{root}/{common_manifest.component_manifest_name('proposal_generation')}"
+                ),
+                **(
+                    {
+                        "manifest_lidar_preprocessing": (
+                            f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+                        )
+                    }
+                    if cfg.existence.enabled
+                    else {}
                 ),
                 **(
                     {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
@@ -314,7 +447,7 @@ def run(
     per_chunk = {
         cid: track_chunk(cfg, bag_id, cid, costs.get(cid)) for cid in chunk_ids
     }
-    frames, summaries, judged = link_and_summarize(cfg, index, per_chunk)
+    frames, summaries, judged = link_and_summarize(cfg, bag_id, index, per_chunk)
     # tracks.parquet is the completion marker: diagnostics come first.
     io.write_confirmation(bag_id, judged)
     tracks.write(bag_id, frames, summaries)

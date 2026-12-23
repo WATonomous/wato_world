@@ -217,6 +217,32 @@ class ConfirmationConfig(BaseModel):
     vehicle_classes: tuple[str, ...] = ("car", "truck", "bus")
 
 
+class GapsConfig(BaseModel):
+    """Low-scored detector boxes fill the frames a track missed (gaps.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # Non-ground returns in the box: proposal_generation's
+    # fusion_detector.unmatched_min_points, for the same reason.
+    min_points: int = Field(default=5, ge=0)
+
+
+class ExistenceConfig(BaseModel):
+    """Vehicle tracks are judged on all of their evidence, for and against,
+    in place of `confirmation`'s count (existence.py). The witnesses' rates
+    are measured on the recording itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # Fewer vehicle tracks than this (kept or not) can't tell the rates:
+    # `confirmation` decides.
+    min_tracks: int = Field(default=200, ge=2)
+    # Processes reading sweeps; null: half the cores.
+    workers: Optional[int] = Field(default=None, ge=1)
+
+
 class StitchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -244,6 +270,8 @@ class ComponentConfig(BaseModel):
     motion: MotionConfig = Field(default_factory=MotionConfig)
     filter: FilterConfig = Field(default_factory=FilterConfig)
     confirmation: ConfirmationConfig = Field(default_factory=ConfirmationConfig)
+    gaps: GapsConfig = Field(default_factory=GapsConfig)
+    existence: ExistenceConfig = Field(default_factory=ExistenceConfig)
     stitch: StitchConfig = Field(default_factory=StitchConfig)
 
 
