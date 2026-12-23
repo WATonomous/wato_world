@@ -220,11 +220,71 @@ the curve than from halving:
 | 0.3 | 62.1 | 67.3, +5.2 [+2.5, +7.9] | 60.6, −1.5 [−5.8, +2.6] |
 | 1.0 | 74.0 | 81.1, +7.2 [+4.3, +11.0] | 81.8, +7.9 [+4.8, +12.0] |
 
-**What got worse.** Boxes grow. Against the published sizes of 28 of the cars,
-width goes from 0.04 to 0.17 m too wide and length from 0.12 m short to 0.10 m
-long (mean absolute length error 0.19 → 0.18 m). That costs what better
-detection gains at IoU 0.7. On nuScenes itself the detector's boxes are as wide
-as the labels, so something in the WATO input still differs.
+**Boxes grow.** Against the published sizes of 28 of the cars, width goes from
+0.04 to 0.17 m too wide and length from 0.12 m short to 0.10 m long (mean
+absolute length error 0.19 → 0.18 m). About 0.15 m of the width is what
+the detector was taught. nuScenes' own labels are wider than the cars: their mean
+car is 4.63 × 1.97 m, where a line through the 28 published sizes puts a 4.63 m
+car at 1.82 m. Without labels, how far the visible side of a car box stands
+outside the car's own returns, under 30 m:
+
+| | side outside the returns |
+|---|---|
+| the detector on nuScenes | 0.09 m |
+| nuScenes' labels, 1100 / 0061 | 0.11 / 0.30 m |
+| July 7, unchanged | 0.07-0.09 m |
+| July 7, mapped | 0.10-0.13 m |
+
+**In the final labels it is a trade** (chunk 0005 to the end of
+label_refinement, whole-track estimate on, 5,804 vehicle boxes, 95 % intervals
+paired by car):
+
+| | unchanged | halved | mapped |
+|---|---|---|---|
+| found | 89.1 | 90.4, +1.3 [+0.3, +3.1] | 91.2, +2.1 [+0.7, +4.1] |
+| found, under 0.5 m/s | 80.6 | 86.1, +5.5 [0.0, +17.1] | 90.3, +9.7 [+2.3, +22.9] |
+| IoU ≥ 0.5 | 78.4 | 79.8, +1.4 [0.0, +3.3] | 79.2, +0.8 [−0.9, +3.0] |
+| IoU ≥ 0.5, under 0.5 m/s | 74.1 | 81.2, +7.2 [+1.0, +17.4] | 82.6, +8.6 [+1.3, +18.4] |
+| IoU ≥ 0.7 | 33.8 | 30.9, −2.9 [−6.1, 0.0] | 29.2, −4.7 [−8.0, −1.3] |
+
+How much is lost at 0.7 depends on which truth the boxes are held against. The
+hand labels are about 0.3 m short and 7-14 cm wide, and began as drafts made
+from unchanged brightness:
+
+| unchanged → mapped | IoU ≥ 0.7 | mean IoU, a miss = 0 |
+|---|---|---|
+| labels as drawn | −4.7 [−8.0, −1.3] | |
+| bottoms on the measured road | −2.0 [−7.5, +4.9] | 0.600 → 0.604 |
+| published length, label's width | −2.2 [−5.5, +1.3] | 0.700 → 0.706 |
+| published sizes, near end kept, width centred | −3.8 [−7.0, −0.4] | 0.717 → 0.708 |
+
+Per car, the mean length error halves (0.16 → 0.08 m) and the width error
+doubles (0.05 → 0.10 m); centres sit about 5 cm further from the car. ID
+switches 14 → 19. Unmatched boxes 822 → 946: the eight largest groups of new
+ones, looked at in the images, are all real cars the labels lack.
+
+**People get weaker.** Where a mask was lifted to a pedestrian on July 7's
+`0004`-`0006` (898 boxes), the detector's mean score there goes 0.253 → 0.239
+halved → 0.220 mapped, and the share at 0.3 or more 44.0 → 39.5 %
+(−4.5 [−11.3, +1.8]). The final labels lose one of eight pedestrian tracks, a
+weak one of 71 boxes, 52 of them unverified lifts.
+
+**It holds on another date.** The curve as fit, nothing refit, on 40 s of
+driving from April 6, three months before:
+
+| road patches, far reading ÷ near reading | 13-17 m | 17-22 | 22-28 | 28-36 | 36-45 | 45-54 |
+|---|---|---|---|---|---|---|
+| near 12-27: HDL-32E | 0.50 | 0.29 | 0.31 | 0.31 | 0.45 | 0.76 |
+| July 7, unchanged → mapped | 1.80 → 0.69 | 1.85 → 0.35 | 1.62 → 0.32 | 1.67 → 0.35 | 1.43 → 0.58 | 1.58 → 0.77 |
+| April 6, unchanged → mapped | 2.25 → 0.83 | 2.56 → 0.44 | 2.30 → 0.46 | 2.25 → 0.53 | 1.88 → 0.78 | 1.69 → 0.83 |
+| near 27-47: HDL-32E | 0.64 | 0.30 | 0.26 | 0.33 | 0.43 | 0.48 |
+| July 7, unchanged → mapped | 1.79 → 0.74 | 1.63 → 0.54 | 1.43 → 0.29 | 1.32 → 0.36 | 1.12 → 0.46 | 0.86 → 0.46 |
+| April 6, unchanged → mapped | 1.41 → 0.50 | 1.45 → 0.26 | 1.31 → 0.25 | 1.11 → 0.26 | 1.01 → 0.41 | 0.90 → 0.47 |
+
+Over all 24 cells of near reading × distance the April road is 3.4 × off the
+HDL-32E unchanged and 1.4 × mapped, with no overall bias (× 1.03) and 2 cells
+worse; July 7 goes 3.1 → 1.2. Upright surfaces are untested there: only one
+cell has enough patches (1.8 → 1.4). Any other date is untested too.
 
 **The VLS-128's curve is not used.** Its 7-28 m readings are already near the
 HDL-32E's, and mapping makes them half as bright. There are no labels for that
