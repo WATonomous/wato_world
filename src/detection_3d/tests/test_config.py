@@ -41,6 +41,17 @@ def test_wato_profile_is_the_default_with_the_rigs_lidar_frame_and_cameras():
     assert wato == default
 
 
+def test_wato_vls128_profile_is_the_wato_profile_with_one_sweep():
+    """One VLS-128 sweep (~177k points in the voxel box) already fills what ten
+    VLP-32C sweeps did and a second would pass the engine's 300k point budget."""
+    wato = load_config(str(CONFIG_DIR / "detection_3d.wato.yaml")).model_dump()
+    vls = load_config(str(CONFIG_DIR / "detection_3d.wato_vls128.yaml")).model_dump()
+    assert wato["points"]["past_sweeps"] == 9
+    assert vls["points"]["past_sweeps"] == 0
+    wato["points"]["past_sweeps"] = 0
+    assert vls == wato
+
+
 def test_every_model_file_is_pinned():
     with pytest.raises(ValidationError, match="must pin"):
         ComponentConfig.model_validate(

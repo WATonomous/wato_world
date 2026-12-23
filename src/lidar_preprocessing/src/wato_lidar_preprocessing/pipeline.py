@@ -45,6 +45,9 @@ from wato_lidar_preprocessing import (
     iwu as iwu_step,
     motion_proposals,
 )
+from wato_lidar_preprocessing.classify.log_odds import (
+    set_threads as set_classify_threads,
+)
 from wato_lidar_preprocessing.config import ComponentConfig
 from wato_lidar_preprocessing.reduce import reduce_static_map
 
@@ -157,6 +160,12 @@ def _write_chunk_manifest(
         log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
 
 
+def _classify_threads(n_procs: int) -> int:
+    """Ray-traversal threads per process: the CPUs shared among the chunks
+    classified at once."""
+    return max(1, (os.cpu_count() or 1) // max(1, n_procs))
+
+
 def _process_one_chunk(
     cfg: ComponentConfig,
     bag_id: str,
@@ -234,6 +243,7 @@ def _run_classify_pass2(
     failures: list[tuple[str, str]] = []
 
     if workers <= 1:
+        set_classify_threads(_classify_threads(1))
         # Build the KDTree once and reuse across chunks in this process.
         prior = classify.GlobalMapPrior.from_npz(
             global_map_path,
@@ -259,7 +269,11 @@ def _run_classify_pass2(
             global_map_path=global_map_path,
         )
         log.info("pass 2: running %d chunks across %d workers", n_total, workers)
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            initializer=set_classify_threads,
+            initargs=(_classify_threads(min(workers, n_total)),),
+        ) as pool:
             futs = {
                 pool.submit(worker, r["chunk_id"]): r["chunk_id"] for r in chunk_rows
             }
@@ -350,6 +364,7 @@ def run(
     failures: list[tuple[str, str]] = []
 
     if workers <= 1:
+        set_classify_threads(_classify_threads(1))
         for cid in pending:
             _, ok, err = _process_one_chunk(cfg, bag_id, cid, config_path)
             if ok:
@@ -357,8 +372,18 @@ def run(
             else:
                 failures.append((cid, err))
     else:
-        log.info("running %d chunks across %d workers", n_total, workers)
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        threads = _classify_threads(min(workers, n_total))
+        log.info(
+            "running %d chunks across %d workers, %d classify threads each",
+            n_total,
+            workers,
+            threads,
+        )
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            initializer=set_classify_threads,
+            initargs=(threads,),
+        ) as pool:
             futures = {
                 pool.submit(_process_one_chunk, cfg, bag_id, cid, config_path): cid
                 for cid in pending

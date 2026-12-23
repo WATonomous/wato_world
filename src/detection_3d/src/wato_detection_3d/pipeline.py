@@ -23,7 +23,8 @@ import json
 import logging
 import os
 from collections import Counter, OrderedDict
-from typing import Callable, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 
@@ -99,6 +100,41 @@ class _Images:
         return best
 
 
+class _BandedImages:
+    """Each frame's camera images as the model takes them
+    (inputs.load_band_image), decoded on a thread pool and kept while a later
+    frame may pair with the same image (LiDAR frames outnumber camera images,
+    so most images feed two frames)."""
+
+    def __init__(self, calib: Calibration, cfg: ComponentConfig):
+        self._calib = calib
+        self._cfg = cfg
+        self._keep = 3 * max(1, len(cfg.cameras))
+        self._cache: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._pool = ThreadPoolExecutor(max_workers=max(1, len(cfg.cameras)))
+
+    def get(self, frames: Sequence[CameraFrame]) -> list[tuple[np.ndarray, np.ndarray]]:
+        todo = {
+            f.image_path: self._pool.submit(
+                inputs.load_band_image, f, self._calib, self._cfg
+            )
+            for f in frames
+            if f.image_path not in self._cache
+        }
+        for path, fut in todo.items():
+            self._cache[path] = fut.result()
+        out = []
+        for f in frames:
+            self._cache.move_to_end(f.image_path)
+            out.append(self._cache[f.image_path])
+        while len(self._cache) > self._keep:
+            self._cache.popitem(last=False)
+        return out
+
+    def close(self) -> None:
+        self._pool.shutdown()
+
+
 def _skipped(frame: Frame, status: str, detail: str) -> DetectorFrame:
     return DetectorFrame(
         sweep_id=frame.reference_sweep_id,
@@ -120,6 +156,7 @@ def run_frame(
     sweeps: ProcessedSweeps,
     world: _Sweeps,
     history: dict[str, list[tuple[int, int]]],
+    banded: Optional[_BandedImages] = None,
 ) -> tuple[DetectorFrame, list[Detection3D]]:
     t_ref = frame.reference_timestamp_ns
     ref_meta = sweeps.get(frame.reference_sweep_id)
@@ -145,8 +182,13 @@ def run_frame(
     missing = [c for c, f in by_cam.items() if f is None]
     if missing:
         return _skipped(frame, detections_3d.MISSING_CAMERA, ",".join(missing)), []
+    cam_frames = [by_cam[c] for c in cfg.cameras]
     cameras = inputs.camera_inputs(
-        [by_cam[c] for c in cfg.cameras], calib, model_T_world, cfg
+        cam_frames,
+        calib,
+        model_T_world,
+        cfg,
+        banded=banded.get(cam_frames) if banded is not None else None,
     )
 
     lidars = cfg.points.lidars or [anchor]
@@ -257,23 +299,28 @@ def process_chunk(
     for h in history.values():
         h.sort()
     world = _Sweeps(sweeps)
+    banded = _BandedImages(calib, cfg)
 
     rows: list[DetectorFrame] = []
     dets: list[Detection3D] = []
-    for frame in frames:
-        row, frame_dets = run_frame(
-            cfg,
-            frame,
-            detector=detector,
-            calib=calib,
-            poses=poses,
-            images=images,
-            sweeps=sweeps,
-            world=world,
-            history=history,
-        )
-        rows.append(row)
-        dets += frame_dets
+    try:
+        for frame in frames:
+            row, frame_dets = run_frame(
+                cfg,
+                frame,
+                detector=detector,
+                calib=calib,
+                poses=poses,
+                images=images,
+                sweeps=sweeps,
+                world=world,
+                history=history,
+                banded=banded,
+            )
+            rows.append(row)
+            dets += frame_dets
+    finally:
+        banded.close()
     detections_3d.write(bag_id, chunk_id, rows, dets)
     status = Counter(r.status for r in rows)
     log.info(

@@ -20,7 +20,9 @@ max_cam_offset_ms: 60.0      # drop a (sweep, cam) row if the camera frame is
                              # WATO pano cameras run ~11.9 Hz (~84 ms spacing) and
                              # LiDAR ~19.8 Hz (~50 ms), so the nearest camera to a
                              # sweep can sit ~42 ms away — 60 ms leaves margin
-                             # without admitting a full frame of skew.
+                             # without admitting a full frame of skew. (From
+                             # 2026-11-24: 20 Hz cameras, ~9.6 Hz LiDAR, nearest
+                             # camera within ~26 ms.)
 
 # ---------------------------------------------------------------------------
 # Pose requirements — same values as ingest.yaml (README "Poses").
@@ -75,7 +77,7 @@ topics:
     # rays from one origin through a three-scanner cloud carve occupied voxels
     # and leak static structure into dynamic_map.npz. Grouping sweeps into
     # frames is lidar_preprocessing's frame_sync (canonical_lidar: lidar_cc).
-    lidar_cc: /lidar_cc/velodyne_points   # centre VLP-32C (canonical)
+    lidar_cc: /lidar_cc/velodyne_points   # centre scanner (canonical): VLP-32C, VLS-128 from 2026-11-24
   # Pose: eidos LISO odometry — child=base_footprint, one pose per
   # GICP-matched lidar_cc scan, stamped at the scan (so a bag that dropped
   # scans can fail the density check). The incremental stream, in the odom

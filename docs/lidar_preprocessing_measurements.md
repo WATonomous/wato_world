@@ -171,6 +171,119 @@ near-road cell.
   array position wasn't done because nuScenes clouds are ordered differently
   (their last points wrap past the start angle) and it is unverified there.
 
+## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
+
+The car's `lidar_cc` changed from a VLP-32C to a Velodyne VLS-128 on
+2026-11-24 (`model: VLS128`, `rpm: 600` in wato_monorepo
+`velodyne_lidar_config.yaml`). Measured on the raw clouds of that recording
+(218 s, 2,102 clouds at ~9.6 Hz) for the `vls128` sensor profile:
+
+- **Cloud**: organized 128 channels × 1,878 firings (240,384 points), ~214k
+  finite (the rest NaN); ~177k of them (max 190k, 10 clouds sampled) inside
+  BEVFusion's voxel box. A VLP-32C cloud is 32 × 912 = 29,184 points, 23.7k
+  finite: 9× the finite points per cloud at half the rate.
+- **Channels**: the median elevation of all 126 channels with enough returns in
+  a cloud matches the driver's `VLS128.yaml` within 0.1°, −25.00° to +15.00°;
+  `ring` ranks them by elevation. The step is non-linear: 91 of the 128 lie in
+  ±5° at 0.110°, 3 in −25°..−15°.
+- **Spin**: clockwise from above (azimuth falls along firing order).
+- **Timing**: azimuth against per-point `time` gives 3601 °/s (600 rpm, a
+  99.97 ms rotation), but each cloud holds 373° (103.6 ms) and clouds arrive
+  every 103.81 ms (99.0–108.7), so consecutive clouds meet end to end. 103.81 ms
+  / 1,878 firings = 55.28 µs a firing sequence.
+- **Per-point `time`** is real, −0.103 to 0.000 s about the header stamp
+  (`timestamp_first_packet: false`), unlike the VLP-32C's all-zero field.
+  Deskew uses it (`time_source: point_time`); neither the azimuth synthesis nor
+  `header_stamp_at` applies.
+- **Returns**: range p50 23 m, p95 77 m, max 248 m; 1.84 % beyond 120 m
+  (the profile's usable guard). Intensity 0–255 (p99 72).
+- **BEVFusion input**: one cloud is about the ten VLP-32C clouds the `.wato`
+  profile accumulates (~180k points) under the engine's 300k budget, and two
+  (~353k) pass it, so `detection_3d.wato_vls128.yaml` feeds one.
+
+**Multi-frame verification needs CPD's voxel sampling** (2026-11-25, this
+recording with MapAnything poses; three frames of chunk 0000,
+proposal_generation's bank and kernel, the host busy). May 30's VLP-32C bank
+at `aggregate_frames: 5` holds a median 134k points a frame (p90 173k).
+
+| `aggregate_frames` | voxel | bank points | pair list | bank + verify |
+|---|---|---:|---:|---:|
+| 0 | – | 141–151k | 0.2–0.3 GiB | 0.3–1.2 s |
+| 1 | – | 422–455k | 1.5–2.5 GiB | 2.3–5.9 s |
+| 2 | – | 703–761k | 4.2–7.0 GiB | 6.2–20 s |
+| 5 | – | 1.54–1.68M | 18.8–32.2 GiB | not run |
+| 5 | 0.1 m | 661–700k | 1.5–1.9 GiB | 3.3–4.6 s |
+
+Pooled whole at 5, proposals' first chunk swapped for 6 h on a 31 GB host
+(VmPeak 46 GB) without finishing. CPD's code voxel-samples its pooled cloud
+to 0.1 m before DBSCAN (`verification.aggregate_voxel_m`, applied to the
+neighbours' returns): 100 hypotheses verified 27 alone, 26 pooled at 2 whole
+and at 5 sampled; at 1 and 2 frames sampling changed one verdict against
+pooling whole. On May 30 (8 frames of chunks 0002 and 0005, 136 hypotheses)
+sampling changes no verdict and takes 0.1–0.2 s a frame against 0.7–1.0 s.
+
+**VLS-128 ground** (2026-11-25). The profile had the VLP-32C rig's
+Patchwork++ values, which are the car's `params.yaml` with a hardcoded
+`sensor_height`. Patchwork++ v1.0.4 (pypatchworkpp, the image's pin) ran on
+80 consecutive raw clouds each of chunks 0003 and 0005 in the sensor frame,
+one instance per set as in deskew. There is no ground truth, so these are
+physical proxies:
+- *elevated*: share of ground points ≥ 0.3 m above the lowest return of their
+  1 m cell (cells with ≥ 5 returns).
+- *steep*: share of ground points whose 16-neighbour PCA normal is steeper
+  than 60°.
+- *missed*: share of returns in flat cells (all within 0.15 m) that were left
+  non-ground.
+
+Each cell reads chunk 0003 / chunk 0005; scripts and images are in
+`data/artifacts/eval_runs/2026-11-25_size_gate/patchwork/`.
+
+| Set | elevated 12–30 m | elevated 30–60 m | steep 12–30 m | missed < 12 m | missed 12–30 m |
+|---|---|---|---|---|---|
+| VLP-32C rig (`uprightness_thr` 0.101) | 0.040 / 0.035 | 0.041 / 0.073 | 0.121 / 0.121 | 0.009 / 0.013 | 0.008 / 0.008 |
+| same, `uprightness_thr` 0.707 | 0.018 / 0.020 | 0.014 / 0.040 | 0.096 / 0.107 | 0.009 / 0.013 | 0.012 / 0.009 |
+| same, `sensor_height` 2.11 | identical to the first row | | | | |
+| Patchwork++ v1.0.4 defaults (`sensor_height` 2.11) | 0.008 / 0.017 | 0.010 / 0.030 | 0.076 / 0.083 | 0.041 / 0.025 | 0.018 / 0.012 |
+| **Patchwork `ouster128.yaml` (shipped)** | **0.011 / 0.018** | **0.010 / 0.031** | **0.084 / 0.090** | **0.008 / 0.014** | **0.013 / 0.010** |
+
+- **`uprightness_thr` 0.101 is what lets walls through.** It accepts a patch
+  tilted up to 84° as upright. Past Patchwork++'s first four rings there is no
+  height check, so building faces, poles and roof slabs up to 5 m over the
+  road were ground (`patchwork/bev_000*.png`: red, side view). Every Patchwork
+  config uses 0.707 (45°).
+- **`sensor_height` only seeds the first scan.** A-GLE replaces it with the
+  first zone's mean ground height after one scan
+  (`update_elevation_thr`). The mount is 2.11 m (`ego_T_lidar` z over
+  `base_footprint`, as the car's node reads from TF), not 1.8.
+- **Shipped: the Patchwork authors' 128-beam config.** These are the
+  `ouster128.yaml` values where Patchwork++ has the parameter: `th_seeds` 0.3,
+  `th_dist` 0.125, 2.7–80 m, `uprightness_thr` 0.707,
+  `adaptive_seed_selection_margin` −1.1. Patchwork++ v1.0.4's defaults cover
+  the vertical-plane pass it added (`th_seeds_v` 0.25, `th_dist_v` 0.1).
+- **Not the library defaults.** Patchwork++'s own defaults (HDL-64E) remove
+  slightly more false ground but leave 2.5–4 % of flat road inside 12 m
+  non-ground, against ~1 % now.
+- **RNR stays off.** Its intensity threshold (0.2) is KITTI's 0–1
+  reflectance; this scanner reports 0–226.
+- **Flat elevated planes remain ground under every set.** Past the rings of
+  interest Patchwork++ has no elevation test. The ground grid uses the first
+  zone only (now 12.36 m), so they stay out of it.
+
+**Sweep counts are times now.** Step F's `frac_persistent` window was 20
+sweeps (1 s on the 20 Hz rigs, 2.1 s on this one). It is now
+`motion_proposals.persistence_max_s` 1.0, converted with the chunk's sweep
+rate as the dynamic filter's `persistence_max_s` is. Every 20 Hz bag here
+measures 19.8–20.0 Hz, so 20 sweeps as before; this recording measures
+9.63 Hz, so 10.
+
+**Not tuned:** voxel size, dynamic filter and motion-proposal values are the
+VLP-32C rig's, and no stage's accuracy is measured on this sensor (no ground
+truth). The eidos LISO pass on this recording did not track
+(61 `liso/odometry` poses for 2,102 clouds), so it was first run on
+2026-11-25 with poses from eidos' MapAnything camera + IMU + GPS graph, its
+keyframe poses (~0.5 s apart) densified with INS attitude and velocity
+between them.
+
 ## Step B: keeping static structure out of the dynamic cloud
 
 Measured on WATO `may_30_ring_road_test_5_2`. With plain carving, chunk 0000's

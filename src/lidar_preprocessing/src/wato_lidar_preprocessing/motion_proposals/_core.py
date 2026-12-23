@@ -88,7 +88,10 @@ from wato_common.artifacts.motion_proposals import (
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import CHUNK_SUMMARY_SCHEMA, Box3D, ChunkSummaryRow
 from wato_common.tracking import MultiObjectTracker, fit_bev_box, points_in_box
-from wato_lidar_preprocessing.classify.dynamic_filter import persistence_keep
+from wato_lidar_preprocessing.classify.dynamic_filter import (
+    persistence_keep,
+    sweep_rate_hz,
+)
 from wato_lidar_preprocessing.classify.io_helpers import load_world_full
 from wato_lidar_preprocessing.classify.masking import near_ego_mask
 from wato_lidar_preprocessing.config import ComponentConfig
@@ -634,12 +637,18 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> ProposalR
 
     # frac_persistent: members in voxels occupied across many sweeps — the
     # statistic dynamic_filter gates on, as a soft feature.
-    if member_xyz and mp.persistence_max_sweeps > 0:
+    max_sweeps = int(
+        round(
+            mp.persistence_max_s
+            * sweep_rate_hz([int(r["reference_timestamp_ns"]) for r in meta_rows])
+        )
+    )
+    if member_xyz and max_sweeps > 0:
         all_xyz = np.concatenate(member_xyz)
         all_sid = np.concatenate(member_sweep)
         all_cid = np.concatenate(member_cid)
         persistent = ~persistence_keep(
-            all_xyz, all_sid, mp.persistence_voxel_m, mp.persistence_max_sweeps
+            all_xyz, all_sid, mp.persistence_voxel_m, max_sweeps
         )
         n_per = np.bincount(all_cid, minlength=len(clusters))
         n_pers = np.bincount(all_cid[persistent], minlength=len(clusters))

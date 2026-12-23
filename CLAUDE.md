@@ -117,7 +117,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
 ./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed
-./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--dry-run]
+./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
 ./watod build-base            # only when ghcr lacks the bases (first-time setup)
@@ -126,10 +126,16 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 `ACTIVE_MODULES` matches the monorepo: `"ingest:dev"`, `"all"`, `"all:dev"`, or
 a list; `:dev` = develop target with source bind-mounts.
 `watod pipeline` (`watod_scripts/watod-pipeline.sh`) runs ingest through
-label_refinement through `watod-run.sh`. Every stage skips work whose outputs
+label_refinement through `watod-run.sh`, overlapping the stages chunk by chunk
+in three lanes after ingest: lidar (Steps A–C per chunk, then the bag-level
+D–F), gpu (perception_2d then detection_3d per chunk, once its LiDAR is done)
+and labels (semantic_lifting per chunk, then proposal_generation once D–F and
+its detection are done); tracking and label_refinement follow on the bag.
+Each chunk's work is the stage's own `--chunk` run; `--sequential` restores one
+stage at a time. Every stage skips work whose outputs
 exist (ingest: each chunk's `manifest.json`; lidar_preprocessing's bag-level
-steps: outputs newer than their inputs), so `--force <stage>` re-runs that
-stage and every later one. `--profile <name>` takes each stage's
+steps: outputs newer than their inputs, so they are never forced), so
+`--force <stage>` re-runs that stage and every later one. `--profile <name>` takes each stage's
 `<stage>.<name>.yaml`, falling back to the longest existing prefix (`wato_6cam`
 → `wato`) and then `<stage>.yaml`. A stage not active as `:dev` runs its image
 as last built. Run tests with
@@ -269,7 +275,7 @@ doesn't load; the trim-bag end-to-end test skips).
   `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
   and a tracking rerun.
 - **Sensor physics lives in `sensor_model.py`** (profiles `vlp32c`, `vlp16`,
-  `hdl32e`), never in YAML. Rig geometry does live in YAML: lidar_preprocessing's
+  `hdl32e`, `vls128`), never in YAML. Rig geometry does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,
   so changing it means rerunning from lidar_preprocessing.
@@ -293,7 +299,19 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   with them (`per_lidar`: `lidar_cc` vlp32c;
   `frame_sync.canonical_lidar: lidar_cc`; `header_stamp_at: sweep_end`, from the
   car's `timestamp_first_packet: false`, since WATO Velodyne `time` fields are
-  all zero and deskew synthesizes times from azimuth). So does
+  all zero and deskew synthesizes times from azimuth). **From 2026-11-24 the
+  car's `lidar_cc` is a Velodyne VLS-128** (128 rings, 10 Hz, ~240k points a
+  cloud, real per-point `time`, 20 Hz cameras): `--profile wato_vls128` takes
+  `lidar_preprocessing.wato_vls128.yaml` (`vls128` and the Patchwork authors'
+  128-beam Patchwork++ values, `uprightness_thr` 0.707 where the car's 0.101
+  passed walls as ground; the `.wato` file otherwise, a test fails on any
+  other drift) and `detection_3d.wato_vls128.yaml` (one
+  sweep: it fills BEVFusion's 300k point budget), and `ingest.wato.yaml` and
+  every other stage's `.wato` config through the prefix fallback.
+  `docs/lidar_preprocessing_measurements.md` ("VLS-128") has what was
+  measured; the `.wato` values it inherits are unmeasured on this sensor. The
+  recording's `/tf_static` already carries `calibration_rotfix_v2`, so ingest
+  takes the bag's calibration, never `--calibration` v2. So does
   `perception_2d.wato.yaml` = `perception_2d.yaml` + the rig's per-camera
   `ego_mask` polygons (roof rack, hood, antenna; a test fails on any other
   drift): without it the rack is tracked as a truck. `./watod run perception_2d
