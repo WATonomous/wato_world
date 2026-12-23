@@ -96,7 +96,9 @@ in the image, so any change ships as a new image.
 
 ## Label another chunk
 
-Tell people first: open pages stop working.
+Tell people first: open pages stop working. The server refuses their saves and
+they say to reload; an edit made in the last second, or while the pod was down,
+isn't saved.
 
 1. `deploy/annotator/backup-labels.sh`
 2. `kubectl -n eve exec deploy/eve-annotator -c annotator -- rm /data/artifacts/.ready`

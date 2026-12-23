@@ -418,7 +418,9 @@ def test_a_v1_store_loads_unclaimed(tmp_path):
 def _app(app_login="header", roles=None):
     """An Annotator over _store() without the chunk's data."""
     app = object.__new__(server.Annotator)
-    app.data = SimpleNamespace(origin=ORIGIN, bag_id=BAG, chunk_id=CHUNK)
+    app.data = SimpleNamespace(
+        origin=ORIGIN, bag_id=BAG, chunk_id=CHUNK, version="0123abcd"
+    )
     app.path = store.store_path(BAG, CHUNK)
     app.edits = store.edits_path(BAG, CHUNK)
     if app_login == "header":
@@ -462,7 +464,7 @@ def test_server_wants_the_login_header():
 
     def call(path, who=None, body=None):
         req = urllib.request.Request(
-            base + path,
+            f"{base}{path}{'&' if '?' in path else '?'}clip={app.clip}",
             data=None if body is None else json.dumps(body).encode(),
             headers={"X-Forwarded-Email": who} if who else {},
         )
