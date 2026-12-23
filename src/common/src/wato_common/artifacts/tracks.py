@@ -21,7 +21,9 @@ owned frame per reference_timestamp_ns, and the summary's n_frames (distinct
 instants), first / last timestamps and n_confident (its confident frames, one
 per instant as per_instant picks them) match them; motion_state is one of
 MOTION_STATES. A file missing a column (one
-written before the column existed) raises with a rerun instruction.
+written before the column existed) raises with a rerun instruction, except the
+detector's box (detector_box): files written before it was carried read with
+none, and `records_detector` says so, for a consumer that needs it to refuse.
 """
 
 from __future__ import annotations
@@ -32,7 +34,8 @@ from dataclasses import asdict, dataclass, fields
 from typing import Optional
 
 from wato_common.artifact_store import local_path, track_summaries_path, tracks_path
-from wato_common.artifacts import ArtifactFormatError
+from wato_common.artifacts import ArtifactFormatError, detector_box
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import (
     TRACK_SCHEMA,
@@ -75,6 +78,7 @@ class TrackFrame:
     supporting_cam_ids: tuple[str, ...] = ()
     supporting_masklet_ids: tuple[str, ...] = ()
     dino_feature_path: Optional[str] = None
+    detector: Optional[DetectorBox] = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +148,8 @@ def write(bag_id: str, frames: list[TrackFrame], summaries: list[TrackSummary]) 
         row = asdict(f)
         for name in _LIST_FIELDS:
             row[name] = encode_str_list(list(row[name]))
+        del row["detector"]
+        row |= detector_box.to_columns(f.detector)
         rows.append(TrackRow(bag_id=bag_id, **row).model_dump())
     write_table(rows, TRACK_SCHEMA, tracks_path(bag_id))
     write_table(
@@ -157,7 +163,7 @@ def _columns(row: dict, record, uri: str) -> dict:
     """The record's fields from a row; a column the file lacks (written before
     it existed) is a format error naming the rerun, not a default."""
     try:
-        return {f.name: row[f.name] for f in fields(record)}
+        return {f.name: row[f.name] for f in fields(record) if f.name != "detector"}
     except KeyError as exc:
         raise ArtifactFormatError(
             local_path(uri), f"missing column {exc.args[0]!r}; re-run tracking"
@@ -171,6 +177,13 @@ def read(bag_id: str) -> tuple[list[TrackFrame], list[TrackSummary]]:
         values = _columns(row, TrackFrame, tracks_path(bag_id))
         for name in _LIST_FIELDS:
             values[name] = tuple(decode_str_list(values[name]))
+        try:
+            values["detector"] = detector_box.from_columns(row)
+        except ValueError as exc:
+            raise ArtifactFormatError(
+                local_path(tracks_path(bag_id)),
+                f"track {row['track_id']!r} at sweep {row['sweep_id']}: {exc}",
+            ) from None
         frames.append(TrackFrame(**values))
     summaries = [
         TrackSummary(**_columns(row, TrackSummary, track_summaries_path(bag_id)))
@@ -191,6 +204,11 @@ def per_instant(frames: list[TrackFrame]) -> list[TrackFrame]:
         if t not in best or (f.owned and not best[t].owned):
             best[t] = f
     return [best[t] for t in sorted(best)]
+
+
+def records_detector(bag_id: str) -> bool:
+    """tracks.parquet carries detector boxes; False when it predates them."""
+    return detector_box.recorded(tracks_path(bag_id))
 
 
 def exists(bag_id: str) -> bool:

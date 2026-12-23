@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from wato_tracking.config import AssociationConfig, ConfirmationConfig, load_config
+from wato_tracking.config import (
+    AssociationConfig,
+    ConfirmationConfig,
+    ExistenceConfig,
+    GapsConfig,
+    load_config,
+)
 
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "tracking.yaml"
 
@@ -35,3 +41,9 @@ def test_the_association_class_gate_is_opt_in():
 def test_negative_counts_are_rejected(field):
     with pytest.raises(ValidationError):
         ConfirmationConfig(**{field: -1})
+
+
+def test_gaps_are_filled_and_existence_is_opt_in():
+    cfg = load_config(str(CONFIG))
+    assert (cfg.gaps, cfg.existence) == (GapsConfig(), ExistenceConfig())
+    assert cfg.gaps.enabled and not cfg.existence.enabled

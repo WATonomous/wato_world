@@ -7,15 +7,31 @@ through its wato_common.artifacts module, which owns the format.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pyarrow as pa
 
-from wato_common.artifact_store import chunks_index_path, track_confirmation_path
+from wato_common.artifact_store import (
+    chunks_index_path,
+    local_path,
+    proposals_path,
+    track_confirmation_path,
+)
+from wato_common.artifacts import (
+    ArtifactFormatError,
+    detections_3d,
+    detector_box,
+    proposals,
+)
+from wato_common.artifacts.proposals import FUSED, Proposal
 from wato_common.io.parquet_io import read_rows, write_table
+from wato_tracking.detections import FUSION_DETECTOR
 
 # Every track that reached its summary, with the evidence its verdict rests
 # on: kept, short_weak (the short-and-weak filter) or unconfirmed (too few
-# confident instants). Component-local diagnostics, like proposal_generation's
-# proposal_refinement.parquet; no other component reads it.
+# confirming instants, or more likely no object: existence.py). Component-local
+# diagnostics, like proposal_generation's proposal_refinement.parquet; no other
+# component reads it.
 KEPT = "kept"
 SHORT_WEAK = "short_weak"
 UNCONFIRMED = "unconfirmed"
@@ -35,13 +51,20 @@ CONFIRMATION_SCHEMA = pa.schema(
         pa.field("last_timestamp_ns", pa.int64()),
         pa.field("n_strong", pa.int64()),
         pa.field("n_confident", pa.int64()),
+        # The confident instants whose mask doesn't show something else: what
+        # confirmation counts.
+        pa.field("n_confirming", pa.int64()),
         # What made its instants confident (one instant can count in several).
         pa.field("n_lidar_mos", pa.int64()),
         pa.field("n_lift_verified", pa.int64()),
         pa.field("n_lift_unverified", pa.int64()),
+        # Verified lifts whose mask shows something else (mask_agrees).
+        pa.field("n_mask_disagrees", pa.int64()),
         pa.field("n_detector_only", pa.int64()),
-        # Confident instants it needs; null with confirmation off.
+        # Confirming instants it needs; null with confirmation off.
         pa.field("n_required", pa.int64()),
+        # existence.py's log-odds that it is an object; null when not asked.
+        pa.field("existence_log_odds", pa.float64()),
         pa.field("decision", pa.string()),
     ]
 )
@@ -49,6 +72,39 @@ CONFIRMATION_SCHEMA = pa.schema(
 
 def load_chunks(bag_id: str) -> list[dict]:
     return read_rows(chunks_index_path(bag_id))
+
+
+def load_proposals(bag_id: str, chunk_id: str) -> list[Proposal]:
+    """The chunk's proposals, every fused row with the detector box that
+    joined it. A file written before proposals carried the box still names it,
+    and detections_3d keeps every box under that name, so it is read there."""
+    rows = proposals.read(bag_id, chunk_id)
+    if proposals.records_detector(bag_id, chunk_id):
+        return rows
+    source = {p.proposal_id: p for p in rows if p.provenance == FUSION_DETECTOR}
+    if not source:
+        return rows
+    boxes = {}
+    if detections_3d.exists(bag_id, chunk_id):
+        for d in detections_3d.read(bag_id, chunk_id)[1]:
+            p = source.get(d.detection_id)
+            # The same name on another box: detection_3d ran again since.
+            if p is not None and (p.cx, p.cy, p.cz) == (d.cx, d.cy, d.cz):
+                boxes[d.detection_id] = detector_box.from_detection(d, FUSION_DETECTOR)
+    lost = sorted(set(source) - set(boxes))
+    if lost:
+        raise ArtifactFormatError(
+            local_path(proposals_path(bag_id, chunk_id)),
+            "written before proposals carried the detector's box, and "
+            f"detections_3d no longer holds {len(lost)} of its boxes (first "
+            f"{lost[0]!r}): re-run proposal_generation",
+        )
+
+    def box_of(p: Proposal):
+        named = p.member_proposal_ids if p.provenance == FUSED else (p.proposal_id,)
+        return next((boxes[m] for m in named if m in boxes), None)
+
+    return [replace(p, detector=box_of(p)) for p in rows]
 
 
 def write_confirmation(bag_id: str, rows: list[dict]) -> None:

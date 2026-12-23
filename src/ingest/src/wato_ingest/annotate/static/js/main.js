@@ -43,6 +43,11 @@ async function api(path, opts) {
   return r;
 }
 
+// Whatever reads or changes labels names the clip this page was opened on
+// (meta.clip): the server refuses it (409) once it serves another one.
+let clip = '';
+const ofClip = path => `${path}${path.includes('?') ? '&' : '?'}clip=${encodeURIComponent(clip)}`;
+
 // The server's packed points (ChunkData.points: float32 offset, uint32 N,
 // int16 centimetres, uint8 intensity, uint8 flags), starting at byte `at`,
 // → Float32 rows of STRIDE.
@@ -68,7 +73,7 @@ function unpackPoints(buf, at) {
 // Loads nobody needs any more (frames scrolled past) are cancelled, so over a
 // slow tunnel the current frame isn't queued behind them.
 class Frames {
-  constructor(n) { this.n = n; this.cache = new Map(); this.pending = new Map(); }
+  constructor(n, version) { this.n = n; this.version = version; this.cache = new Map(); this.pending = new Map(); }
   peek(i) {
     const v = this.cache.get(i);
     if (v) { this.cache.delete(i); this.cache.set(i, v); }
@@ -80,7 +85,7 @@ class Frames {
     const ctl = new AbortController();
     // One request a frame (ChunkData.frame_bundle): uint32 JSON length, the
     // JSON {images, suggestions}, the packed points.
-    const promise = api(`api/frame/${i}`, { signal: ctl.signal }).then(r => r.arrayBuffer()).then(buf => {
+    const promise = api(`api/frame/${this.version}/${i}`, { signal: ctl.signal }).then(r => r.arrayBuffer()).then(buf => {
       const len = new Uint32Array(buf, 0, 1)[0];
       const { images, suggestions } = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len)));
       const v = { points: unpackPoints(buf, 4 + len), images, suggestions };
@@ -108,7 +113,7 @@ class App {
     this.labels.onIdsLow = n => { if (n < IDS_LOW) this._moreIds(); };
     this.classes = new Map(meta.classes.map(c => [c.name, c]));
     this.settings = loadSettings();
-    this.frames = new Frames(meta.frames.length);
+    this.frames = new Frames(meta.frames.length, meta.version);
     this.frameIdx = 0;
     this.sel = null;
     this.listTab = 'all';
@@ -814,7 +819,7 @@ class App {
       this.writes = (this.writes || 0) + 1;
       set('saving…', 'warn');
       try {
-        await api('api/labels/patch', { method: 'POST', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } });
+        await api(ofClip('api/labels/patch'), { method: 'POST', body: JSON.stringify(patch), headers: { 'Content-Type': 'application/json' } });
         set(`saved ${new Date().toLocaleTimeString()}`, 'ok');
         return true;
       } catch (e) {
@@ -828,7 +833,8 @@ class App {
         }
         this.labels.restoreDirty(patch);
         set('not saved', 'bad');
-        ui.toast(`saving failed: ${e.message}`, true);
+        if (e.status === 409) this._otherClip(e);
+        else ui.toast(`saving failed: ${e.message}`, true);
         this.saveBackoff = Date.now() + (e.status === 400 ? 15000 : 3000);
         return false;
       } finally { this.saving = false; }
@@ -838,8 +844,13 @@ class App {
       else if (this.labels.hasDirty()) set('unsaved', 'warn');
     }, SAVE_EVERY_MS);
     window.addEventListener('beforeunload', e => {
+      if (this.otherClip) {
+        // Nowhere to save them: only ask before they are lost.
+        if (this.labels.hasDirty()) { e.preventDefault(); e.returnValue = ''; }
+        return;
+      }
       const patch = this.labels.takePatch();
-      if (patch) navigator.sendBeacon('api/labels/patch', JSON.stringify(patch));
+      if (patch) navigator.sendBeacon(ofClip('api/labels/patch'), JSON.stringify(patch));
       if (patch || this.saving) { e.preventDefault(); e.returnValue = ''; }
     });
   }
@@ -854,18 +865,31 @@ class App {
       this.syncing = true;
       const writes = this.writes || 0;
       try {
-        const r = await (await api(`api/changes?since=${this.labels.rev}`)).json();
+        const r = await (await api(ofClip(`api/changes?since=${this.labels.rev}`))).json();
+        this.otherClip = false;
         if ((this.writes || 0) !== writes || this.saving) return;
         if (r.reload) { await this.flush(); await this.resync(); return; }
         for (const c of r.changes) this.labels.applyServer(c.change);
         this.labels.rev = r.rev;
-      } catch { /* offline for a moment: the next look catches up */ } finally { this.syncing = false; }
+      } catch (e) {
+        if (e.status === 409) this._otherClip(e);
+        // else offline for a moment: the next look catches up
+      } finally { this.syncing = false; }
     }, SYNC_EVERY_MS);
+  }
+
+  // The server moved on to other data. Say so once; this page's edits stay
+  // unsaved here (and save if the server comes back to its clip).
+  _otherClip(e) {
+    if (this.otherClip) return;
+    this.otherClip = true;
+    ui.showModal('<h2>This page is out of date</h2><p id="other-clip"></p>');
+    document.getElementById('other-clip').textContent = e.message;
   }
 
   // Replace the labels with the server's (unsaved edits are dropped).
   async resync() {
-    const store = await (await api('api/labels')).json();
+    const store = await (await api(ofClip('api/labels'))).json();
     this.labels.reset(store);
     if (this.sel?.oid && !this.labels.object(this.sel.oid)) this.sel = null;
     this.refreshAll();
@@ -875,7 +899,7 @@ class App {
     if (this._idsPending) return;
     this._idsPending = true;
     try {
-      const r = await (await api('api/ids', { method: 'POST', body: '{}' })).json();
+      const r = await (await api(ofClip('api/ids'), { method: 'POST', body: '{}' })).json();
       this.labels.addIds(r.ids);
     } catch (e) { ui.toast(`no new object ids: ${e.message}`, true); } finally { this._idsPending = false; }
   }
@@ -892,7 +916,7 @@ class App {
     if (!(await this.flush())) { if (this.saving) ui.toast('still saving: try again', true); return; }
     this.writes = (this.writes || 0) + 1;
     try {
-      const r = await (await api(`api/${act}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
+      const r = await (await api(ofClip(`api/${act}`), { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json();
       this.labels.applyServer(r.change);
     } catch (e) { ui.toast(e.message, true); }
   }
@@ -901,7 +925,7 @@ class App {
     if (!window.confirm('Write every chunk\'s done frames of this bag to gt_boxes (replacing the annotator\'s earlier export)?')) return;
     await this.flush();
     try {
-      const r = await (await api('api/export', { method: 'POST', body: '{}' })).json();
+      const r = await (await api(ofClip('api/export'), { method: 'POST', body: '{}' })).json();
       const rows = Object.entries(r.objects_by_class).map(([k, n]) => `<tr><td>${k}</td><td>${n}</td></tr>`).join('');
       ui.showModal(`<h2>Exported to gt_boxes</h2>
         <p>${r.instants} labelled instants, ${r.boxes} boxes of ${r.objects} objects from chunk(s) ${r.chunks.join(', ')}
@@ -1062,9 +1086,10 @@ window.addEventListener('unhandledrejection', ev => { if (lockedToast(ev.reason)
 
 async function main() {
   try {
-    const me = await (await api('api/session', { method: 'POST', body: '{}' })).json();
     const meta = await (await api('api/meta')).json();
-    const store = await (await api('api/labels')).json();
+    clip = meta.clip;
+    const me = await (await api(ofClip('api/session'), { method: 'POST', body: '{}' })).json();
+    const store = await (await api(ofClip('api/labels'))).json();
     const app = new App(meta, store, me);
     window.annotator = app; // for the console
     const first = meta.frames.findIndex(f => f.owned);

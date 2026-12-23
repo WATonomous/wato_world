@@ -564,3 +564,50 @@ corrector decides it from the class's size range (not implemented).
 Step F keeps the minimum-area rectangle: its clusters have no class, its
 boxes feed the motion score, and changing them needs a lidar_preprocessing
 rerun.
+
+## What the mask shows (2026-12-22)
+
+The question: LiDAR verification passes a strip of hedge under a parked car's
+windows. It is a distinct segment and lies inside the car's mask, which is all
+the rule asks. Can the camera and the detector say which returns are the car's?
+
+Data: chunk 0005 of the July 7 bag (28 s, 43 labelled cars, labels seeded from
+pipeline drafts), chunks 0004–0006 run on step-free poses, SLF off. The false
+boxes were listed by eye before any rule was scored: 10 tracks on hedges and
+trees (423 boxes), 2 on signs and poles (58), and 5 tracks on real cars the
+labels lack (154), which a rule must not drop.
+
+| | recall | IoU ≥ 0.5 | IoU ≥ 0.7 | heading backwards | unmatched boxes | hedge | sign | real, unlabelled |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| before (segment inside the mask) | 89.1 | 74.0 | 40.2 | 2.2% | 1060 | 423 | 58 | 154 |
+| mask covers the box | 89.1 | 74.6 | 40.0 | 2.2% | 929 | 346 | 58 | |
+| rectangles match, or the detector's box holds the returns | 89.1 | 73.9 | 39.0 | 5.0% | 725 | 194 | 13 | 145 |
+| the same, for existence only (**shipped**) | 89.0 | 73.9 | 40.2 | 2.2% | 728 | 194 | 13 | 145 |
+
+- Covering is too weak: a box larger than its mask covers it.
+- Used as "this frame's box is bad" the verdict costs accuracy. A real car's
+  box on few returns often misses its mask's rectangle, and label_refinement
+  then lost those frames (one car kept 116 of 175). So it only counts towards
+  whether the track exists (`mask_agrees`, tracking's `confirming`).
+- ID switches 16 → 12. No labelled car is lost. Against the build without gap
+  filling or this rule: recall +2.6 points [+1.2, +4.4], IoU ≥ 0.5 +1.6
+  [+0.5, +3.1], IoU ≥ 0.7 +0.3 [0.0, +0.7] (95% paired intervals).
+- Some of these labels sit up to 0.3 m off the road. With each label's bottom
+  moved to the road measured under it (65% have one, tops kept) the levels rise
+  to 77.7 at 0.5 and 49.7 at 0.7, and the comparison is the same: +1.7
+  [+0.6, +3.2] and +0.4 [0.0, +0.9]. Part of the rise in level is built in:
+  label_refinement seats boxes on the same road.
+- **Still there**: 4 of the 10 hedge tracks (194 boxes). The box on the hedge is
+  as big in the image as the visible part of the car behind it, and the
+  detector has no box for the car. One camera view can't tell those apart.
+- On nuScenes scene 0061 unmatched boxes fall from 112 to 41 and ID switches
+  from 30 to 25, but recall falls from 73.5 to 70.6 (IoU ≥ 0.5 stays 44.8).
+  Scene 1100 does not change.
+
+Tried and dropped:
+
+- Do a parked box's returns stay in the mask as the car drives past
+  (parallax)? The tracks are too short to separate hedge from car.
+- The same evidence as a witness in the existence model
+  (`docs/tracking_measurements.md`, "Whole-track existence"): 17 hedge boxes
+  left, but recall −2.5 points [−5.7, −0.3], two real labelled cars gone.

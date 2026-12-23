@@ -21,7 +21,8 @@ with ProcessedSweeps.frames on the configured canonical LiDAR):
      extended to its class mean on the ground (here, in 3 and in 5:
      deformable.class_box); commit ownership only after
      acceptance (lifted.py). Each box carries its instance's verdict
-     (lidar_verified).
+     (lidar_verified) and whether its mask shows the thing the box is on
+     (mask_agrees, sight.py: read from the masks and the detector's boxes).
   3. lidar_mos: one box per gated Step F cluster, classed only by camera seed
      points retained by the surviving 3D owners (lidar_mos.py); a classed box
      too big for its class is dropped (size_gate).
@@ -51,8 +52,10 @@ import numpy as np
 from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
+    calibration_path,
     chunk_root,
     detections_3d_path,
+    frame_index_path,
     ground_path,
     lidar_proc_dir,
     lidar_proc_index_path,
@@ -60,6 +63,7 @@ from wato_common.artifact_store import (
     lifted_stats_path,
     local_path,
     motion_clusters_path,
+    poses_path,
     proposals_path,
     proposal_refinement_path,
     semantic_lifting_dir,
@@ -68,13 +72,21 @@ from wato_common.artifacts import ground as ground_artifact
 from wato_common.artifacts import (
     detections_3d,
     lifted_labels,
+    masklets,
     motion_proposals,
     proposals,
 )
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.proposals import Proposal
-from wato_proposal_generation import _dbscan_kernel, detector, fusion, lidar_mos, lifted
+from wato_proposal_generation import (
+    _dbscan_kernel,
+    detector,
+    fusion,
+    lidar_mos,
+    lifted,
+    sight,
+)
 from wato_proposal_generation import frame_points as frame_points_mod
 from wato_proposal_generation.config import ComponentConfig
 from wato_proposal_generation.io import load_chunks, write_refinement_audit
@@ -86,7 +98,12 @@ log = logging.getLogger(__name__)
 _COMPONENT = "proposal_generation"
 
 
-def _check_inputs(bag_id: str, chunk_id: str, with_detector: bool) -> None:
+def _reads_masks(cfg: ComponentConfig) -> bool:
+    v = cfg.lifted.verification
+    return v.enabled and v.min_mask_iou is not None
+
+
+def _check_inputs(bag_id: str, chunk_id: str, cfg: ComponentConfig) -> None:
     """Name the upstream step to run when a chunk's inputs are missing."""
     required = {
         "lidar_proc_index.parquet (run lidar_preprocessing)": lidar_proc_index_path(
@@ -100,7 +117,9 @@ def _check_inputs(bag_id: str, chunk_id: str, with_detector: bool) -> None:
     missing = [n for n, uri in required.items() if not os.path.exists(local_path(uri))]
     if not lifted_labels.exists(bag_id, chunk_id):
         missing.append("lifted labels (run semantic_lifting)")
-    if with_detector and not detections_3d.exists(bag_id, chunk_id):
+    if _reads_masks(cfg) and not masklets.exists(bag_id, chunk_id):
+        missing.append("tracklets_2d.parquet (run perception_2d)")
+    if cfg.fusion_detector.enabled and not detections_3d.exists(bag_id, chunk_id):
         missing.append("detections_3d.parquet (run detection_3d)")
     if missing:
         raise FileNotFoundError(
@@ -122,7 +141,7 @@ def _ground(bag_id: str, chunk_id: str) -> Optional[GroundGrid]:
 
 def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str, int]:
     """Write the chunk's proposals.parquet; returns rows per provenance."""
-    _check_inputs(bag_id, chunk_id, cfg.fusion_detector.enabled)
+    _check_inputs(bag_id, chunk_id, cfg)
     sweeps = ProcessedSweeps.load(bag_id, chunk_id)
     frames = sweeps.frames(cfg.frames.canonical_lidar)
     ground = _ground(bag_id, chunk_id)
@@ -145,6 +164,8 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
     lifted_cfg = cfg.lifted
     verifying = lifted_cfg.verification.enabled
     n_verified = n_checked = 0
+    min_mask_iou = lifted_cfg.verification.min_mask_iou
+    eyes = sight.Eyes(bag_id, chunk_id) if _reads_masks(cfg) else None
     aggregate = verifying and lifted_cfg.verification.aggregate_frames > 0
     neighbours = (
         frame_points_mod.StaticNeighbours(
@@ -214,6 +235,16 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
             size_gate=cfg.size_gate,
             box_fit=cfg.box_fit,
         )
+        dets = detector.proposals(
+            frame,
+            detections_at.get(frame.reference_sweep_id, []),
+            fp,
+            cfg.fusion_detector,
+        )
+        sights = {}
+        if eyes is not None:
+            sights = eyes.look(frame, lifts, dets, cfg.fusion, min_mask_iou)
+            lifts = sight.apply(lifts, sights, min_mask_iou)
         semantic = lifted.semantic_view(fp, lifts)
         mos = lidar_mos.proposals(
             frame,
@@ -231,6 +262,7 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
             p = by_id.get(f"lifted-{iid}-{frame.reference_sweep_id:06d}")
             shared = np.intersect1d(result.seed_indices, result.point_indices).size
             v = verdicts.get(iid) if verdicts is not None else None
+            seen = sights.get(p.proposal_id) if p is not None else None
             audit.append(
                 dict(
                     sweep_id=frame.reference_sweep_id,
@@ -257,15 +289,12 @@ def process_chunk(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> dict[str,
                     verify_containment=v.containment if v else None,
                     n_verify_cluster_points=v.cluster_points if v else None,
                     n_frustum_points=v.frustum_points if v else None,
+                    mask_agrees=p.mask_agrees if p is not None else None,
+                    verify_mask_iou=seen.iou if seen else None,
+                    verify_detector=seen.detector if seen else None,
                     n_bank_points=n_bank_points,
                 )
             )
-        dets = detector.proposals(
-            frame,
-            detections_at.get(frame.reference_sweep_id, []),
-            fp,
-            cfg.fusion_detector,
-        )
         rows += [b.proposal for b in mos] + [b.proposal for b in lifts]
         rows += [b.proposal for b in dets]
         rows += fusion.fuse(
@@ -312,6 +341,13 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
     }
     if cfg.fusion_detector.enabled:
         inputs["detection_3d"] = made_from.run_of("detection_3d", bag_id, chunk_id)
+    if _reads_masks(cfg):
+        inputs["perception_2d masks"] = made_from.run_of(
+            "perception_2d", bag_id, chunk_id, "masks"
+        )
+        inputs["calibration"] = made_from.calibration_id(bag_id, ["cameras"])
+        inputs["frame_index"] = made_from.file_id(frame_index_path(bag_id, chunk_id))
+        inputs["poses"] = made_from.file_id(poses_path(bag_id, chunk_id))
     return made_from.Recipe.of(cfg, inputs)
 
 
@@ -319,7 +355,7 @@ def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
-    with_detector: bool,
+    cfg: ComponentConfig,
     made: made_from.Recipe,
 ) -> None:
     """Record the config and inputs behind this chunk's proposals.
@@ -330,8 +366,17 @@ def _write_chunk_manifest(
     stand in for them."""
     root = chunk_root(bag_id, chunk_id)
     components = ["lidar_preprocessing", "semantic_lifting"]
+    with_detector = cfg.fusion_detector.enabled
     if with_detector:
         components.append("detection_3d")
+    image_inputs = {}
+    if _reads_masks(cfg):
+        components.append("perception_2d")
+        image_inputs = {
+            "calibration": calibration_path(bag_id),
+            "frame_index": frame_index_path(bag_id, chunk_id),
+            "poses": poses_path(bag_id, chunk_id),
+        }
     upstream = {
         f"manifest_{c}": f"{root}/{common_manifest.component_manifest_name(c)}"
         for c in components
@@ -351,6 +396,7 @@ def _write_chunk_manifest(
                 "lifted_instances": lifted_instances_path(bag_id, chunk_id),
                 "lifted_stats": lifted_stats_path(bag_id, chunk_id),
                 **detector_inputs,
+                **image_inputs,
                 **upstream,
             },
             outputs={
@@ -487,9 +533,7 @@ def _chunk_worker(
             made = _recipe(cfg, bag_id, chunk_id)
             made_from.begin(_COMPONENT, bag_id, chunk_id)
             process_chunk(cfg, bag_id, chunk_id)
-        _write_chunk_manifest(
-            bag_id, chunk_id, config_path, cfg.fusion_detector.enabled, made
-        )
+        _write_chunk_manifest(bag_id, chunk_id, config_path, cfg, made)
         return (chunk_id, True, "")
     except Exception as exc:  # noqa: BLE001 — reported and raised by run()
         log.exception("chunk %s failed", chunk_id)

@@ -92,6 +92,30 @@ def test_rows_keep_the_models_box_in_the_proposal_convention():
     assert p.lidar_point_count == 2 and p.cls == "car" and p.score == 0.6
 
 
+def test_a_detections_direction_and_velocity_stay_with_it_through_fusion():
+    fp = _points([[10.0, 0.5, 1.0], [11.5, -0.5, 0.5], [9.0, 0.0, 1.0]])
+    d = _det(heading=3.0, vx=-6.0, vy=0.5)
+    (box,) = detector.proposals(FRAME, [d], fp, FusionDetectorConfig(enabled=True))
+    carried = box.proposal.detector
+    assert (carried.source, carried.id) == ("fusion_detector", d.detection_id)
+    for k in ("cx", "cy", "cz", "w", "l", "h", "heading", "vx", "vy", "cls", "score"):
+        assert getattr(carried, k) == getattr(d, k)
+
+    lift = _box("f0", [1, 1, 1], "lifted", "car")
+    cfg = FusionConfig(min_shared_points=2)
+    (without,) = fusion.fuse(FRAME, [], [lift], fp, None, cfg)
+    (joined,) = fusion.fuse(FRAME, [], [lift], fp, None, cfg, detector=[box])
+    # Beside the object's own box, which it doesn't move.
+    assert joined == replace(
+        without, member_proposal_ids=("f0", d.detection_id), detector=carried
+    )
+    # And on an object only the detector saw.
+    alone = fusion.fuse(
+        FRAME, [], [], fp, None, cfg, detector=[box], unmatched_detector_min_points=1
+    )
+    assert [p.detector for p in alone] == [carried]
+
+
 def test_class_map_renames_and_restricts():
     cfg = FusionDetectorConfig(
         enabled=True, class_map={"truck": "truck", "bus": "truck"}

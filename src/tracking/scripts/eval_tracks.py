@@ -136,8 +136,11 @@ def _print_splits(sp: dict) -> None:
 
 def _geometry(p: Proposal, by_id: dict[str, Proposal]) -> tuple[str, bool]:
     """Where a fused row's box came from (the detector's box replaces the point
-    fit when it joins, fusion.py), and whether the detector alone found it."""
-    provenances = {by_id[m].provenance for m in p.member_proposal_ids}
+    fit when it joins, fusion.py), and whether the detector alone found it. A
+    frame tracking filled names the detector's own row (gaps.py)."""
+    provenances = {
+        by_id[m].provenance for m in p.member_proposal_ids or [p.proposal_id]
+    }
     detector = FUSION_DETECTOR in provenances
     return ("detector" if detector else "points"), provenances == {FUSION_DETECTOR}
 

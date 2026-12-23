@@ -44,6 +44,13 @@ REFINEMENT_SCHEMA = pa.schema(
         pa.field("verify_containment", pa.float64()),
         pa.field("n_verify_cluster_points", pa.int64()),
         pa.field("n_frustum_points", pa.int64()),
+        # What the mask shows (sight.py), of an emitted row whose segment
+        # passed: whether it is the thing the box is on, from the IoU of the
+        # box's rectangle and the mask's, and where the detector's box for the
+        # mask is (here, elsewhere, null: it has none).
+        pa.field("mask_agrees", pa.bool_()),
+        pa.field("verify_mask_iou", pa.float64()),
+        pa.field("verify_detector", pa.string()),
         # Points the frame's DBSCAN bank clustered: the frame's non-ground
         # rows, plus the neighbours' static returns with
         # verification.aggregate_frames; null when no bank was built.

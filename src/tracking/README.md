@@ -25,7 +25,9 @@ step; then the chunks' tracks are linked and judged:
   frames) is its key. It is *confident* when LiDAR evidence backs it: a
   lidar_mos member, a lifted member proposal_generation verified against a
   distinct LiDAR segment (`lidar_verified`), or a detector-only box scored to
-  start a track. Only `confirmation` counts these.
+  start a track. It is *confirming* when, in addition, the lifted member's
+  mask shows the thing its box is on (`mask_agrees`): only `confirmation`
+  counts these.
 - **Duplicates.** Before association, each frame's boxes go through
   CenterPoint's circle NMS: a box within 2 m of a higher-ranked car box (3.46 m
   truck, 3.16 m bus) is dropped. Motion/lifted boxes rank before detector-only
@@ -63,6 +65,17 @@ step; then the chunks' tracks are linked and judged:
   lifted instance fuse whatever their overlap when within 2 m.
 - **Appearance** (`appearance.py`, off by default; below): two tracks whose
   masklets look alike count as sharing an identity in the re-link.
+- **Filling gaps** (`gaps.py`, `gaps.enabled`, on by default):
+  proposal_generation fuses a detector box nothing else matched only at score
+  ≥ 0.6. Most of the rest are a real car's, in a frame where nothing else saw
+  it, and whose they are is a question about a track. So once the chunk's
+  tracks exist, each is offered the detector boxes no fused row holds, at any
+  score proposal_generation keeps (≥ 0.08, the car's threshold), in the frames it missed between its first and
+  last (ByteTrack's second association, over the whole chunk): boxes beside an
+  object already labelled there go (the circle NMS above), the rest match one
+  to one, with the association's cost and gate, to where each track was between
+  its boxes before and after. A filled frame is neither strong nor confident,
+  and such a box never starts a track, lengthens one or replaces its box.
 - **Linking across chunks** (below): a chunk's track and the next chunk's
   that agree in their shared span are one track of the bag.
 - **Motion state**, over the whole linked track, one frame per instant, by
@@ -81,16 +94,19 @@ step; then the chunks' tracks are linked and judged:
 - **Confirmation** (`confirmation.enabled`, on by default; needs
   proposal_generation's `lifted.verification`, and stops on proposals
   without it): MS3D++'s retroactive
-  labelling. A track is a label only with enough confident instants over the
+  labelling. A track is a label only with enough confirming instants over the
   linked track, one frame per instant — a vehicle (car, truck, bus) 7, a
   parked one 3, any other class 1 (MS3D++'s code defaults) — and then keeps
-  its whole life, including the instants that weren't confident. A camera
+  its whole life, including the instants that weren't confirming. A camera
   mask on the hedge in front of a car or the tree line behind it seldom gets
   a verified frame, but seldom isn't never: a small piece of hedge or sign
   inside the mask's frustum can verify in a few frames, and a parked track
   needs only 3, however long it is. proposal_generation's multi-frame
-  verification (`aggregate_frames`, on in the WATO profile) stops most of
-  these; MS3D++'s own evidence (a detector box above 0.7) was tried in its
+  verification (`aggregate_frames`, on in the WATO profile) stops many of
+  these, and asking whether the mask shows the thing the returns are on
+  (`mask_agrees`) stops more: it doesn't count a frame boxed on a hedge as
+  evidence of the car. The same verdict isn't held against the box's geometry,
+  since a real car's box on few returns misses its mask too; MS3D++'s own evidence (a detector box above 0.7) was tried in its
   place and dropped nearly every WATO parked car, which BEVFusion scores
   lower (`docs/research/lidar_verified_lifting.md`, "Parking lots"). A
   vehicle track shorter than 7 instants
@@ -100,6 +116,22 @@ step; then the chunks' tracks are linked and judged:
   people standing against a hedge or storefront, whose returns merge with it
   at every scan-cluster scale (`docs/tracking_measurements.md`,
   "Confirmation on WATO").
+
+- **Existence** (`existence.py`, `existence.enabled`, off by default): judges a
+  vehicle track on all of its evidence, for and against, in place of the count
+  above. Every instant between its first and last frame gives what four
+  witnesses said, silence included: the detector's score, the lift and its
+  LiDAR verdict, Step F's motion, and how many of the LiDAR beams that reached
+  the box ended in it rather than passed through. How reliable each witness is
+  comes from the recording itself, by Dawid & Skene's expectation-maximization
+  over all its vehicle tracks, separately by how many beams reached the box; a
+  track is kept when it is more likely an object than not. Neighbouring
+  instants repeat each other, so a track's evidence is scaled to its number of
+  independent looks. With under `min_tracks` (200) vehicle tracks the rates
+  can't be told and confirmation decides. `track_confirmation.parquet` lists
+  each track's `existence_log_odds`. It is off because it drops real cars half
+  hidden behind others along with the hedges and signs
+  (`docs/tracking_measurements.md`, "Whole-track existence").
 
 lidar_preprocessing's `motion_clusters.parquet` `track_hint_id` is chunk-local
 and geometry-only; tracking doesn't use it. Step F's evidence reaches a track
@@ -177,13 +209,18 @@ track frames' symptom profile under `symptoms` (`wato_common.eval.symptoms`,
 Bag-level, through `wato_common.artifacts.tracks`:
 
 - `tracks.parquet`: one `TrackRow` per (track, chunk, frame): the fused
-  proposal it took in that chunk's frame, its box as proposed, the track's
+  proposal it took in that chunk's frame (or the `fusion_detector` one that
+  filled it), its box as proposed, the track's
   class on every row, `owned`, and `confident` (LiDAR evidence backs this
-  frame's box, as confirmation counts it; label_refinement takes a track's
+  frame's box; label_refinement takes a track's
   geometry from these frames). `track_id` is `<chunk_id>-<n>`, named after
   the track's first chunk. A linked track has rows from each of its chunks, so
   an instant of a shared span can have two rows, one per chunk; `owned` marks
   the one its chunk labels (`tracks.per_instant` keeps one per instant).
+  The proposal's detector box, score, velocity and source come with it
+  (`det_*`, `TrackFrame.detector`): evidence for a consumer, unused by
+  tracking itself. A `tracks.parquet` written before them reads with none, and
+  `tracks.records_detector` says so; re-run tracking to add them.
 - `track_summaries.parquet`: one `TrackSummaryRow` per track, judged over one
   frame per instant: motion state, class, and the evidence behind them
   (instants, strong and confident frames, two-source and lidar_mos shares,
@@ -193,7 +230,8 @@ Bag-level, through `wato_common.artifacts.tracks`:
   reads it): every track that reached its summary, kept or dropped, with its
   motion state's evidence (net displacement, largest box side), its
   confident instants by kind (lidar_mos, verified lift, detector-only), the
-  unverified lifts, the count it needed and the decision (`kept`,
+  unverified lifts, the verified ones whose mask shows something else, the
+  confirming instants, the count it needed and the decision (`kept`,
   `short_weak`, `unconfirmed`).
 
 Configuration: `config/tracking.yaml`; every field is documented in

@@ -14,8 +14,9 @@ tables showed.
 ## Before and after
 
 Tracks from the current defaults (proposal_generation's fragment filter
-included). Phase 3 is the training-free refinement (`slf.enabled: false`);
-SLF is the shipped default.
+included). Phase 3 is the training-free refinement (`slf.enabled: false`), the
+shipped default since "SLF off by default" (at the end); the SLF rows are with
+it on.
 
 | scene-0061 | recall | precision | IoU | centre | Δl | Δw | Δh | Δz |
 |---|---|---|---|---|---|---|---|---|
@@ -569,6 +570,147 @@ but not in the world frame the box is in. Ground kept per time, or poses
 without steps, would fix that; choosing own bottoms everywhere on this evidence
 would fit the rule to one recording's pose fault.
 
+## Whole-track estimate (2026-12-22)
+
+`estimate.enabled`: one estimate per vehicle track from the detector's boxes,
+the returns and the ground, in place of the size, anchor and smoothing steps.
+Off by default: it is better at IoU 0.5 and worse at 0.7.
+
+proposal_generation to label_refinement on chunks 0004-0006 of the 2026-07-07
+drive, scored on chunk 0005 as in "Box bottoms", SLF off. Step-free poses are
+`liso/odometry_incremental` (`docs/ingest_measurements.md`).
+
+| | today's steps | estimate | change |
+|---|---|---|---|
+| IoU ≥ 0.5, step-free poses | 72.4 % | 75.4 % | +3.1 [−0.2, +6.9] |
+| IoU ≥ 0.7, step-free poses | 39.9 % | 33.8 % | −6.1 [−12.5, +1.0] |
+| IoU ≥ 0.5, recorded poses | 68.8 % | 73.4 % | +4.7 [+0.7, +8.4] |
+| IoU ≥ 0.7, recorded poses | 39.9 % | 33.3 % | −6.6 [−12.7, +0.1] |
+| 2D IoU against SAM 3's boxes, no labels used, step-free | 0.704 | 0.715 | +0.011 [−0.006, +0.028] |
+| the same, recorded poses | 0.657 | 0.682 | +0.025 [−0.003, +0.053] |
+| median centre error, step-free | 0.181 m | 0.229 m | worse |
+| 90th percentile yaw error, step-free | 10.9° | 6.9° | better |
+| IoU ≥ 0.5, step-free poses, SLF on | 72.3 % | 75.1 % | +2.8 [−0.3, +6.6] |
+| IoU ≥ 0.7, step-free poses, SLF on | 39.9 % | 33.8 % | −6.1 [−12.5, +1.1] |
+
+By group, step-free poses:
+
+| | boxes | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|---|
+| 15-30 m | 1,506 | 92.7 → 97.8 [+0.6, +12.4] | 60.9 → 57.3 [−11.1, +2.3] |
+| past 30 m | 3,558 | 59.8 → 60.9 [−2.2, +5.0] | 29.5 → 20.9 [−15.2, −3.2] |
+| over 100 returns | 1,481 | 94.1 → 99.8 [+0.7, +10.4] | 57.1 → 55.2 [−16.5, +16.1] |
+| under 20 returns | 1,955 | 45.3 → 45.4 [−2.9, +4.4] | 19.7 → 11.5 [−15.9, −2.0] |
+| no detector box in the frame | 1,076 | 64.7 → 62.2 [−8.4, +5.0] | 26.4 → 14.7 [−19.3, −5.1] |
+| stationary | 469 | 24.3 → 36.9 [+0.0, +29.7] | 3.4 → 5.1 [+0.0, +4.0] |
+
+43 of the 45 objects are cars; one truck and one bus say nothing about theirs.
+
+**The labels lean towards today's steps at 0.7.** They were drafted from an
+earlier run's boxes, and 892 of them (11 objects) kept that draft's size
+within 2 mm. There 0.7 falls 77.6 → 51.7 [−40.7, −12.2]; on the 4,912 whose
+size was changed by hand, 33.0 → 30.5 [−8.8, +4.8], and 0.5 gains 69.4 → 73.1
+[−0.0, +8.5]. A draft is kept because it looked right, so this is a reason to
+doubt the size of the loss, not to dismiss it.
+
+**nuScenes**, vehicles, against its own annotations, SLF off. The detector is
+on (`fusion_detector.enabled`, off in the shipped nuScenes config) and was
+trained on both scenes.
+
+| | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|
+| 0061 (279 boxes, 19 objects) | 43.4 → 44.4 [−1.7, +5.7] | 11.5 → 6.5 [−22.1, +9.6] |
+| 1100 (234 boxes, 14 objects) | 19.2 → 18.8 [−3.0, +2.8] | 3.0 → 4.7 [+0.3, +4.3] |
+
+- Pedestrians, estimated the same way: 0061 7.0 → 6.1 [−4.8, +2.2], 1100
+  11.0 → 5.7 [−19.1, +4.0] at IoU 0.5. They keep today's steps. The two scenes
+  have 8 two-wheeler tracks, too few to judge; they keep them too.
+- With no detector at all, estimating from the returns alone was worse: 0061
+  cars 29.4 → 23.1 at 0.5 and 18.1 → 0.0 at 0.7. A track without a detector
+  box therefore keeps today's steps.
+
+### Noise
+
+A hand-set noise did better, and isn't shipped. The prototype gave both
+sources about 0.3 m on every face and scored +5 to +7 at IoU 0.5 and +6 at 0.7
+on the same chunk. Its gain came from two errors cancelling: on WATO the
+detector's boxes are about 0.3 m too long and the returns stop short by about
+as much, so weighing them equally lands near the middle. Nothing in the data
+says that weighting is right.
+
+What was tried to measure the noise instead, all without labels:
+
+| noise from | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|
+| today's steps, on the same tracks | 70.8 | 40.2 |
+| expectation-maximization on every scale | 71.6 | 31 |
+| disagreement, weights divided by the errors' correlation time | 37.6 | |
+| disagreement split evenly, errors correlated in time | 70.5 | 33.5 |
+| the same, returns only a bound on unseen faces | 71.2 | 21.3 |
+| **the same, returns' error on unseen faces by their number (shipped)** | 73.8 | 34.5 |
+
+Expectation-maximization puts all its trust in whichever source agrees best
+with itself. The shipped one was chosen for its reasoning before it was
+scored, but it is the last of five, so its own gain is a little flattered.
+
+**Sensitivity.** Halving or doubling any one scale, or every correlation time,
+moves IoU 0.5 within 70.5-75.5 and 0.7 within 30.9-37.0 (74.3 and 35.2 as
+measured). Neither end reaches today's 40.2 at 0.7: no value of the noise is
+the missing piece.
+
+**What was missing** is a third source. The detector and the returns disagree
+about the far side of a car, and their difference can't say which is biased.
+On nuScenes 1100 the back of one car, seen for 389 frames with 638 returns a
+frame, spans 1.7 m of length where the detector says 4.7. An even split blames
+the detector for half of that.
+
+### Outlines: the returns are wrong, not the detector
+
+`outlines.py` adds where each mask starts and ends across the image. Chunk
+0005, step-free poses, images whose mask shows both edges and which have a
+detector box and returns: 1,522 of 37 cars. Beyond the outline, per face, by a
+robust fit with 95% intervals over cars:
+
+| | length, each end | width, each side |
+|---|---|---|
+| detector | +0.01 m [−0.05, +0.09] | −0.01 m [−0.05, +0.02] |
+| returns | −0.23 m [−0.32, −0.16] | −0.07 m [−0.11, −0.02] |
+| returns, under 30 of them | −0.45 m [−0.60, −0.35] | −0.13 m [−0.17, −0.07] |
+
+- **The detector's boxes are not too long.** They stick out of the outline by
+  0.24 m head-on and 0.25 m side-on but by 0.64 m from a corner: the car's
+  corners are round and the box's aren't. A corner radius explains it, 0.84 m
+  here and 0.75 m on nuScenes 1100, measured separately.
+- **Of what the two disagree by, the detector's part is 5-10 %**, not half, by
+  the three-cornered hat (`noise.shares`). On the shipped even split it was
+  given 50 %.
+
+Scored on chunk 0005 as above, cars, step-free poses, SLF off:
+
+| | today's steps | estimate, even split | estimate, outlines |
+|---|---|---|---|
+| IoU ≥ 0.5 | 73.6 % | 76.8 % | 77.1 %, +3.5 [−0.2, +8.0] |
+| IoU ≥ 0.7 | 40.6 % | 34.3 % | 33.9 %, −6.7 [−14.4, +1.8] |
+| median width error, all classes | 0.168 m | 0.201 m | 0.141 m |
+| 2D IoU against SAM 3's boxes | 0.704 | 0.715 | 0.713 |
+| nuScenes 0061, 0.5 / 0.7 | 43.4 / 11.5 | 44.4 / 6.5 | 44.4 / 6.5 (171 outlines, too few to use) |
+| nuScenes 1100, 0.5 / 0.7 | 19.2 / 3.0 | 18.8 / 4.7 | 17.9 / 4.7 |
+
+Better sizes, and still no better at 0.7, so **the estimate stays off**. It is
+0.22 m longer than the labels at the median and its centre 0.16 m further from
+the car, which is what a label drawn on returns that stop short looks like:
+
+- The largest losses are on labels of a size few cars have: one 3.65 m long
+  (detector 4.40 m), one 1.52 m wide (1.8 m).
+- Against the outlines, the labels' own widths are off by 0.16 m at the median,
+  today's steps' by 0.14 m and the estimate's by 0.06 m; but the estimate was
+  fit to them, so that is a hint and not a score.
+- Most of what either misses at 0.7 is height, not length: with the labels' heights,
+  today's steps score 65 % and the estimate 69 %. The masks put the estimate's
+  heights (0.06 m past the mask) nearer than the labels' (0.12 m).
+
+These labels can't decide 0.7. Labels drawn from nothing can.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:
@@ -612,3 +754,40 @@ The shift differs by camera, sign included, which points at each camera's
 extrinsic (or its image timestamps) rather than at SLF; it costs semantic
 lifting too. Until it is fixed, WATO's SLF car boxes are suspect; the WATO
 labels will say by how much.
+
+## SLF off by default (2026-12-23)
+
+A fit replaces Phase 3's box when it lowers the silhouette residual (1 − IoU
+of the box's outline and the mask, mean over the views) by 0.15. That asks
+which of two boxes explains the masks better, so a true box should pass it.
+On the labelled WATO chunk (28 s, 43 cars), SLF's own residual of:
+
+| boxes | median residual |
+|---|---|
+| Phase 3's | 0.358 |
+| hand-labelled | 0.382 |
+| hand-labelled, bottoms moved to the measured road | 0.398 |
+
+1 of the 42 labelled tracks SLF can view would pass the gain. A rounded box is
+not a car's outline (a mask is 0.88 of its box's width at the median), a
+mover's returns are about 27 ms older than its box's time, and some cameras
+are turned 0.25–1° from the LiDAR. Together these leave a floor well above the
+differences the gate is asked to judge.
+
+With SLF on and off, everything else the same (three WATO chunks with the
+detector's evidence, gap filling and mask ownership of #48 to #52; car, truck
+and bus on nuScenes; 95 % intervals over objects):
+
+| | fits kept | time, off → on | IoU ≥ 0.5, on → off | IoU ≥ 0.7, on → off |
+|---|---|---|---|---|
+| WATO, labels as drawn | 4 of 106 | 18 → 81 s | 74.2 → 74.3 (+0.1 [0, +0.3]) | 39.0 → 39.0 |
+| WATO, bottoms on the road | | | 78.1 → 78.1 (0 [0, +0.1]) | 48.3 → 48.3 (0 [0, +0.1]) |
+| nuScenes 0061 | 8 of 43 | 9 → 30 s | 43.7 → 43.4 (−0.4 [−1.3, 0]) | 11.5 → 11.5 |
+| nuScenes 1100 | 1 of 17 | 7 → 21 s | 19.2 → 19.2 | 3.0 → 3.0 |
+
+So SLF costs 14–21 s of GPU per chunk and changes no score by a decidable
+amount. It is off until **labelled boxes score clearly better than the current
+ones on whatever accepts a fit**: over objects, the 95 % interval of (current −
+labelled) residual above zero, with label heights checked against the road.
+Comparing the mask with a car's outline instead of a rounded box, at the time
+the returns were taken, is the place to start.

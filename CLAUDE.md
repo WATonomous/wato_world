@@ -49,9 +49,13 @@ default (bags run before them need a rerun from semantic_lifting);
 `wato_common.tracking` keeps Chen's cost as the default
 for Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
-smoothed path per moving track, then SLF's box shape and heading fit per
+smoothed path per moving track, or with `estimate.enabled` (off by default:
+better at IoU 0.5, worse at 0.7) one estimate per vehicle track from the
+detector's boxes, the returns, the masks' outlines and the ground, with noise
+measured from how they disagree; then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
-kept only within OpenBox's size gate (no learned shape space bounds it);
+off by default until its acceptance test ranks labelled boxes above the
+current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
 pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
 NotImplementedError. Each implemented component's README is its
 reference.
@@ -249,8 +253,10 @@ doesn't load; the trim-bag end-to-end test skips).
   so proposal_generation's config restates it (`frames.canonical_lidar`,
   `lidar_cc` in `.wato.yaml`) and `ProcessedSweeps.frames` raises
   `CanonicalLidarError` on a mismatch.
-  A matched `fusion_detector` contributes provenance while preserving the
-  motion/lifted geometry, class, score and support. Unmatched detections add
+  A matched `fusion_detector` leaves the motion/lifted geometry, class, score
+  and support as they are; its own box, directed heading, velocity and score
+  ride beside them (`det_*` columns, `wato_common.artifacts.detector_box`) on
+  the fused row and the track's row. Unmatched detections add
   objects only at score ≥ 0.6 with ≥ 5 non-ground points. Tracking prioritizes
   independent boxes during duplicate suppression and association; matched
   detector scores never promote their strength. Detector + lift is one
@@ -285,7 +291,12 @@ doesn't load; the trim-bag end-to-end test skips).
   from recovered geometry. Lifted rows carry `lidar_verified` with
   `lifted.verification` on (the default): whether a distinct LiDAR segment
   backs the instance in that frame (SAL's best-IoU scan cluster > 0.5 lying
-  ≥ 0.8 inside its frustum, FGR); geometry is unchanged. A camera mask's
+  ≥ 0.8 inside its frustum, FGR); and `mask_agrees`: whether the mask shows
+  the thing those returns are on (`min_mask_iou`: the detector's box that
+  matches the mask in the image holds them, or with no such box the lifted box
+  matches it itself; so proposal_generation reads masks and calibration).
+  Tracking's confirmation counts a lift only with both; label_refinement's
+  geometry (`confident`) needs only the first. Geometry is unchanged. A camera mask's
   visible returns are the object only if the LiDAR hit it — a car behind a
   hedge is otherwise boxed on the hedge. One scan still passes a few points
   of hedge or sign inside a small frustum, so the WATO profile verifies on
@@ -328,7 +339,13 @@ doesn't load; the trim-bag end-to-end test skips).
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
   vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
   and then keeps its whole life; `track_confirmation.parquet` lists every
-  judged track's evidence and decision. Each `tracks.parquet` row carries
+  judged track's evidence and decision. Frames a track missed are filled from
+  the detector boxes no fused row holds, at any score (`gaps`, on by default):
+  those rows name a `fusion_detector` proposal, are never confident, and start
+  no track. `existence` (off by default) judges vehicle tracks on all of their
+  evidence instead of the count; when changing either, read
+  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
+  existence"). Each `tracks.parquet` row carries
   that verdict (`confident`), and label_refinement takes a track's geometry
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front

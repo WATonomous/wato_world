@@ -6,10 +6,11 @@ instance id (the matching key), its masklets and its confidence, a fusion_detect
 carries BEVFusion's score. A detection is strong when lidar_mos and lifted
 agree on it, its lift is confident, or it is detector-only with a high score
 (config `strong`). Matched detector scores never promote independent evidence.
-A detection is *confident* (tracking's confirmation counts these) when LiDAR
+A detection is *confident* (its box is geometry a label can rest on) when LiDAR
 evidence backs it: a lidar_mos member, a lifted member proposal_generation
 verified against a distinct LiDAR segment, or a detector-only box scored to
-start a track.
+start a track. It is *confirming* (tracking's confirmation counts these) when,
+in addition, the lifted member's mask shows the thing its box is on.
 The detector and lifting share cameras, so their agreement alone
 doesn't count as two sources. A box backed only by the detector starts a
 track only when scored high enough (ByteTrack's birth rule); otherwise it can
@@ -55,6 +56,9 @@ class Detection:
     # Its lifted member's LiDAR verification verdict (proposal_generation's
     # lidar_verified); None without a lifted member or without verification.
     lift_verified: Optional[bool] = None
+    # Whether its lifted member's mask shows the thing the box is on
+    # (mask_agrees); None when proposal_generation could not tell.
+    mask_agrees: Optional[bool] = None
 
     @property
     def detector_only(self) -> bool:
@@ -66,13 +70,24 @@ class Detection:
 
     @property
     def confident(self) -> bool:
-        """LiDAR evidence the object exists in this frame, what MS3D++'s
-        retroactive labelling counts: Step F motion, a lift a distinct LiDAR
+        """LiDAR evidence backs this frame's box: Step F motion, a lift a distinct LiDAR
         segment backs, or a detector-only box scored to start a track. A
         matched detector never adds to a lift's evidence."""
         return (
             self.has_lidar_mos
             or self.lift_verified is True
+            or (self.detector_only and self.can_birth)
+        )
+
+    @property
+    def confirming(self) -> bool:
+        """A confident frame that is evidence that the object exists,
+        what MS3D++'s retroactive labelling counts: not a lift boxed on a distinct thing its
+        mask doesn't show (the hedge in front of a car). The geometry of a
+        track so confirmed still comes from every confident frame."""
+        return (
+            self.has_lidar_mos
+            or (self.lift_verified is True and self.mask_agrees is not False)
             or (self.detector_only and self.can_birth)
         )
 
@@ -127,6 +142,7 @@ def detection(
         can_birth=not detector_only or det.score >= cfg.min_detector_birth_score,
         masklets=lift.supporting_masklet_ids if lift is not None else (),
         lift_verified=lift.lidar_verified if lift is not None else None,
+        mask_agrees=lift.mask_agrees if lift is not None else None,
     )
 
 

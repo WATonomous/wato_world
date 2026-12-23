@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import dataclasses
 
+import pyarrow as pa
 import pytest
 
 from wato_common.artifact_store import track_summaries_path, tracks_path
 from wato_common.artifacts import ArtifactFormatError, tracks as tr
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import (
     TRACK_SCHEMA,
     TRACK_SUMMARY_SCHEMA,
+    DetectorColumns,
     TrackRow,
     TrackSummaryRow,
     encode_str_list,
@@ -110,9 +113,10 @@ def test_per_instant_keeps_the_owned_frame_of_a_shared_instant():
 
 
 def test_records_track_the_row_schemas():
-    assert {f.name for f in dataclasses.fields(tr.TrackFrame)} == set(
-        TrackRow.model_fields
-    ) - {"bag_id"}
+    columns = set(TrackRow.model_fields) - set(DetectorColumns.model_fields)
+    assert {f.name for f in dataclasses.fields(tr.TrackFrame)} == columns - {
+        "bag_id"
+    } | {"detector"}
     assert set(TRACK_SCHEMA.names) == set(TrackRow.model_fields)
     assert {f.name for f in dataclasses.fields(tr.TrackSummary)} == set(
         TrackSummaryRow.model_fields
@@ -169,6 +173,7 @@ def test_invariants_are_enforced_on_write_and_read(broken, match):
     rows = []
     for f in frames:
         row = dataclasses.asdict(f)
+        del row["detector"]
         for name in ("supporting_cam_ids", "supporting_masklet_ids"):
             row[name] = encode_str_list(list(row[name]))
         rows.append(TrackRow(bag_id=BAG, **row).model_dump())
@@ -203,3 +208,41 @@ def test_tracks_written_before_confident_existed_name_the_rerun():
     write_table(read_rows(tracks_path(BAG)), old, tracks_path(BAG))
     with pytest.raises(ArtifactFormatError, match="confident.*re-run tracking"):
         tr.read(BAG)
+
+
+def _with_detector():
+    frames, summaries = _bag()
+    box = DetectorBox(
+        source="fusion_detector",
+        id="det-000004-1",
+        cx=10.2,
+        cy=0.1,
+        cz=0.8,
+        w=1.9,
+        l=4.7,
+        h=1.6,
+        heading=-3.0,
+        vx=-5.0,
+        vy=0.4,
+        cls="car",
+        score=0.31,
+    )
+    return [dataclasses.replace(frames[0], detector=box), *frames[1:]], summaries
+
+
+def test_a_detector_box_round_trips():
+    frames, summaries = _with_detector()
+    tr.write(BAG, frames, summaries)
+    assert tr.read(BAG) == (frames, summaries)
+    assert tr.records_detector(BAG)
+
+
+def test_tracks_written_before_detector_boxes_read_without_them():
+    frames, summaries = _with_detector()
+    tr.write(BAG, frames, summaries)
+    old = pa.schema(
+        [f for f in TRACK_SCHEMA if f.name not in DetectorColumns.model_fields]
+    )
+    write_table(read_rows(tracks_path(BAG)), old, tracks_path(BAG))
+    assert not tr.records_detector(BAG)
+    assert tr.read(BAG)[0] == [dataclasses.replace(f, detector=None) for f in frames]

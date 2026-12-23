@@ -74,6 +74,11 @@ def test_verification_ships_on_with_sal_and_fgr_thresholds():
     assert (cfg.enabled, cfg.min_iou, cfg.min_containment) == (True, 0.5, 0.8)
 
 
+def test_masks_are_asked_by_default_in_every_config():
+    for path in sorted(CONFIG_DIR.glob("*.yaml")):
+        assert load_config(str(path)).lifted.verification.min_mask_iou == 0.5
+
+
 def test_multi_frame_verification_defaults_off_and_combines_with_any_support():
     assert VerificationConfig().aggregate_frames == 0
     # CPD's voxel sampling of the pooled frames
