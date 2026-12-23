@@ -181,6 +181,65 @@ poses with child `base_footprint`.
   `liso/odometry` to the keyframe poses by interpolating the slowly varying
   keyframe correction — is not implemented.
 
+## Pose steps: `liso/odometry` against `liso/odometry_incremental`
+
+Every iSAM2 correction moves `liso/odometry`; `liso/odometry_incremental` is
+the same scan match without them. Between corrections the two imply the same
+motion to 1e-10 m, so each disagreement (`wato_ingest.pose_steps`) is a
+correction, whatever its size.
+
+| Recording | Span | Corrections | Largest | Odom frame against map at the end |
+|---|---|---:|---|---|
+| Jul 7 `sensors_2026_07_07_23_01_24_2` (with GNSS) | 306 s, 3.1 km | 19 | 4.72 m, 2.2° | 37 m (1.2% of the path) |
+| Nov 24, two eidos runs with GNSS | 217 s, 1.4 km | 8 each | 3.6 m | 2.4 and 3.4 m |
+| Nov 24, eidos without GNSS | | 0 | | |
+| `recording_20260530_135006_0` | 200 s, 0.8 km | 4 | 3.96 m, 1.3° | 23 m (2.9%) |
+| `recording_20260530_144049_1` | 188 s, 1.4 km | 9 | 2.21 m, 0.8° | 11 m (0.8%) |
+| `recording_20260329_195501_0` | 86 s, 0.1 km | 0 | | |
+| `recording_20260325_211221_0` | 334 s, 0.3 km | 0, compared in message order | | its LISO stamps are broken (epoch seconds in the nanosecond field), so it can't be ingested |
+
+On July 7 `max_speed_mps` caught 10 of the 19: a step under 1.5 m between scans
+50 ms apart is slower than 30 m/s.
+
+**What the odom frame costs.** The last column is how far it ends from the
+corrected one, up to 1° of tilt with it (8 cm of height over a car's length).
+None of these drives passes a place twice more than 60 s apart, so what a
+revisit loses on them is unmeasured; the one revisit measured above was 115 m
+of driving apart, and agreed to 8 cm. Expect a static map or a parked car's
+pooled points to double where a drive returns after a kilometre. Combining the
+two, by spreading each correction over the path between keyframes, would be
+smooth and consistent, and isn't implemented.
+
+**What removing the steps gains.** July 7 chunks 0004-0006 rerun from
+lidar_preprocessing to label_refinement (SLF off, box bottoms on measured
+ground only) on each stream's poses, same code and same 2D stages, scored on
+chunk 0005's labels (45 objects, 5,804 boxes, frames within 0.25 s of its two
+steps left out). Intervals are 95%, paired, resampling objects.
+
+| | On `liso/odometry` | On `liso/odometry_incremental` | Change |
+|---|---:|---:|---|
+| Boxes at IoU >= 0.5 | 68.8% | 72.4% | +3.6 [-1.1, +11.0] |
+| within 3 s of a step (2,128 boxes) | | | +12.0 [+2.4, +21.1] |
+| further away (3,676 boxes) | | | -1.2 [-4.6, +2.7] |
+| Boxes at IoU >= 0.7 | 39.9% | 39.9% | 0.0 [-3.3, +3.7] |
+| Recall | 86.2% | 86.5% | +0.2 [-0.5, +1.0] |
+| Objects keeping their track ID across the two steps | 8 of 13 | 13 of 13 | |
+| Track ID changes (within 1 s of a step) | 25 (6) | 20 (0) | |
+| Median BEV centre error | 0.155 m | 0.181 m | worse, cause not found |
+| Mean 2D IoU against SAM 3's boxes, no labels | 0.649 | 0.704 | |
+
+So it repairs what a step breaks and nothing else: over the whole chunk the
+gain at IoU 0.5 isn't distinguishable from zero. The comparison leans towards
+the first column, whose own boxes 1,119 of the labels are, accepted unchanged.
+
+**Converting the labels.** All 6,021 of the chunk's boxes converted
+(`scripts/convert_labels.py`), 30 marked for redrawing: those in the frames on
+either side of the two steps. Before converting, a label in the frame just
+after a step was off its object's own path by 0.74 m in the median and 3.6 m at
+most, against 0.1-0.3 m anywhere else; the frame before a step was no worse
+than the rest, and is marked because which side is smeared depends on
+whether a scan is stamped at its start or its end.
+
 ## NovAtel `/novatel/oem7/odom`
 
 - UTM coordinates (x ≈ 5×10⁵, y ≈ 4.8×10⁶ m), child `base_link`, 100 Hz
