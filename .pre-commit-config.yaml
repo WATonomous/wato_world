@@ -6,6 +6,8 @@ repos:
     rev: v4.6.0
     hooks:
       - id: trailing-whitespace
+        # A patch's blank context lines are a lone space; stripping it edits the patch.
+        exclude: ^docker/patches/.*\.patch$
       - id: end-of-file-fixer
       - id: check-yaml
         # Kubernetes manifests (deploy/) hold several documents.

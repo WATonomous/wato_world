@@ -66,7 +66,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libnvinfer-headers-plugin-dev=${TENSORRT_VERSION} \
         protobuf-compiler=3.21.12-8.2ubuntu0.4 \
         libprotobuf-dev=3.21.12-8.2ubuntu0.4 \
-        git-lfs=3.4.1-1ubuntu0.4 \
+        git-lfs=3.4.1-1ubuntu0.5 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/tensorrt_link \
     && ln -s /usr/lib/x86_64-linux-gnu/libnvinfer.so.10 /opt/tensorrt_link/libnvinfer.so \

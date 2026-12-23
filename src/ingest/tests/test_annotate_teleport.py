@@ -155,7 +155,7 @@ def test_hs256_with_the_public_key_is_refused(tl):
 
 
 def test_the_server_answers_401_without_a_valid_token(tl, tmp_path, monkeypatch):
-    from test_annotate import _app
+    from .test_annotate import _app
 
     monkeypatch.setenv("ARTIFACT_ROOT_URI", f"file://{tmp_path}")
 
