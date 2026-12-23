@@ -32,10 +32,19 @@ MS = 1_000_000
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
-def _odom(t_ns: int, x: float, *, speed: float = 0.0, child: str = "base_link"):
-    """Minimal nav_msgs/Odometry stand-in (only the fields ingest reads)."""
+def _odom(
+    t_ns: int,
+    x: float,
+    *,
+    speed: float = 0.0,
+    child: str = "base_link",
+    topic: str | None = None,
+):
+    """Minimal nav_msgs/Odometry stand-in (only the fields ingest reads), on
+    `topic` (default: the first one asked for)."""
     Odometry = type("Odometry", (), {})
     msg = Odometry()
+    msg.topic = topic
     msg.header = SimpleNamespace(
         stamp=SimpleNamespace(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000)
     )
@@ -83,9 +92,10 @@ def fake_bag(monkeypatch, tmp_path):
     def fake_messages(bag_path, *, storage_id, topics, t_start_ns, t_end_ns):
         state["calls"].append((t_start_ns, t_end_ns))
         yield iter(
-            (topics[0], m, 0)
+            (getattr(m, "topic", None) or topics[0], m, 0)
             for m in state["msgs"]
-            if t_start_ns
+            if (getattr(m, "topic", None) or topics[0]) in topics
+            and t_start_ns
             <= m.header.stamp.sec * 10**9 + m.header.stamp.nanosec
             <= t_end_ns
         )
@@ -182,6 +192,64 @@ def test_extract_marks_untrusted_stretches(fake_bag):
     assert reasons[2_900] == "pose_jump_34mps"
     assert reasons[6_000] is None  # last sample: no stretch after it
     assert sum(r is not None for r in reasons.values()) == 2
+
+
+# ---------------------------------------------------------------------------
+# Steps: topics.pose against topics.pose_corrected
+# ---------------------------------------------------------------------------
+def _cfg_two_streams() -> IngestConfig:
+    cfg = _cfg(ego_frame="base_link")
+    topics = cfg.topics.model_copy(update={"pose": "/odom", "pose_corrected": "/map"})
+    return cfg.model_copy(update={"topics": topics})
+
+
+def _two_streams(step_at_ms: int, step_m: float) -> list:
+    out = []
+    for t in range(0, 2_001, 100):
+        x = t / 1e3 * 8.0  # 8 m/s
+        out.append(_odom(t * MS, x))
+        shift = 5.0 + (step_m if t >= step_at_ms else 0.0)
+        out.append(_odom(t * MS, x + shift, topic="/map"))
+    return out
+
+
+def test_a_correction_under_the_speed_limit_is_found_and_left_out(fake_bag):
+    # 0.6 m in 100 ms on top of 8 m/s: 14 m/s, no jump to a speed check.
+    fake_bag["msgs"] = _two_streams(1_000, 0.6)
+    res = _extract(_cfg_two_streams())
+    (step,) = res.corrections
+    assert (step.t_before_ns, step.t_after_ns) == (900 * MS, 1_000 * MS)
+    assert step.translation_m == pytest.approx(0.6)
+    rows = read_rows(poses_path("b", "0000"))
+    # The poses are topics.pose's alone, and trusted throughout.
+    assert {r["source"] for r in rows} == {"/odom"}
+    assert np.diff([r["x"] for r in rows]) == pytest.approx(0.8)
+    assert all(r["interval_drop_reason"] is None for r in rows)
+
+
+def test_streams_that_agree_report_no_corrections(fake_bag):
+    # A constant offset between the frames is not a step.
+    fake_bag["msgs"] = _two_streams(1_000, 0.0)
+    assert _extract(_cfg_two_streams()).corrections == []
+
+
+def test_an_unchecked_pose_stream_warns(fake_bag, caplog):
+    cfg = _cfg_two_streams()
+    fake_bag["msgs"] = [m for m in _two_streams(1_000, 0.6) if m.topic is None]
+    assert _extract(cfg).corrections is None
+    assert "/odom was not checked for steps" in caplog.text
+    # nuScenes' profile: one stream, nothing to compare it with.
+    caplog.clear()
+    res = _extract(_cfg(ego_frame="base_link"))
+    assert res.rows_written == 21 and res.corrections is None
+    assert "pose_corrected is not configured" in caplog.text
+
+
+def test_a_stream_is_not_compared_with_itself():
+    data = yaml.safe_load((CONFIG_DIR / "ingest.yaml").read_text())
+    data["topics"]["pose_corrected"] = data["topics"]["pose"]
+    with pytest.raises(pydantic.ValidationError, match="agrees with itself"):
+        IngestConfig.model_validate(data)
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +363,12 @@ def test_wato_no_lidar_nw_profile_is_a_compatibility_alias():
     full = load_config(str(CONFIG_DIR / "ingest.wato.yaml")).model_dump()
     no_nw = load_config(str(CONFIG_DIR / "ingest.wato_no_lidar_nw.yaml")).model_dump()
     assert no_nw == full
+
+
+def test_wato_reads_the_stream_without_corrections_and_checks_it():
+    t = load_config(str(CONFIG_DIR / "ingest.wato.yaml")).topics
+    assert t.pose == "/world_modeling/liso/odometry_incremental"
+    assert t.pose_corrected == "/world_modeling/liso/odometry"
 
 
 @pytest.mark.parametrize("name", ["ingest.wato.yaml", "ingest.wato_no_lidar_nw.yaml"])

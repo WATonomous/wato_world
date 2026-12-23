@@ -5,7 +5,7 @@
 `--profile wato` selects exactly eight top cameras (`PANO_NN`, `PANO_NE`,
 `PANO_EE`, `PANO_SE`, `PANO_SS`, `PANO_SW`, `PANO_WW`, `PANO_NW`) and
 `/lidar_cc/velodyne_points`. Lower cameras, corner LiDARs and merged clouds
-are excluded. The pose source remains `/world_modeling/liso/odometry`.
+are excluded. The pose source is `/world_modeling/liso/odometry_incremental`.
 `wato_no_lidar_nw` is a compatibility alias with the same selection.
 The legacy `wato_6cam` ingest profile explicitly selects six cameras for
 recordings that lack EE/WW; it does not satisfy the eight-camera contract.

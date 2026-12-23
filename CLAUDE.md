@@ -285,7 +285,7 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   rosbag2 storage plugin, and stops rather than write artifacts that look
   complete but aren't.
 - **Profiles.** `ingest.yaml` (nuScenes); `ingest.wato.yaml` (8 rectified pano
-  cameras, only `lidar_cc`, eidos `liso/odometry`, `ego_frame:
+  cameras, only `lidar_cc`, eidos `liso/odometry_incremental`, `ego_frame:
   base_footprint`); `ingest.wato_6cam.yaml` = `ingest.wato.yaml` without
   `PANO_EE` / `PANO_WW` (`ring_road_corrected`, May 30 tests 2–3);
   `ingest.wato_no_lidar_nw.yaml` is a compatibility alias of `ingest.wato.yaml`; a test
@@ -306,8 +306,17 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   pose span is under `min_dense_fraction` covered by samples ≤ `max_bracket_ms`
   apart, and marks gaps and jumps in `poses.parquet` (`interval_drop_reason`);
   nothing inside them gets a valid pose. Passing is necessary, not sufficient.
-  Use eidos `liso/odometry` (per-scan, stamped at the scan; only as dense as the
-  recorded `lidar_cc` scans — `recording_20261004_185825_1` aborts). Not
+  Use eidos `liso/odometry_incremental` (odom frame; per-scan, stamped at the
+  scan; only as dense as the recorded `lidar_cc` scans —
+  `recording_20261004_185825_1` aborts). Not `liso/odometry`: the same poses in
+  the map frame, which step whenever iSAM2 corrects the map (19 times, up to
+  4.7 m, on July 7), leaving each side in its own world. It is
+  `topics.pose_corrected`, only compared with `topics.pose` to record the
+  corrections (manifest `pose_check`); a bag with only it is refused, one with
+  nothing to compare warns. The odom frame drifts, so a place revisited minutes
+  later doesn't line up. A pose topic change is a new world frame: ingest a
+  labelled bag under a new `--bag-id` and convert its labels with
+  `src/ingest/scripts/convert_labels.py` (`src/ingest/README.md`). Not
   `slam/odometry` (newest-keyframe pose: one per 5 m on eidos main; on
   `ring_road_corrected`, LISO poses stamped 244–450 ms late, uncorrectable by a
   shift). Not `/novatel/oem7/odom` (~2° attitude bias vs the LiDAR, mount vs INS
