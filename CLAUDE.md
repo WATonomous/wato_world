@@ -375,11 +375,11 @@ doesn't load; the trim-bag end-to-end test skips).
   `vlp16`, `hdl32e`, `vls128`), never in YAML. It also holds each scanner's
   brightness curve onto the training scanner's scale (`AsTrained`), which
   detection_3d applies to its input (the VLS-128's is empty: measured, no
-  help); the car's node passes brightness through.
+  help). The car's node passes every scanner through, so the two differ only
+  on VLP-32C recordings, not on the VLS-128 the car carries now.
   A new scanner, or another unit of the same model, needs its curve measured
-  first
-  (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry does
-  live in YAML: lidar_preprocessing's
+  first (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry
+  does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,
   so changing it means rerunning from lidar_preprocessing.

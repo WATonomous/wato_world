@@ -38,12 +38,14 @@ LiDAR — the model sees:
 - **LiDAR brightness on the training scanner's scale.** nuScenes' HDL-32E and
   WATO's scanners read the same surface differently, and by an amount that
   depends on its distance: past 13 m the VLP-32C reads 3-5 times as bright.
-  The car passes brightness through as it is. Here `points.sensor_model` names
-  each LiDAR's scanner, as in lidar_preprocessing's config, and its measured
-  curve (`wato_common.sensor_model.AsTrained`) says what the HDL-32E would have
-  read. More far and slow cars are found, in boxes a little too wide. The VLS-128's curve did not help the detector, so it is passed
-  through; a scanner never measured (`vlp16`) stops the run. The sweeps on disk
-  keep their own brightness
+  Here `points.sensor_model` names each LiDAR's scanner, as in
+  lidar_preprocessing's config, and its measured curve
+  (`wato_common.sensor_model.AsTrained`) says what the HDL-32E would have read.
+  More far and slow cars are found, in boxes a little too wide, and people get
+  weaker. The VLS-128's curve did not help the detector, so it is passed
+  through, as the car's node does with every scanner: only VLP-32C recordings
+  get an input the car's detector did not. A scanner never measured (`vlp16`)
+  stops the run. The sweeps on disk keep their own brightness
   ([measurements](../../docs/detection_3d_measurements.md), "LiDAR
   brightness").
 - **Images at nuScenes geometry.** The model's camera input is a 1600×900

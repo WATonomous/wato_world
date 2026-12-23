@@ -149,8 +149,10 @@ nuScenes' HDL-32E. A Velodyne corrects its brightness for distance, and not
 every one alike, so one surface reads differently on each scanner by
 an amount that depends on how far it is. The car's node (`bevfusion_node.cpp`)
 passes brightness through, and so did this stage. It now puts the VLP-32C's on
-the HDL-32E's scale (`wato_common.sensor_model.AsTrained`); **the car still
-does not**, so the two see different inputs until the node does the same.
+the HDL-32E's scale (`wato_common.sensor_model.AsTrained`). The car has carried
+a VLS-128 since 2026-11-24, which this stage passes through as well, so today
+both treat brightness alike. Only VLP-32C recordings now get an input the car's
+detector did not get at the time.
 
 **How it was fit.** Static patches (0.4 m upright planes, 0.5 m road cells)
 that one scanner saw from 7-13 m and again from further away, upright ones only
@@ -281,13 +283,19 @@ chunks (score 0.3 or more at a lifted box, intervals paired by object):
 **Why people get weaker: the curve is too dark off the ground.** Our scanner
 reads most road 1.8-2.0 × brighter at 13-17 m than at 7-13 m, and things off
 the ground about the same. One curve fit mostly on road maps both. Median
-brightness of people's returns, July 7 ÷ nuScenes' labelled ones:
+brightness of people's and cars' returns, July 7 ÷ nuScenes' labelled ones (58
+people and 73 cars there; 95 % intervals over objects):
 
 | | 10-13 m | 13-17 | 17-22 | 22-28 | 28-36 | 36-54 |
 |---|---|---|---|---|---|---|
-| unchanged | 1.27 | 1.94 | 3.12 | 2.97 | 2.44 | 1.63 |
-| mapped | 0.87 | 0.79 | 0.56 | 0.56 | 0.65 | 0.84 |
-| two curves (below) | 0.95 | 1.03 | 1.04 | 0.90 | 0.85 | 0.83 |
+| people, unchanged | 1.27 | 1.94 | 3.12 | 2.97 | 2.44 | 1.63 |
+| people, mapped | 0.87 | 0.79 | 0.56 [0.42, 0.80] | 0.56 [0.47, 0.77] | 0.65 [0.43, 0.85] | 0.84 |
+| people, two curves (below) | 0.95 | 1.03 | 1.04 | 0.90 | 0.85 | 0.83 |
+| cars, unchanged | 0.83 | 1.60 | 3.75 | 5.75 | 2.96 | 2.70 |
+| cars, mapped | 0.60 | 0.73 | 0.80 | 1.15 | 0.78 | 1.23 |
+| cars, two curves | 0.66 | 1.04 | 1.88 [0.99, 2.86] | 2.02 [1.28, 2.98] | 1.34 | 1.38 |
+
+In the mapped and two-curve rows, every interval not shown includes 1.
 
 **Two curves were tried and not used.** One for ground returns and one for
 everything else, fit on 0061, 1077 and 1100 and the same July 7 chunks, off the
@@ -314,10 +322,12 @@ run with it:
 | IoU ≥ 0.7, published sizes | 65.1 | | 67.2, +2.1 [0.0, +4.5] |
 | mean IoU, published sizes | 0.708 | | 0.713 |
 
-So this curve finds more cars, likely because it maps them darker, at the cost
-of box fit and people. Even at the right
-brightness people on `0010` stay well below unchanged input (35.5), so
-brightness on the training scale does not explain all of that loss.
+**Each curve finds more of what it gets right.** This one puts cars at about
+the training brightness and people too dark; two curves put people right and
+leave cars too bright, clearly at 22-28 m and probably at 17-22 m. Neither
+correction by distance and brightness gets both. Brightness is not the whole
+story: unchanged input reads people up to 3 × too bright and still finds the
+most of them (35.5 on `0010`).
 
 **It holds on another date.** The curve as fit, nothing refit, on 40 s of
 driving from April 6, three months before:
