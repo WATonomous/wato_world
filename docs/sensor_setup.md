@@ -89,18 +89,21 @@ policy on 2026-11-13: eight top cameras and `lidar_cc` only. It has run with
 
 ## Supplemental detector policy
 
-BEVFusion's boxes are read only by proposal_generation, after motion clusters
+BEVFusion's boxes enter through proposal_generation, after motion clusters
 and lifted instances exist. Motion classification, depth, mask tracking and
 lifting never see them. A matched detection adds provenance, and its own box,
 directed heading, velocity and score beside the object's (`det_*` columns);
 the object's box, class, score and support stay as they were.
 An unmatched one adds an object only at score ≥ 0.6 with ≥ 5 non-ground
-points. The rules are in `src/proposal_generation/README.md`
-(`fusion_detector`). tracking ranks independent boxes first and never counts
-detector + lift as two sources (`src/tracking/README.md`, "Detections"). The
-eight-view detector's added recall and false positives are unmeasured: that
-needs scoring against WATO ground truth (the annotator's July 7 chunk 0005
-labels) and a frozen-input on/off comparison.
+points. Below that, a box can only fill a frame an existing track missed
+(tracking's `gaps`, on by default); it never starts a track. The rules are in
+`src/proposal_generation/README.md` (`fusion_detector`) and
+`src/tracking/README.md` ("Detections", "Filling gaps"). tracking ranks
+independent boxes first and never counts detector + lift as two sources. Gap
+filling is scored on the annotator's July 7 chunk 0005 labels
+(`docs/tracking_measurements.md`, "Whole-track existence"); the eight-view
+detector's whole added recall and false positives are not: that needs a
+frozen-input on/off comparison against those labels.
 
 ## Regenerating saved labels
 

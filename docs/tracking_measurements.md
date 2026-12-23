@@ -8,7 +8,8 @@ stationary; 25), each one chunk, proposals from `proposal_generation.yaml`.
 Matching is within 2 m at the annotated instants (37 and 38 of them, 2 Hz).
 WATO is scored by the instance-split proxy. Its only ground truth, the
 annotator's labels for July 7 chunk 0005 (555 instants, 6,021 boxes in
-`gt_boxes`, 2026-12-03), scores the class gate below ("Class gate").
+`gt_boxes`, 2026-12-03), scores the class gate, gap filling and whole-track
+existence below ("Class gate", "Whole-track existence").
 
 Paths under `data/artifacts/eval_runs/` name local, gitignored run
 directories that no longer exist; the text records what their scripts and
