@@ -86,7 +86,8 @@ def _cfg(**mp_kw) -> ComponentConfig:
         voxel_size_m=VOXEL,
         global_map_voxel_size_m=0.3,
         dynamic_min_range_m=2.5,
-        motion_proposals={"persistence_max_sweeps": 10, **mp_kw},
+        # 10 sweeps at the staged 20 Hz.
+        motion_proposals={"persistence_max_s": 0.5, **mp_kw},
     )
 
 

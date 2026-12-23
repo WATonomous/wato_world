@@ -1445,6 +1445,19 @@ def test_real_time_field_wins_over_stamp_position(tmp_env):
     np.testing.assert_allclose(_world_x("b_real", "c"), [5.0, 0.0], atol=1e-3)
 
 
+def test_negative_real_times_about_a_sweep_end_stamp(tmp_env):
+    # The VLS-128 driver (timestamp_first_packet: false) stamps a cloud at its
+    # last firing and writes `time` as offsets in [-0.103, 0] s from the stamp.
+    # They are used as they are, whatever header_stamp_at says, and give the
+    # points the azimuth synthesis puts a sweep-end stamp's at when they agree.
+    _moving_sweep("b_neg", "c", t_offset_us=[-0.050, -0.025], has_point_time=True)
+    results = process_chunk(
+        ComponentConfig(header_stamp_at="sweep_start"), "b_neg", "c"
+    )
+    np.testing.assert_allclose(_world_x("b_neg", "c"), [-5.0, -10.0], atol=1e-3)
+    assert results[0].deskewed is True
+
+
 def _one_sweep_chunk(bag_id: str, chunk_id: str, **arrays) -> None:
     """A single raw LIDAR_TOP sweep at an identity pose (lidar == ego == world)."""
     from wato_common.artifact_store import lidar_sweep_path

@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
-# Run every implemented stage on one bag, in order, each through watod-run.sh
-# (so each stage uses its dev service when it is active as :dev, like
-# `watod run`). Usage:
+# Run every implemented stage on one bag, each through watod-run.sh (so each
+# stage uses its dev service when it is active as :dev, like `watod run`).
+# Usage:
 #   watod pipeline --bag <bag> [--bag-id <id>] [--profile <name>]
 #                  [--force <stage>[,<stage>...]|all] [--from <stage>]
-#                  [--to <stage>] [--dry-run]
+#                  [--to <stage>] [--sequential] [--dry-run]
+#
+# Stages overlap chunk by chunk. After ingest, three lanes run at once:
+#   lidar:  lidar_preprocessing Steps A-C chunk by chunk, then the bag-level
+#           Steps D-F (reduce, IWU, motion proposals);
+#   gpu:    per chunk, once its LiDAR is done: perception_2d, then detection_3d
+#           (the GPU stages; --gpu-lanes N runs N chunks' at once, each lane
+#           taking every Nth chunk);
+#   labels: per chunk, once its perception is done: semantic_lifting; then,
+#           once the bag-level LiDAR steps and its detection are done:
+#           proposal_generation.
+# tracking and label_refinement then run on the whole bag. Each chunk's work is
+# what a whole-bag run of the stage does for that chunk (`--chunk`); the lanes
+# only change when it happens. --sequential runs the stages one after another
+# over all chunks instead.
 #
 # Every stage skips the work it has already done, so a re-run only does what
 # is missing. --force <stage> re-runs that stage and every later one: their
-# inputs changed, and a stage only checks that its outputs exist. A stage not
-# active as :dev runs its image as last built, so rebuild (`watod build`)
-# after changing its code.
+# inputs changed, and a stage only checks that its outputs exist. The
+# bag-level LiDAR steps are never forced: they redo themselves when older than
+# the chunks' Steps A-C. A stage not active as :dev runs its image as last
+# built, so rebuild (`watod build`) after changing its code.
 #
 # --profile <name> picks each stage's config/<stage>.<name>.yaml, falling back
 # to the longest existing prefix of <name> (wato_6cam → wato), then to
@@ -42,12 +57,15 @@ Options:
   --bag BAG            Bag path as ingest takes it (/data/bags/...), or a bag_id
                        when --from is past ingest.
   --bag-id ID          Override the bag_id ingest derives from the bag's name.
-  --profile NAME       Config profile, e.g. wato, wato_6cam (default: none,
-                       the nuScenes configs).
+  --profile NAME       Config profile, e.g. wato, wato_6cam, wato_vls128
+                       (default: none, the nuScenes configs).
   --force STAGES       Re-run these stages (comma-separated, or "all") and
                        every stage after the first of them.
   --from STAGE         Start at STAGE (default: ingest).
   --to STAGE           Stop after STAGE (default: label_refinement).
+  --gpu-lanes N        Chunks whose GPU stages run at once (default 1).
+  --sequential         One stage at a time over all chunks, instead of
+                       overlapping the stages chunk by chunk.
   --dry-run            Print each stage's command without running it.
   -h, --help           Show this help.
 
@@ -55,6 +73,8 @@ Examples:
   watod pipeline --bag /data/bags/NuScenes-v1.0-mini-scene-0061_0.mcap
   watod pipeline --bag /data/bags/sensors_2026_07_07-23_01_24_2_with_eidos.mcap \\
       --profile wato_no_lidar_nw
+  watod pipeline --bag /data/bags/pano_lidar_cc_20261124_124947_2_with_eidos.mcap \\
+      --profile wato_vls128
   watod pipeline --bag NuScenes_v1_0_mini_scene_0061_0_mcap --from tracking --force tracking
 EOF
 }
@@ -102,6 +122,11 @@ FORCE_LIST=""
 FROM="${STAGES[0]}"
 TO="${STAGES[-1]}"
 DRY_RUN=0
+SEQUENTIAL=0
+GPU_LANES=1
+# Worker processes for the bag-level LiDAR steps (Step F's per-chunk
+# clustering), as the May 30 run used.
+LIDAR_BAG_WORKERS=2
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -127,6 +152,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         --to)
             TO="${2:?--to needs a stage}"
+            shift 2
+            ;;
+        --sequential)
+            SEQUENTIAL=1
+            shift
+            ;;
+        --gpu-lanes)
+            GPU_LANES="${2:?--gpu-lanes needs a count}"
+            if ! [[ "${GPU_LANES}" =~ ^[1-9][0-9]*$ ]]; then
+                echo "--gpu-lanes needs a positive count" >&2
+                exit 64
+            fi
             shift 2
             ;;
         --dry-run)
@@ -180,37 +217,239 @@ if ((FORCE_I <= TO_I)); then
     echo "  forced from ${STAGES[$((FORCE_I > FROM_I ? FORCE_I : FROM_I))]} on"
 fi
 
-n=$((TO_I - FROM_I + 1))
-t0=${SECONDS}
-for ((i = FROM_I; i <= TO_I; i++)); do
-    stage="${STAGES[$i]}"
+# watod-run.sh's choice: the dev service (the working tree, bind-mounted)
+# when the stage is active as :dev, else the image as last built.
+code_of() {
+    if [[ " ${SELECTED_SERVICES_STR:-} " == *" $1_dev "* ]]; then
+        echo "dev, working tree"
+    else
+        echo "built image"
+    fi
+}
+
+# ARGS := watod run arguments for a stage, optionally for one chunk.
+stage_args() {
+    local stage="$1" chunk="${2:-}" config
     config="$(config_for "${stage}" "${PROFILE}")"
     if [[ "${stage}" == "ingest" ]]; then
-        args=(--bag "${BAG}" --config "${config}")
-        [[ -n "${BAG_ID}" ]] && args+=(--bag-id "${BAG_ID}")
+        ARGS=(--bag "${BAG}" --config "${config}")
+        [[ -n "${BAG_ID}" ]] && ARGS+=(--bag-id "${BAG_ID}")
     else
-        args=(--bag "${RESOLVED_ID}" --config "${config}")
+        ARGS=(--bag "${RESOLVED_ID}" --config "${config}")
+        [[ -n "${chunk}" ]] && ARGS+=(--chunk "${chunk}")
     fi
-    ((i >= FORCE_I)) && args+=(--force)
+    return 0
+}
 
-    # watod-run.sh's choice: the dev service (the working tree, bind-mounted)
-    # when the stage is active as :dev, else the image as last built.
-    code="built image"
-    [[ " ${SELECTED_SERVICES_STR:-} " == *" ${stage}_dev "* ]] && code="dev, working tree"
+in_range() {
+    local i
+    i="$(stage_index "$1")"
+    ((i >= FROM_I && i <= TO_I))
+}
 
-    echo ""
-    echo "==> [$((i - FROM_I + 1))/${n}] ${stage} (${code}): watod run ${stage} ${args[*]}"
+forced() {
+    local i
+    i="$(stage_index "$1")"
+    ((i >= FORCE_I))
+}
+
+t0=${SECONDS}
+
+if ((SEQUENTIAL)); then
+    n=$((TO_I - FROM_I + 1))
+    for ((i = FROM_I; i <= TO_I; i++)); do
+        stage="${STAGES[$i]}"
+        stage_args "${stage}"
+        ((i >= FORCE_I)) && ARGS+=(--force)
+        echo ""
+        echo "==> [$((i - FROM_I + 1))/${n}] ${stage} ($(code_of "${stage}")): watod run ${stage} ${ARGS[*]}"
+        if ((DRY_RUN)); then
+            continue
+        fi
+        t_stage=${SECONDS}
+        if ! bash "${SCRIPTS_DIR}/watod-run.sh" "${stage}" "${ARGS[@]}"; then
+            echo "" >&2
+            echo "pipeline: ${stage} failed after $((SECONDS - t_stage)) s;" \
+                "re-run with --from ${stage} once fixed" >&2
+            exit 1
+        fi
+        echo "<== ${stage} done in $((SECONDS - t_stage)) s"
+    done
+    if ((!DRY_RUN)); then
+        echo ""
+        echo "pipeline: ${RESOLVED_ID} done in $((SECONDS - t0)) s"
+    fi
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Overlapped: lanes signal each other through marker files.
+# ---------------------------------------------------------------------------
+MARKS="$(mktemp -d)"
+LANE_PIDS=()
+cleanup() {
+    local pid
+    for pid in "${LANE_PIDS[@]}"; do
+        kill "${pid}" 2>/dev/null || true
+    done
+    rm -rf "${MARKS}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+mark() { touch "${MARKS}/$1"; }
+
+# Block until marker $1 exists; give up when another lane failed.
+wait_for() {
+    while [[ ! -e "${MARKS}/$1" ]]; do
+        [[ -e "${MARKS}/FAILED" ]] && return 1
+        sleep 2
+    done
+}
+
+# run <tag> <stage> [<chunk>]: one watod run, its output prefixed with the tag.
+# A failure is recorded for the other lanes.
+run() {
+    local tag="$1" stage="$2" chunk="${3:-}" t
+    stage_args "${stage}" "${chunk}"
+    if [[ "${stage}" == lidar_preprocessing && -z "${chunk}" ]]; then
+        # The bag-level Steps D-F, redone when older than the chunks' A-C;
+        # never forced, which would redo every chunk's A-C.
+        ARGS+=(--workers "${LIDAR_BAG_WORKERS}")
+    else
+        if forced "${stage}"; then
+            ARGS+=(--force)
+        fi
+        if [[ "${stage}" == lidar_preprocessing ]]; then
+            ARGS+=(--no-proposals) # Steps A-C; E and F are bag-level
+        fi
+    fi
+    echo "==> ${tag} ($(code_of "${stage}")): watod run ${stage} ${ARGS[*]}"
     if ((DRY_RUN)); then
-        continue
+        return 0
     fi
-    t_stage=${SECONDS}
-    if ! bash "${SCRIPTS_DIR}/watod-run.sh" "${stage}" "${args[@]}"; then
-        echo "" >&2
-        echo "pipeline: ${stage} failed after $((SECONDS - t_stage)) s;" \
-            "re-run with --from ${stage} once fixed" >&2
+    t=${SECONDS}
+    # stdin from /dev/null: concurrent `docker compose run`s must not share
+    # (or allocate) a TTY.
+    if ! bash "${SCRIPTS_DIR}/watod-run.sh" "${stage}" "${ARGS[@]}" </dev/null 2>&1 |
+        sed -u "s/^/[${tag}] /"; then
+        echo "${tag}" >"${MARKS}/FAILED"
+        echo "pipeline: ${tag} failed after $((SECONDS - t)) s" >&2
+        return 1
+    fi
+    echo "<== ${tag} done in $((SECONDS - t)) s"
+}
+
+if in_range ingest; then
+    run ingest ingest || exit 1
+fi
+
+# The chunks ingest wrote (its per-chunk manifest.json marks a finished chunk).
+CHUNK_ROOT="${WATO_WORLD_DIR}/data/artifacts/raw/${RESOLVED_ID}/chunks"
+CHUNKS=()
+if [[ -d "${CHUNK_ROOT}" ]]; then
+    while IFS= read -r c; do
+        CHUNKS+=("${c}")
+    done < <(find "${CHUNK_ROOT}" -mindepth 2 -maxdepth 2 -name manifest.json \
+        -printf '%h\n' | xargs -r -n1 basename | sort)
+fi
+if ((${#CHUNKS[@]} == 0)); then
+    if ((DRY_RUN)); then
+        CHUNKS=("<chunk>")
+    else
+        echo "pipeline: no ingested chunks under ${CHUNK_ROOT}" >&2
         exit 1
     fi
-    echo "<== ${stage} done in $((SECONDS - t_stage)) s"
+fi
+echo "  ${#CHUNKS[@]} chunk(s): ${CHUNKS[*]}"
+
+# A stage outside --from/--to counts as done.
+for stage in "${STAGES[@]}"; do
+    if ! in_range "${stage}"; then
+        mark "${stage}"
+        for c in "${CHUNKS[@]}"; do mark "${stage}.${c}"; done
+    fi
+done
+
+lane_lidar() {
+    local c
+    if in_range lidar_preprocessing; then
+        for c in "${CHUNKS[@]}"; do
+            run "lidar ${c}" lidar_preprocessing "${c}" || return 1
+            mark "lidar_preprocessing.${c}"
+        done
+        run "lidar bag" lidar_preprocessing || return 1
+    fi
+    mark lidar_preprocessing
+}
+
+# lane_gpu <k>: chunks k, k + GPU_LANES, ...
+lane_gpu() {
+    local c i
+    for ((i = $1; i < ${#CHUNKS[@]}; i += GPU_LANES)); do
+        c="${CHUNKS[$i]}"
+        wait_for "lidar_preprocessing.${c}" || return 1
+        if in_range perception_2d; then
+            run "perception ${c}" perception_2d "${c}" || return 1
+            mark "perception_2d.${c}"
+        fi
+        if in_range detection_3d; then
+            run "detection ${c}" detection_3d "${c}" || return 1
+            mark "detection_3d.${c}"
+        fi
+    done
+}
+
+lane_labels() {
+    local c
+    for c in "${CHUNKS[@]}"; do
+        wait_for "perception_2d.${c}" || return 1
+        if in_range semantic_lifting; then
+            run "lifting ${c}" semantic_lifting "${c}" || return 1
+            mark "semantic_lifting.${c}"
+        fi
+        if in_range proposal_generation; then
+            wait_for lidar_preprocessing || return 1
+            wait_for "detection_3d.${c}" || return 1
+            run "proposals ${c}" proposal_generation "${c}" || return 1
+            mark "proposal_generation.${c}"
+        fi
+    done
+}
+
+if ((DRY_RUN)); then
+    # Print each lane's commands in order.
+    lane_lidar
+    for c in "${CHUNKS[@]}"; do mark "lidar_preprocessing.${c}"; done
+    for ((k = 0; k < GPU_LANES; k++)); do lane_gpu "${k}"; done
+    for c in "${CHUNKS[@]}"; do mark "perception_2d.${c}" "detection_3d.${c}"; done
+    lane_labels
+else
+    lane_lidar &
+    LANE_PIDS+=($!)
+    for ((k = 0; k < GPU_LANES; k++)); do
+        lane_gpu "${k}" &
+        LANE_PIDS+=($!)
+    done
+    lane_labels &
+    LANE_PIDS+=($!)
+    failed=0
+    for pid in "${LANE_PIDS[@]}"; do
+        wait "${pid}" || failed=1
+    done
+    LANE_PIDS=()
+    if ((failed)) || [[ -e "${MARKS}/FAILED" ]]; then
+        echo "" >&2
+        echo "pipeline: $(cat "${MARKS}/FAILED" 2>/dev/null || echo "a lane") failed;" \
+            "re-run once fixed (finished chunks are skipped)" >&2
+        exit 1
+    fi
+fi
+
+for stage in tracking label_refinement; do
+    if in_range "${stage}"; then
+        run "${stage}" "${stage}" || exit 1
+    fi
 done
 
 if ((!DRY_RUN)); then

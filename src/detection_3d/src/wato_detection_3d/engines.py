@@ -125,7 +125,10 @@ def _build_plan(trt, onnx_path: str, plan_path: str, int8: bool) -> None:
     plan = builder.build_serialized_network(network, config)
     if plan is None:
         raise RuntimeError(f"TensorRT failed to build {onnx_path}")
-    tmp = plan_path + ".tmp"
+    # Per-process temporary: chunks run concurrently (watod pipeline
+    # --gpu-lanes) may build the same missing engine at once; each replaces
+    # the plan whole.
+    tmp = f"{plan_path}.{os.getpid()}.tmp"
     with open(tmp, "wb") as fh:
         fh.write(plan)
     os.replace(tmp, plan_path)
@@ -173,8 +176,11 @@ def prepare(
             log.info("building TensorRT engine %s (minutes, once per GPU)", plan)
             int8 = cfg.precision == "int8" and name in INT8_PLANS
             _build_plan(trt, os.path.join(cfg.dir, onnx), plan, int8)
-    with open(os.path.join(directory, "build_info.json"), "w", encoding="utf-8") as fh:
+    info_path = os.path.join(directory, "build_info.json")
+    tmp = f"{info_path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2)
+    os.replace(tmp, info_path)
     plan = lambda n: os.path.join(directory, f"{n}.plan")  # noqa: E731
     return Engines(
         directory=directory,

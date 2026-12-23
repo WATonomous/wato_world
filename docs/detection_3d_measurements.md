@@ -121,3 +121,18 @@ matched objects alone helps scene-0061's continuity and hurts scene-1100's.
 `fusion_detector.enabled` stays off by default: the gains are measured on
 scenes the model was trained on, and the fragmentation is unresolved.
 Turning it on is one config line per profile.
+
+## Run-to-run variation (WATO, 2026-11-22)
+
+The same chunk (May 30 `0007`, 355 frames, 70,997 boxes) run four times —
+the committed code, the threaded image loading twice, and the file on disk —
+with byte-identical model inputs (points, images, matrices, timestamps,
+hashed per frame). No two runs agree on any box row. Of the ~465 boxes at
+score ≥ 0.6, 11–18 appear in one run and not another, and a matched box's
+score moves by up to 0.10; the differences between two runs of one code are
+as large as between the old and new code. The camera encoder alone is
+deterministic; `docs/sensor_setup.md` attributes the full model's repeat
+variation to its stochastic LiDAR voxelization. `fusion_detector` boxes, and the proposals
+and tracks built on them, therefore differ slightly between reruns of one
+bag. Scripts and per-run tables: `data/artifacts/eval_runs/2026-11-22_speedups/`
+(`verify_det_inputs.py`, `det_diff.py`).

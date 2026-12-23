@@ -8,6 +8,7 @@ silent slow fallback.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -26,6 +27,7 @@ try:
         _extract_cov_numba,
         _update_sweep_numba,
     )
+    from . import _sharded_kernel
 
     _NUMBA_AVAILABLE = True
 except Exception as _e:  # noqa: BLE001 — half-installed numba can raise AttributeError
@@ -125,18 +127,12 @@ def accumulate_cov(
     )
 
 
-def compute_normals(cov_dicts: tuple, min_pts: int = 3) -> tuple:
-    """Per-voxel surface normal (smallest-eigenvector of the return covariance)
-    as (nx, ny, nz) dicts. Only planar voxels with >= min_pts returns get a
-    normal; the rest are omitted (the carve gate treats them as carvable).
-    """
-    _require_numba()
+def _normal_arrays(cov_dicts: tuple, min_pts: int) -> tuple:
+    """(keys, nx, ny, nz, valid): every voxel's smallest-eigenvector normal of
+    its return covariance (float32), valid for planar voxels with >= min_pts
+    returns."""
     cnt = cov_dicts[0]
     n = len(cnt)
-    nx, ny, nz = make_normal_dicts()
-    if n == 0:
-        return nx, ny, nz
-
     keys = np.empty(n, dtype=np.int64)
     cnt_a = np.empty(n, dtype=np.int64)
     moments = [np.empty(n, dtype=np.float64) for _ in range(9)]
@@ -167,18 +163,58 @@ def compute_normals(cov_dicts: tuple, min_pts: int = 3) -> tuple:
     # Planarity: smallest eigenvalue much smaller than largest → a real plane.
     planar = evals[:, 0] <= 0.1 * np.maximum(evals[:, 2], 1e-12)
     valid = (cnt_a >= min_pts) & planar
-
-    _build_normal_dicts_numba(
+    return (
         keys,
         normals[:, 0].astype(np.float32),
         normals[:, 1].astype(np.float32),
         normals[:, 2].astype(np.float32),
         valid,
-        nx,
-        ny,
-        nz,
     )
+
+
+def compute_normals(cov_dicts: tuple, min_pts: int = 3) -> tuple:
+    """Per-voxel surface normal (smallest-eigenvector of the return covariance)
+    as (nx, ny, nz) dicts. Only planar voxels with >= min_pts returns get a
+    normal; the rest are omitted (the carve gate treats them as carvable).
+    """
+    _require_numba()
+    nx, ny, nz = make_normal_dicts()
+    if len(cov_dicts[0]) == 0:
+        return nx, ny, nz
+    keys, nxa, nya, nza, valid = _normal_arrays(cov_dicts, min_pts)
+    _build_normal_dicts_numba(keys, nxa, nya, nza, valid, nx, ny, nz)
     return nx, ny, nz
+
+
+def compute_normal_table(cov_dicts: tuple, min_pts: int = 3) -> tuple:
+    """compute_normals' normals as ShardedLogOdds' shared table
+    (keys, nx, ny, nz); an empty table disables the incidence gate."""
+    _require_numba()
+    if len(cov_dicts[0]) == 0:
+        return _empty_normal_table()
+    keys, nxa, nya, nza, valid = _normal_arrays(cov_dicts, min_pts)
+    if not valid.any():
+        return _empty_normal_table()
+    return _sharded_kernel.build_normal_table(
+        keys[valid], nxa[valid], nya[valid], nza[valid], _capacity(int(valid.sum()))
+    )
+
+
+def _empty_normal_table() -> tuple:
+    return (
+        np.empty(0, np.int64),
+        np.empty(0, np.float32),
+        np.empty(0, np.float32),
+        np.empty(0, np.float32),
+    )
+
+
+def _capacity(n: int) -> int:
+    """A power-of-two table size holding n keys under the kernel's load cap."""
+    cap = 16
+    while cap * _sharded_kernel._MAX_LOAD <= n:
+        cap *= 2
+    return cap
 
 
 def update_sweep_log_odds(
@@ -321,3 +357,142 @@ def extract_log_odds_arrays(
     )
     order = np.argsort(keys_buf)
     return keys_buf[order], lo_buf[order], n_obs_buf[order], n_hits_buf[order]
+
+
+class ShardedLogOdds:
+    """The log-odds grid of update_sweep_log_odds, ray-traced on n_shards
+    threads. Each shard owns the voxels whose key hashes to it and walks every
+    ray, so each voxel sees its updates in the single-threaded order and the
+    grid is bit-identical to the typed-dict path (_sharded_kernel)."""
+
+    def __init__(self, n_shards: int):
+        _require_numba()
+        self.n_shards = max(1, int(n_shards))
+        self._state = [
+            (
+                np.full(1 << 16, _sharded_kernel.EMPTY, np.int64),
+                np.zeros(1 << 16, np.float32),
+                np.zeros(1 << 16, np.int32),
+                np.zeros(1 << 16, np.int32),
+                0,
+            )
+            for _ in range(self.n_shards)
+        ]
+        self._pool = (
+            ThreadPoolExecutor(max_workers=self.n_shards) if self.n_shards > 1 else None
+        )
+
+    def _each_shard(self, fn) -> None:
+        if self._pool is None:
+            fn(0)
+        else:
+            for _ in self._pool.map(fn, range(self.n_shards)):
+                pass
+
+    def trace_frame(
+        self,
+        sweep_origins: list[np.ndarray],
+        sweep_endpoints: list[np.ndarray],
+        sweep_is_ground: list[np.ndarray | None],
+        hit_keys: np.ndarray,
+        chunk_origin: np.ndarray,
+        voxel_size: float,
+        margin_m: float,
+        max_length_m: float,
+        l_occ: float,
+        l_free: float,
+        d_star: float,
+        normal_table: tuple,
+        grazing_cos: float,
+    ) -> None:
+        """One frame's sweeps, in order: update_sweep_log_odds on each, with
+        the frame's hit shield (hit_keys: its unique non-ground voxel keys;
+        empty = no shield) and the normals' incidence gate."""
+        if not sweep_endpoints:
+            return
+        endpoints = np.ascontiguousarray(
+            np.concatenate([np.asarray(e, np.float64) for e in sweep_endpoints])
+        )
+        is_ground = np.concatenate(
+            [
+                np.zeros(len(e), np.bool_) if g is None else np.asarray(g, np.bool_)
+                for e, g in zip(sweep_endpoints, sweep_is_ground)
+            ]
+        )
+        offsets = np.zeros(len(sweep_endpoints) + 1, np.int64)
+        np.cumsum([len(e) for e in sweep_endpoints], out=offsets[1:])
+        origins = np.ascontiguousarray(np.stack(sweep_origins).astype(np.float64))
+        hit_keys = np.ascontiguousarray(hit_keys, dtype=np.int64)
+        nkeys, nx, ny, nz = normal_table
+
+        def run(shard: int) -> None:
+            self._state[shard] = _sharded_kernel.trace_frame_shard(
+                shard,
+                self.n_shards,
+                origins,
+                offsets,
+                endpoints,
+                is_ground,
+                float(chunk_origin[0]),
+                float(chunk_origin[1]),
+                float(chunk_origin[2]),
+                float(voxel_size),
+                float(margin_m),
+                float(max_length_m),
+                float(l_occ),
+                float(l_free),
+                float(d_star),
+                nkeys,
+                nx,
+                ny,
+                nz,
+                float(grazing_cos),
+                hit_keys,
+                *self._state[shard],
+            )
+
+        self._each_shard(run)
+
+    def apply_global_map_boost(
+        self, hit_keys: np.ndarray, hit_r_star: np.ndarray, l_occ_boost: float
+    ) -> None:
+        """apply_global_map_boost on this grid: log-odds only."""
+        if hit_keys.size == 0:
+            return
+        unique_keys, inv = np.unique(hit_keys, return_inverse=True)
+        max_r_star = np.zeros(len(unique_keys), dtype=np.float32)
+        np.maximum.at(max_r_star, inv, hit_r_star.astype(np.float32))
+        unique_keys = unique_keys.astype(np.int64)
+
+        def run(shard: int) -> None:
+            self._state[shard] = _sharded_kernel.boost_shard(
+                shard,
+                self.n_shards,
+                unique_keys,
+                max_r_star,
+                float(l_occ_boost),
+                *self._state[shard],
+            )
+
+        self._each_shard(run)
+
+    def arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(unique_keys, lo, n_obs, n_hits) sorted by key, as
+        extract_log_odds_arrays."""
+        parts = []
+        for keys, lo, n_obs, n_hits, _ in self._state:
+            used = keys != _sharded_kernel.EMPTY
+            parts.append((keys[used], lo[used], n_obs[used], n_hits[used]))
+        keys = np.concatenate([p[0] for p in parts])
+        order = np.argsort(keys)
+        return (
+            keys[order],
+            np.concatenate([p[1] for p in parts])[order],
+            np.concatenate([p[2] for p in parts])[order],
+            np.concatenate([p[3] for p in parts])[order],
+        )
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown()
+            self._pool = None
