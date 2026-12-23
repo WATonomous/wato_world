@@ -4,7 +4,7 @@
 # Usage:
 #   watod pipeline --bag <bag> [--bag-id <id>] [--profile <name>]
 #                  [--force <stage>[,<stage>...]|all] [--from <stage>]
-#                  [--to <stage>] [--sequential] [--dry-run]
+#                  [--to <stage>] [--sequential] [--accept-existing] [--dry-run]
 #
 # Stages overlap chunk by chunk. After ingest, three lanes run at once:
 #   lidar:  lidar_preprocessing Steps A-C chunk by chunk, then the bag-level
@@ -21,9 +21,12 @@
 # over all chunks instead.
 #
 # Every stage skips the work it has already done, so a re-run only does what
-# is missing. --force <stage> re-runs that stage and every later one: their
-# inputs changed, and a stage only checks that its outputs exist. The
-# bag-level LiDAR steps are never forced: they redo themselves when older than
+# is missing. It skips only outputs made with the settings and inputs it has
+# now, and otherwise stops, naming what changed. --force <stage> re-runs that
+# stage and every later one, since their inputs change with it. Outputs made
+# before stages recorded this need --accept-existing once: every stage then
+# records its finished outputs as made with this profile, computing nothing.
+# The bag-level LiDAR steps are never forced: they redo themselves when older than
 # the chunks' Steps A-C. A stage not active as :dev runs its image as last
 # built, so rebuild (`watod build`) after changing its code.
 #
@@ -66,6 +69,8 @@ Options:
   --gpu-lanes N        Chunks whose GPU stages run at once (default 1).
   --sequential         One stage at a time over all chunks, instead of
                        overlapping the stages chunk by chunk.
+  --accept-existing    Compute nothing: record outputs that predate the record
+                       of what made them as made with this profile's configs.
   --dry-run            Print each stage's command without running it.
   -h, --help           Show this help.
 
@@ -123,6 +128,7 @@ FROM="${STAGES[0]}"
 TO="${STAGES[-1]}"
 DRY_RUN=0
 SEQUENTIAL=0
+ACCEPT_EXISTING=0
 GPU_LANES=1
 # Worker processes for the bag-level LiDAR steps (Step F's per-chunk
 # clustering), as the May 30 run used.
@@ -158,6 +164,11 @@ while [[ $# -gt 0 ]]; do
             SEQUENTIAL=1
             shift
             ;;
+        --accept-existing)
+            ACCEPT_EXISTING=1
+            SEQUENTIAL=1
+            shift
+            ;;
         --gpu-lanes)
             GPU_LANES="${2:?--gpu-lanes needs a count}"
             if ! [[ "${GPU_LANES}" =~ ^[1-9][0-9]*$ ]]; then
@@ -184,6 +195,11 @@ done
 
 if [[ -z "${BAG}" ]]; then
     usage >&2
+    exit 64
+fi
+
+if ((ACCEPT_EXISTING)) && [[ -n "${FORCE_LIST}" ]]; then
+    echo "--accept-existing keeps the outputs --force would remake; use one" >&2
     exit 64
 fi
 
@@ -261,6 +277,7 @@ if ((SEQUENTIAL)); then
         stage="${STAGES[$i]}"
         stage_args "${stage}"
         ((i >= FORCE_I)) && ARGS+=(--force)
+        ((ACCEPT_EXISTING)) && ARGS+=(--accept-existing)
         echo ""
         echo "==> [$((i - FROM_I + 1))/${n}] ${stage} ($(code_of "${stage}")): watod run ${stage} ${ARGS[*]}"
         if ((DRY_RUN)); then

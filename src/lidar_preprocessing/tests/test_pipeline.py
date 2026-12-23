@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from wato_common.artifact_store import (
+    chunk_root,
     calibration_path,
     chunks_index_path,
     ensure_local_dir,
@@ -20,6 +21,7 @@ from wato_common.artifact_store import (
     local_path,
     poses_path,
 )
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.io.parquet_io import write_table
 from wato_common.schemas import (
     CHUNK_SCHEMA,
@@ -143,6 +145,9 @@ def test_skips_completed_chunks(tmp_env):
     _write_summary(bag_id, "chunk0")
 
     cfg = ComponentConfig()
+    pipeline._write_chunk_manifest(
+        bag_id, "chunk0", None, pipeline._recipe(cfg, bag_id, "chunk0")
+    )
     with mock.patch.object(pipeline.deskew, "process_chunk") as mock_deskew:
         pipeline.run(cfg, bag_id=bag_id)
     mock_deskew.assert_not_called()
@@ -206,14 +211,16 @@ def test_force_flag_overrides_skip(tmp_env):
 
 
 def test_isolates_chunk_failures(tmp_env):
-    """One chunk failing must not stop subsequent chunks."""
+    """One chunk failing must not stop subsequent chunks, and the run must
+    then say so: nothing downstream starts from a partial bag."""
     bag_id = "bag_iso"
     _write_chunks_index(bag_id, ["chunk_bad", "chunk_good"])
     # Bootstrap only chunk_good — chunk_bad has no calibration/poses, so deskew raises.
     _bootstrap_chunk(bag_id, "chunk_good")
 
     cfg = ComponentConfig()
-    pipeline.run(cfg, bag_id=bag_id)
+    with pytest.raises(RuntimeError, match=r"failed on chunk\(s\) \['chunk_bad'\]"):
+        pipeline.run(cfg, bag_id=bag_id)
     # chunk_good produced ground.npz; chunk_bad did not.
     assert os.path.exists(local_path(ground_path(bag_id, "chunk_good")))
     assert not os.path.exists(local_path(ground_path(bag_id, "chunk_bad")))
@@ -226,7 +233,7 @@ def test_all_failures_raise(tmp_env):
     # No calibration / poses written → deskew will fail.
 
     cfg = ComponentConfig()
-    with pytest.raises(RuntimeError, match="all 1 chunks failed"):
+    with pytest.raises(RuntimeError, match="failed on chunk.*chunk_bad"):
         pipeline.run(cfg, bag_id=bag_id)
 
 
@@ -313,3 +320,81 @@ def test_cache_auto_disable_logged_in_summary(tmp_env, monkeypatch):
     rows = read_rows(lidar_proc_summary_path(bag_id, "chunk0"))
     assert rows[0]["cache_auto_disabled"] is True
     assert rows[0]["estimated_cache_bytes"] > 0
+
+
+def test_a_chunk_failing_in_the_second_pass_raises(tmp_env):
+    """Its outputs are still the first pass's, and the next run says so."""
+    bag_id = "bag_pass2"
+    _write_chunks_index(bag_id, ["chunk0", "chunk1"])
+    for cid in ("chunk0", "chunk1"):
+        _bootstrap_chunk(bag_id, cid)
+    cfg, real = ComponentConfig(), pipeline.classify.process_chunk
+
+    def failing(cfg, bag, chunk, **kw):
+        if chunk == "chunk1" and "global_map_prior" in kw:
+            raise RuntimeError("no memory")
+        return real(cfg, bag, chunk)
+
+    with (
+        mock.patch.object(pipeline, "reduce_static_map", return_value="map"),
+        mock.patch.object(pipeline.classify.GlobalMapPrior, "from_npz"),
+        mock.patch.object(pipeline.classify, "process_chunk", failing),
+        pytest.raises(RuntimeError, match=r"second pass failed on chunk.*chunk1"),
+    ):
+        pipeline.run(cfg, bag_id=bag_id, two_pass=True)
+    pipeline.run(cfg, bag_id=bag_id, chunk_id="chunk0", two_pass=True)
+    with pytest.raises(OutdatedOutputsError, match="mixes two runs"):
+        pipeline.run(cfg, bag_id=bag_id, chunk_id="chunk1")
+
+
+def test_a_finished_chunk_is_reused_only_under_the_settings_that_made_it(tmp_env):
+    bag_id = "bag_settings"
+    _write_chunks_index(bag_id, ["chunk0"])
+    _bootstrap_chunk(bag_id, "chunk0")
+    pipeline.run(ComponentConfig(), bag_id=bag_id)
+    pipeline.run(ComponentConfig(save_voxel_diagnostics=True), bag_id=bag_id)
+    with pytest.raises(OutdatedOutputsError, match="voxel_size_m was 0.15"):
+        pipeline.run(ComponentConfig(voxel_size_m=0.2), bag_id=bag_id)
+    with pytest.raises(OutdatedOutputsError, match="two_pass"):
+        pipeline.run(ComponentConfig(), bag_id=bag_id, two_pass=True)
+    pipeline.run(ComponentConfig(voxel_size_m=0.2), bag_id=bag_id, force=True)
+
+
+@pytest.mark.parametrize("two_pass", [False, True])
+def test_a_record_that_cannot_be_saved_fails_the_run(tmp_env, two_pass):
+    """The outputs are written; without the record nothing says what made them."""
+    bag_id = "bag_record"
+    _write_chunks_index(bag_id, ["chunk0", "chunk1"])
+    for cid in ("chunk0", "chunk1"):
+        _bootstrap_chunk(bag_id, cid)
+    blocked = local_path(
+        f"{chunk_root(bag_id, 'chunk0')}/manifest_lidar_preprocessing.json.tmp"
+    )
+    os.makedirs(os.path.dirname(blocked), exist_ok=True)
+    real = pipeline._run_classify_pass2
+
+    def block_then_pass2(*args, **kw):
+        begun = pipeline.classify.process_chunk
+
+        def process(cfg, bag, chunk, **k):
+            if chunk == "chunk0":
+                os.makedirs(blocked)
+            return begun(cfg, bag, chunk)
+
+        with mock.patch.object(pipeline.classify, "process_chunk", process):
+            real(*args, **kw)
+
+    if not two_pass:
+        os.makedirs(blocked)
+    with (
+        mock.patch.object(pipeline, "reduce_static_map", return_value="map"),
+        mock.patch.object(pipeline.classify.GlobalMapPrior, "from_npz"),
+        mock.patch.object(pipeline, "_run_classify_pass2", block_then_pass2),
+        pytest.raises(RuntimeError, match="chunk0") as failed,
+    ):
+        pipeline.run(ComponentConfig(), bag_id=bag_id, two_pass=two_pass)
+    assert "manifest_lidar_preprocessing.json" in str(failed.value)
+    os.rmdir(blocked)
+    pipeline.run(ComponentConfig(), bag_id=bag_id, chunk_id="chunk1", two_pass=two_pass)
+    with pytest.raises(OutdatedOutputsError):
+        pipeline.run(ComponentConfig(), bag_id=bag_id, chunk_id="chunk0")

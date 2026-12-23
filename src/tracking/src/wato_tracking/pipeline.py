@@ -35,6 +35,7 @@ from functools import partial
 from typing import Optional
 
 from wato_common import chunk_spans
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
@@ -65,6 +66,8 @@ from wato_tracking.config import ComponentConfig
 from wato_tracking.tracker import Observation
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "tracking"
 
 
 def bag_appearance(
@@ -373,56 +376,76 @@ def _judgement(
     )
 
 
+def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
+    """What one chunk brings to the bag's tracks."""
+    inputs = {
+        "chunk index": made_from.file_id(chunks_index_path(bag_id)),
+        "proposal_generation": made_from.run_of(
+            "proposal_generation", bag_id, chunk_id
+        ),
+    }
+    if cfg.existence.enabled:
+        inputs["lidar_preprocessing"] = made_from.run_of(
+            "lidar_preprocessing", bag_id, chunk_id
+        )
+    if cfg.appearance.enabled:
+        inputs["masklet embeddings"] = made_from.file_id(
+            masklet_embeddings_path(bag_id, chunk_id)
+        )
+    return made_from.Recipe.of(cfg, inputs)
+
+
 def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
     cfg: ComponentConfig,
     calibration: Optional[Calibration],
+    made: made_from.Recipe,
 ) -> None:
-    """Best-effort: never fails a run that succeeded."""
+    """Record the config and inputs behind this chunk's tracks."""
     root = chunk_root(bag_id, chunk_id)
-    try:
-        common_manifest.write(
-            component="tracking",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "proposals": proposals_path(bag_id, chunk_id),
-                "chunks_index": chunks_index_path(bag_id),
-                "manifest_proposal_generation": (
-                    f"{root}/{common_manifest.component_manifest_name('proposal_generation')}"
-                ),
-                **(
-                    {
-                        "manifest_lidar_preprocessing": (
-                            f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                        )
-                    }
-                    if cfg.existence.enabled
-                    else {}
-                ),
-                **(
-                    {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                    if cfg.appearance.enabled
-                    else {}
-                ),
-            },
-            outputs={
-                "tracks": tracks_path(bag_id),
-                "track_summaries": track_summaries_path(bag_id),
-                "track_confirmation": track_confirmation_path(bag_id),
-            },
-            config_path=config_path,
-            extra=(
+    common_manifest.write(
+        component="tracking",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "proposals": proposals_path(bag_id, chunk_id),
+            "chunks_index": chunks_index_path(bag_id),
+            "manifest_proposal_generation": (
+                f"{root}/{common_manifest.component_manifest_name('proposal_generation')}"
+            ),
+            **(
+                {
+                    "manifest_lidar_preprocessing": (
+                        f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+                    )
+                }
+                if cfg.existence.enabled
+                else {}
+            ),
+            **(
+                {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
+                if cfg.appearance.enabled
+                else {}
+            ),
+        },
+        outputs={
+            "tracks": tracks_path(bag_id),
+            "track_summaries": track_summaries_path(bag_id),
+            "track_confirmation": track_confirmation_path(bag_id),
+        },
+        config_path=config_path,
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            **(
                 {"appearance_calibration": dataclasses.asdict(calibration)}
                 if calibration is not None
-                else None
+                else {}
             ),
-            filename=common_manifest.component_manifest_name("tracking"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+        },
+        filename=common_manifest.component_manifest_name("tracking"),
+    )
 
 
 def run(
@@ -431,36 +454,56 @@ def run(
     bag_id: str,
     force: bool = False,
     config_path: Optional[str] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Track every chunk of the bag and link the tracks across chunks.
 
-    Skips when the bag's tracks exist unless force=True.
+    Skips when the bag's tracks exist unless force=True, and raises when they
+    were made with other settings or proposals. accept_existing: track nothing;
+    record tracks that predate the record of what made them as made with
+    ``cfg``.
     """
     index = io.load_chunks(bag_id)
     if not index:
         raise FileNotFoundError(
             f"No chunks found for bag {bag_id!r} — run ingest first."
         )
-    if tracks.exists(bag_id) and not force:
+    chunk_ids = [r["chunk_id"] for r in index]
+    finished = tracks.exists(bag_id) and not force
+    if finished:
+        tracks.read(bag_id)  # tracks written before a column was added raise here
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        chunk_ids if finished else [],
+        lambda cid: {made_from.OUTPUTS: _recipe(cfg, bag_id, cid)},
+        accept_existing=accept_existing,
+        config_path=config_path,
+    )
+    if accept_existing:
+        return
+    if finished:
         log.info("bag %s already tracked — skipping (use --force)", bag_id)
         return
-    chunk_ids = [r["chunk_id"] for r in index]
     missing = [c for c in chunk_ids if not proposals.exists(bag_id, c)]
     if missing:
         raise FileNotFoundError(
             f"bag {bag_id!r}: no proposals.parquet for chunks {missing} "
             "(run proposal_generation)"
         )
+    made = {cid: _recipe(cfg, bag_id, cid) for cid in chunk_ids}
     costs, calibration = bag_appearance(cfg, bag_id, chunk_ids)
     per_chunk = {
         cid: track_chunk(cfg, bag_id, cid, costs.get(cid)) for cid in chunk_ids
     }
     frames, summaries, judged = link_and_summarize(cfg, bag_id, index, per_chunk)
+    for cid in chunk_ids:
+        made_from.begin(_COMPONENT, bag_id, cid)
     # tracks.parquet is the completion marker: diagnostics come first.
     io.write_confirmation(bag_id, judged)
     tracks.write(bag_id, frames, summaries)
     for cid in chunk_ids:
-        _write_chunk_manifest(bag_id, cid, config_path, cfg, calibration)
+        _write_chunk_manifest(bag_id, cid, config_path, cfg, calibration, made[cid])
     log.info(
         "tracking complete for bag %s: %d chunks, %d tracks",
         bag_id,

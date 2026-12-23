@@ -5,6 +5,7 @@ written (frames, world boxes)."""
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 import pyarrow as pa
@@ -12,7 +13,9 @@ import pyarrow.parquet as pq
 import pytest
 from PIL import Image
 
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.artifact_store import (
+    chunk_root,
     bag_root,
     camera_image_path,
     chunks_index_path,
@@ -304,6 +307,20 @@ def test_cached_detections_reject_changed_sensor_inputs():
     _write_chunk()
     fake = _Fake()
     _run(_cfg(), fake)
-    with pytest.raises(ValueError, match="inputs/model differ"):
+    with pytest.raises(ValueError, match="points.past_sweeps was 9, is now 0"):
         _run(_cfg(points={"past_sweeps": 0}), fake)
     assert len(fake.calls) == 4
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _write_chunk()
+    blocked = local_path(f"{chunk_root(BAG, CHUNK)}/manifest_detection_3d.json.tmp")
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_detection_3d.json.*IsADirectoryError"
+    ):
+        _run(_cfg(), _Fake())
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        _run(_cfg(), _Fake())

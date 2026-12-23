@@ -43,10 +43,12 @@ from typing import Callable, Optional
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
     frame_index_path,
+    poses_path,
     refined_labels_path,
     track_summaries_path,
     tracks_path,
@@ -77,6 +79,8 @@ from wato_label_refinement import estimate, noise, outlines, refine, views
 from wato_label_refinement.config import ComponentConfig
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "label_refinement"
 
 # Margin when counting a box's points: ~3σ of the scanners' range noise.
 _COUNT_MARGIN_M = 0.1
@@ -626,15 +630,38 @@ def rows(
     ]
 
 
+def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
+    """What one chunk brings to the bag's refined labels."""
+    inputs = {
+        "tracking": made_from.run_of("tracking", bag_id, chunk_id),
+        "lidar_preprocessing": made_from.run_of(
+            "lidar_preprocessing", bag_id, chunk_id
+        ),
+        "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+    }
+    if cfg.parked.points == "lifted":
+        inputs["semantic_lifting"] = made_from.run_of(
+            "semantic_lifting", bag_id, chunk_id
+        )
+    if cfg.slf.enabled or (cfg.estimate.enabled and cfg.estimate.outlines):
+        inputs["perception_2d masks"] = made_from.run_of(
+            "perception_2d", bag_id, chunk_id, "masks"
+        )
+        inputs["calibration"] = made_from.calibration_id(bag_id, ["cameras"])
+        inputs["frame_index"] = made_from.file_id(frame_index_path(bag_id, chunk_id))
+    return made_from.Recipe.of(cfg, inputs, ignore=("slf.device", "estimate.workers"))
+
+
 def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
     with_views: bool,
+    made: made_from.Recipe,
     with_lifted: bool = False,
 ) -> None:
-    """Best-effort: never fails a run that succeeded. with_lifted: parked
-    pools read semantic_lifting's lifted candidates (parked.points)."""
+    """Record the config and inputs behind this chunk's labels. with_lifted:
+    parked pools read semantic_lifting's lifted candidates (parked.points)."""
     root = chunk_root(bag_id, chunk_id)
     lifted_inputs = (
         {
@@ -655,26 +682,24 @@ def _write_chunk_manifest(
         if with_views
         else {}
     )
-    try:
-        common_manifest.write(
-            component="label_refinement",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "tracks": tracks_path(bag_id),
-                "track_summaries": track_summaries_path(bag_id),
-                "manifest_lidar_preprocessing": (
-                    f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                ),
-                **view_inputs,
-                **lifted_inputs,
-            },
-            outputs={"refined_labels": refined_labels_path(bag_id)},
-            config_path=config_path,
-            filename=common_manifest.component_manifest_name("label_refinement"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+    common_manifest.write(
+        component="label_refinement",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "tracks": tracks_path(bag_id),
+            "track_summaries": track_summaries_path(bag_id),
+            "manifest_lidar_preprocessing": (
+                f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+            ),
+            **view_inputs,
+            **lifted_inputs,
+        },
+        outputs={"refined_labels": refined_labels_path(bag_id)},
+        config_path=config_path,
+        extra=made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+        filename=common_manifest.component_manifest_name("label_refinement"),
+    )
 
 
 def run(
@@ -683,15 +708,29 @@ def run(
     bag_id: str,
     force: bool = False,
     config_path: Optional[str] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Refine every track of the bag. Skips when refined labels exist unless
-    force=True."""
-    if refined_labels.exists(bag_id) and not force:
-        log.info("bag %s already refined — skipping (use --force)", bag_id)
-        return
+    force=True, and raises when they were made with other settings or inputs.
+    accept_existing: refine nothing; record labels that predate the record of
+    what made them as made with ``cfg``."""
     if not tracks.exists(bag_id):
         raise FileNotFoundError(f"bag {bag_id!r} has no tracks.parquet (run tracking)")
     frames, summaries = tracks.read(bag_id)
+    finished = refined_labels.exists(bag_id) and not force
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        sorted({f.chunk_id for f in frames}) if finished else [],
+        lambda cid: {made_from.OUTPUTS: _recipe(cfg, bag_id, cid)},
+        accept_existing=accept_existing,
+        config_path=config_path,
+    )
+    if accept_existing:
+        return
+    if finished:
+        log.info("bag %s already refined — skipping (use --force)", bag_id)
+        return
     rows_of: dict[str, list[TrackFrame]] = defaultdict(list)
     for f in frames:
         rows_of[f.track_id].append(f)
@@ -704,6 +743,7 @@ def run(
         and summary_of[tid].cls in cfg.parked.aggregate_classes
     }
     chunk_ids = sorted({f.chunk_id for fs in line.values() for f in fs})
+    made = {cid: _recipe(cfg, bag_id, cid) for cid in {f.chunk_id for f in frames}}
     trusted = {
         tid: trusted_frames(cfg, fs, summary_of[tid].cls) for tid, fs in line.items()
     }
@@ -878,13 +918,16 @@ def run(
                 if (b.chunk_id, b.sweep_id) == (f.chunk_id, f.sweep_id)
                 else replace(b, chunk_id=f.chunk_id, sweep_id=f.sweep_id, owned=f.owned)
             )
+    for cid in made:
+        made_from.begin(_COMPONENT, bag_id, cid)
     refined_labels.write(bag_id, out)
-    for cid in chunk_ids:
+    for cid in made:
         _write_chunk_manifest(
             bag_id,
             cid,
             config_path,
             bool(selected) or outlined,
+            made[cid],
             with_lifted=bool(parked) and cfg.parked.points == "lifted",
         )
     log.info(

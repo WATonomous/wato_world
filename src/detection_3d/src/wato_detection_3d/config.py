@@ -7,7 +7,7 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from wato_common.sensor_model import SensorModelParams
+from wato_common.sensor_model import TRAINING_SCANNER, SensorModelParams
 
 # The ONNX files BEVFusion's TensorRT engines are built from, the car's
 # (wato_monorepo bevfusion_core.cpp): four engines and the LiDAR backbone,
@@ -55,6 +55,13 @@ class FramesConfig(BaseModel):
     canonical_lidar: Optional[str] = None
 
 
+class ScannerParams(SensorModelParams):
+    # What detections made before this setting were read as: brightness passed
+    # through. made_from compares their record against this default, so a rig
+    # whose brightness now changes is remade and nuScenes is not.
+    profile: str = TRAINING_SCANNER
+
+
 class PointsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,7 +86,7 @@ class PointsConfig(BaseModel):
     # model reads it (wato_common.sensor_model.AsTrained). hdl32e, the training
     # scanner, is passed through. The car's node passes every scanner through.
     # No default: a wrong scanner changes every score and raises nothing.
-    sensor_model: SensorModelParams
+    sensor_model: ScannerParams
 
 
 class InputFrameConfig(BaseModel):

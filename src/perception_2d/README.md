@@ -54,7 +54,9 @@ caches and clears the chunk's `masks_2d/` and `depth_2d/` first (mask
 directories are named by masklet id, which is new every run). A resume cache
 made under another effective config or mask backend (or one recording
 neither) stops the run rather than mix masks: rerun with `--force`. A finished
-chunk is recomputed only with `--force`, whatever the config.
+chunk made with other settings or inputs stops the run too ("Reusing outputs"
+in the root README). Masks and depth are recorded apart: when only the depth is
+out of date, the message names the `depth` command, which keeps the masks.
 
 ## How a chunk runs
 

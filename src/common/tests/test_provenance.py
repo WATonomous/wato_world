@@ -172,3 +172,29 @@ def test_written_manifest_is_json_serializable(artifact_root):
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     assert doc["provenance"]["models"]["sam2"] == "facebook/sam2.1@abc"
+
+
+def test_a_manifest_that_cannot_be_saved_names_the_file_and_the_cause(artifact_root):
+    """Whole or not at all: the one already there stays, and no half file."""
+    uri = common_manifest.write(component="tracking", bag_id="b", chunk_id="k")
+    with pytest.raises(
+        common_manifest.ManifestWriteError, match=r"manifest\.json.*TypeError.*set"
+    ):
+        common_manifest.write(
+            component="tracking", bag_id="b", chunk_id="k", extra={"x": {1}}
+        )
+    path = uri.replace("file://", "")
+    with open(path, encoding="utf-8") as fh:
+        assert "x" not in json.load(fh)
+    assert not os.path.exists(path + ".tmp")
+
+
+def test_unreadable_versions_and_configs_are_recorded_as_unknown(
+    artifact_root, monkeypatch
+):
+    monkeypatch.delenv("WATO_GIT_COMMIT", raising=False)
+    m = common_manifest.build(
+        component="c", bag_id="b", chunk_id="k", config_path="/nowhere.yaml"
+    )
+    assert m["provenance"]["config_hash"] is None
+    assert m["provenance"]["environment"]["git_commit"] is None

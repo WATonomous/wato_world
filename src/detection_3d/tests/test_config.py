@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from wato_common import made_from
 from wato_detection_3d.config import MODEL_FILES, ComponentConfig, load_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
@@ -92,3 +93,17 @@ def test_a_config_has_to_name_its_scanner():
         "detection_3d.wato_6cam.yaml": "vlp32c",
         "detection_3d.wato_vls128.yaml": "vls128",
     }
+
+
+@pytest.mark.parametrize(
+    "name, stale", [("detection_3d", False), ("detection_3d.wato", True)]
+)
+def test_detections_made_before_the_brightness_curve_are_remade(name, stale):
+    """Their record doesn't know the setting. WATO's were read on the wrong
+    scale; nuScenes' come out the same."""
+    now = made_from.Recipe.of(load_config(str(CONFIG_DIR / f"{name}.yaml")), {})
+    before = {k: v for k, v in now.settings.items() if "sensor_model" not in k}
+    changed = made_from._differences({"settings": before, "inputs": {}}, now)
+    assert changed == (
+        ["points.sensor_model.profile was unset, is now 'vlp32c'"] if stale else []
+    )

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from wato_common import manifest as common_manifest
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.artifact_store import (
     chunk_root,
     local_path,
@@ -540,6 +541,16 @@ def test_sal_refines_on_the_one_scan_while_verification_pools(monkeypatch, metho
         assert r["n_bank_points"] > own  # the verification bank's size
 
 
+def test_proposals_made_with_other_settings_are_not_reused():
+    stage_chunk()
+    run(_cfg(), bag_id=BAG)
+    other = _cfg()
+    other.fusion.min_shared_points += 1
+    with pytest.raises(OutdatedOutputsError, match="fusion.min_shared_points"):
+        run(other, bag_id=BAG)
+    run(other, bag_id=BAG, force=True)
+
+
 @pytest.mark.parametrize(
     "rows, agrees",
     [
@@ -577,3 +588,19 @@ def test_masks_missing_for_verification_name_the_step_to_run():
     cfg.lifted.verification = VerificationConfig()
     with pytest.raises(FileNotFoundError, match="run perception_2d"):
         process_chunk(cfg, BAG, CHUNK)
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    stage_chunk()
+    blocked = local_path(
+        f"{chunk_root(BAG, CHUNK)}/manifest_proposal_generation.json.tmp"
+    )
+    os.makedirs(blocked)
+    with pytest.raises(
+        RuntimeError, match="manifest_proposal_generation.json.*IsADirectoryError"
+    ):
+        run(_cfg(), bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(_cfg(), bag_id=BAG)

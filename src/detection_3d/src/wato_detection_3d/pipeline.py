@@ -19,7 +19,6 @@ skipped, with the reason, rather than run on partial inputs.
 from __future__ import annotations
 
 import bisect
-import json
 import logging
 import os
 from collections import Counter, OrderedDict
@@ -28,6 +27,7 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 
+from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     calibration_path,
@@ -52,6 +52,10 @@ from wato_detection_3d import geometry, inputs, model
 from wato_detection_3d.config import ComponentConfig
 
 log = logging.getLogger(__name__)
+
+_COMPONENT = "detection_3d"
+#: Where the files are; model.sha256 says which model it is.
+_UNRELATED = ("model.dir", "model.engine_cache_dir")
 
 # World sweeps kept in memory: a frame reuses its predecessors' earlier sweeps.
 _SWEEP_CACHE = 32
@@ -331,55 +335,67 @@ def process_chunk(
     return status
 
 
+def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
+    return made_from.Recipe.of(
+        cfg,
+        {
+            "calibration": made_from.calibration_id(bag_id, ["cameras", "lidars"]),
+            "frame_index": made_from.file_id(frame_index_path(bag_id, chunk_id)),
+            "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+            "lidar_preprocessing": made_from.run_of(
+                "lidar_preprocessing", bag_id, chunk_id
+            ),
+        },
+        ignore=_UNRELATED,
+    )
+
+
 def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
     engine_info: dict,
     cfg: ComponentConfig,
+    made: made_from.Recipe,
 ) -> None:
-    """Record the config, model and inputs behind this chunk's detections.
-    Best-effort: never fails a chunk that succeeded. The per-sweep world files
-    are too many to hash; lidar_preprocessing's manifest stands in for them."""
+    """Record the config, model and inputs behind this chunk's detections. The
+    per-sweep world files are too many to hash; lidar_preprocessing's manifest stands in for them."""
     root = chunk_root(bag_id, chunk_id)
-    try:
-        common_manifest.write(
-            component="detection_3d",
-            bag_id=bag_id,
-            chunk_id=chunk_id,
-            inputs={
-                "calibration": calibration_path(bag_id),
-                "frame_index": frame_index_path(bag_id, chunk_id),
-                "poses": poses_path(bag_id, chunk_id),
-                "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
-                "manifest_lidar_preprocessing": (
-                    f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
-                ),
+    common_manifest.write(
+        component="detection_3d",
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        inputs={
+            "calibration": calibration_path(bag_id),
+            "frame_index": frame_index_path(bag_id, chunk_id),
+            "poses": poses_path(bag_id, chunk_id),
+            "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
+            "manifest_lidar_preprocessing": (
+                f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+            ),
+        },
+        outputs={
+            "detections_3d": detections_3d_path(bag_id, chunk_id),
+            "detections_3d_frames": detections_3d_frames_path(bag_id, chunk_id),
+        },
+        config_path=config_path,
+        models={
+            "bevfusion": f"{engine_info['model_dir']}@sha256:"
+            + ",".join(
+                f"{k}={v}" for k, v in sorted(engine_info["model_files_sha256"].items())
+            )
+        },
+        extra={
+            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
+            "engines": engine_info,
+            "inference_config": cfg.model_dump(),
+            "unhashed_inputs": {
+                "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
+                "camera_images": f"{root}/cam_*",
             },
-            outputs={
-                "detections_3d": detections_3d_path(bag_id, chunk_id),
-                "detections_3d_frames": detections_3d_frames_path(bag_id, chunk_id),
-            },
-            config_path=config_path,
-            models={
-                "bevfusion": f"{engine_info['model_dir']}@sha256:"
-                + ",".join(
-                    f"{k}={v}"
-                    for k, v in sorted(engine_info["model_files_sha256"].items())
-                )
-            },
-            extra={
-                "engines": engine_info,
-                "inference_config": cfg.model_dump(),
-                "unhashed_inputs": {
-                    "world_sweeps": lidar_proc_dir(bag_id, chunk_id),
-                    "camera_images": f"{root}/cam_*",
-                },
-            },
-            filename=common_manifest.component_manifest_name("detection_3d"),
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("failed to write manifest for chunk %s", chunk_id, exc_info=True)
+        },
+        filename=common_manifest.component_manifest_name("detection_3d"),
+    )
 
 
 def run(
@@ -390,9 +406,14 @@ def run(
     force: bool = False,
     config_path: Optional[str] = None,
     make_detector: Optional[Callable[[], tuple[model.Detector, dict]]] = None,
+    accept_existing: bool = False,
 ) -> None:
     """Process one bag (or one chunk). Skips chunks whose detections exist
-    unless force=True.
+    unless force=True, and raises before any work when one was made with
+    another model, settings or inputs.
+
+    accept_existing: detect nothing; record finished chunks that predate the
+    record of what made them as made with ``cfg``.
 
     make_detector: returns the detector and the info its manifest records;
     defaults to BEVFusion on engines built from cfg.model (tests pass a fake).
@@ -406,27 +427,28 @@ def run(
         chunks = [c for c in chunks if c["chunk_id"] == chunk_id]
         if not chunks:
             raise ValueError(f"chunk_id {chunk_id!r} not found for bag {bag_id!r}")
-    if not force:
-        for c in chunks:
-            cid = c["chunk_id"]
-            if not detections_3d.exists(bag_id, cid):
-                continue
-            path = local_path(chunk_root(bag_id, cid)) + "/manifest_detection_3d.json"
-            saved = {}
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as fh:
-                    saved = json.load(fh).get("inference_config", {})
-            if saved != cfg.model_dump():
-                raise ValueError(
-                    f"chunk {cid}: existing detection_3d inputs/model differ or "
-                    "are unrecorded; rerun detection_3d and downstream stages "
-                    "with --force (sensor changes require --force ingest)."
-                )
     todo = [
         c["chunk_id"]
         for c in chunks
         if force or not detections_3d.exists(bag_id, c["chunk_id"])
     ]
+    made_from.settle(
+        _COMPONENT,
+        bag_id,
+        [c["chunk_id"] for c in chunks if c["chunk_id"] not in todo],
+        lambda cid: {made_from.OUTPUTS: _recipe(cfg, bag_id, cid)},
+        accept_existing=accept_existing,
+        config_path=config_path,
+        recorded_settings=lambda m: {
+            made_from.OUTPUTS: made_from.settings_of(
+                m["inference_config"], ignore=_UNRELATED
+            )
+        }
+        if "inference_config" in m
+        else {},
+    )
+    if accept_existing:
+        return
     for c in chunks:
         if c["chunk_id"] not in todo:
             log.info(
@@ -445,8 +467,10 @@ def run(
 
     detector, info = make_detector()
     for cid in todo:
+        made = _recipe(cfg, bag_id, cid)
+        made_from.begin(_COMPONENT, bag_id, cid)
         process_chunk(cfg, bag_id, cid, detector)
-        _write_chunk_manifest(bag_id, cid, config_path, info, cfg)
+        _write_chunk_manifest(bag_id, cid, config_path, info, cfg, made)
     log.info(
         "detection_3d complete for bag %s: %d processed, %d skipped",
         bag_id,
