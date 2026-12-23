@@ -1088,7 +1088,7 @@ class RefinedTrackRow(BaseModel):
     heading is undirected (mod pi), as proposed. size_source says where the
     size came from: "aggregate" (fit to the parked track's points over every
     frame), "percentile" (a high percentile of its densest frames' boxes),
-    "slf" (a box shape fit to the track's masks and points, which replaced
+    "estimate" (one estimate with its path, from every measurement), "slf" (a box shape fit to the track's masks and points, which replaced
     either where it passed SLF's gates). confidence is an uncalibrated ranking
     until labels calibrate it. owned is tracks.parquet's. The residual
     columns are null unless the step that measures them ran.
@@ -1119,7 +1119,8 @@ class RefinedTrackRow(BaseModel):
     # its LiDAR returns (outside only, for a class whose box encloses them).
     residual_silhouette: Optional[float] = None
     residual_lidar_fit: Optional[float] = None
-    # RMS distance [m] between the anchored and the smoothed centres (moving).
+    # RMS distance [m] between the anchored and the smoothed centres
+    # (size_source "percentile").
     residual_smoothness: Optional[float] = None
 
 

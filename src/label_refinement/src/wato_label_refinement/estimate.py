@@ -1,0 +1,410 @@
+"""One estimate per track: every frame's box from every measurement of it.
+
+A track is one rigid box on one smooth path. Its measurements each say
+something about that, with their own error: the detector's whole-object box,
+the faces the LiDAR returns reach, the ground under it. This module finds the
+size and path that explain all of them together (a maximum a posteriori
+estimate; for a fixed size, an iterated Kalman smoother), instead of deciding
+size, then position, then smoothing, each once.
+
+State: x, y, heading, bottom and velocity per frame, and one log l, w, h.
+Every source says where the box's six faces are, so a detector's box and the
+returns' extent are the same kind of measurement. Residuals, by the group
+whose error scale (Noise) they share:
+
+  seen           a source's side face against the box's, for a face the sensor
+                 is in front of
+  end, side      the same for faces it isn't, across the length and the width.
+                 Returns there stop short by more the fewer there are
+                 (Noise.reach)
+  top, bottom    a source's top / bottom face; the ground measured under the
+                 box is one more bottom
+  yaw            the detector's heading, modulo pi
+  acc            constant velocity, its change a white-noise acceleration
+                 (Bar-Shalom), so a gap of any length costs what it should
+  slip           velocity across the heading: wheels don't go sideways. It
+                 vanishes at standstill, where velocity says nothing about
+                 heading. Not for a person
+  turn, climb    random walks of the heading and the bottom
+  size           log size about the class mean
+
+A source's errors persist: a detector that puts a car 0.3 m too far back does
+so again 50 ms later, so N frames are not N looks. Each source's error on each
+face is a first-order Gauss-Markov process along the track (its scale, and the
+time it is remembered over), and the residuals are its innovations, the
+measurement differencing of Bryson & Henrikson (1968): a source's level counts
+about once per correlation time, its changes from frame to frame fully.
+Innovations are Student's t with NU degrees of freedom: a box that jumps onto
+a hedge or the next car is an outlier, not a pull.
+
+Nothing here is a tuned weight: noise.py measures every scale and
+correlation time from how the measurements disagree along the recording's own
+tracks.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+from scipy import sparse
+from scipy.sparse.linalg import splu
+
+NU = 4.0  # Lange, Little & Taylor 1989's value for a robust t of unknown nu
+_X, _Y, _PSI, _Z, _VX, _VY = range(6)
+_K = 6
+_DETECTOR, _RETURNS, _GROUND = range(3)
+
+MEASURED = ("seen", "end", "side", "top", "bottom", "yaw")
+MODEL = ("acc", "slip", "turn", "climb", "size")
+GROUPS = MEASURED + MODEL
+
+
+@dataclass(frozen=True)
+class Noise:
+    """sigma: each group's scale, in its residual's unit (m, rad; acc in
+    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, size in log).
+    memory_s: the time constant a measured group's error decays with."""
+
+    sigma: dict[str, float]
+    memory_s: dict[str, float]
+    # "end" and "side": (a, b), n returns' extent there is off by exp(a) n^b.
+    reach: dict[str, tuple[float, float]]
+
+    def returns_scale(self, group: str, n: np.ndarray) -> np.ndarray:
+        """n returns' scale on an unseen face, never under the detector's."""
+        a, b = self.reach[group]
+        return np.maximum(np.exp(a) * np.maximum(n, 1.0) ** b, self.sigma[group])
+
+
+@dataclass(frozen=True)
+class Track:
+    """One track's measurements, one entry per frame in time order; NaN where
+    a frame has none."""
+
+    t: np.ndarray  # (N,) s, strictly increasing
+    ego: np.ndarray  # (N, 2) the sensor's position
+    det: np.ndarray  # (N, 7) x, y, bottom, heading, l, w, h
+    hulls: list[Optional[np.ndarray]]  # (M, 2) returns' BEV hull per frame
+    n_returns: np.ndarray  # (N,) how many returns the hull is of
+    top: np.ndarray  # (N,) the returns' highest z
+    own_z: np.ndarray  # (N,) the observed box's bottom
+    ground_z: np.ndarray  # (N,) ground height, where measured under the box
+    size_mean: np.ndarray  # (3,) the class's l, w, h
+    slips: bool  # its velocity may cross its heading (a person's)
+
+
+@dataclass(frozen=True)
+class Solution:
+    state: np.ndarray  # (N, 6)
+    size: np.ndarray  # (3,) l, w, h
+    seen: np.ndarray  # (N, 4) facing()
+    converged: bool
+
+
+def _half_turn(a: np.ndarray) -> np.ndarray:
+    return (a + np.pi / 2) % np.pi - np.pi / 2
+
+
+class _Rows:
+    """Residuals and their Jacobian, gathered group by group."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.r: list[np.ndarray] = []
+        self.group: list[np.ndarray] = []
+        self.frame: list[np.ndarray] = []
+        self.series: list[np.ndarray] = []
+        self._i: list[np.ndarray] = []
+        self._j: list[np.ndarray] = []
+        self._v: list[np.ndarray] = []
+        self._m = 0
+
+    def add(self, group: str, frames, r, d: dict, series: int = -1) -> None:
+        """d: {column: derivative}; a column is (offset in frames, state
+        index), or an int for a log size. series: which source's which face,
+        for a measurement (in frame order)."""
+        m = len(frames)
+        if m == 0:
+            return
+        rows = np.arange(self._m, self._m + m)
+        for c, v in d.items():
+            col = (
+                np.full(m, _K * self.n + c)
+                if isinstance(c, int)
+                else _K * (frames + c[0]) + c[1]
+            )
+            self._i.append(rows)
+            self._j.append(col)
+            self._v.append(np.broadcast_to(np.asarray(v, float), (m,)))
+        self.r.append(np.asarray(r, float))
+        self.group.append(np.full(m, GROUPS.index(group)))
+        self.frame.append(frames)
+        self.series.append(np.full(m, series))
+        self._m += m
+
+    def done(self) -> "Residuals":
+        J = sparse.csr_matrix(
+            (
+                np.concatenate(self._v),
+                (np.concatenate(self._i), np.concatenate(self._j)),
+            ),
+            shape=(self._m, _K * self.n + 3),
+        )
+        return Residuals(
+            np.concatenate(self.r),
+            J,
+            np.concatenate(self.group),
+            np.concatenate(self.frame),
+            np.concatenate(self.series),
+        )
+
+
+@dataclass(frozen=True)
+class Residuals:
+    r: np.ndarray  # (M,)
+    J: sparse.csr_matrix  # (M, 6N + 3)
+    group: np.ndarray  # (M,) index into GROUPS
+    frame: np.ndarray  # (M,)
+    series: np.ndarray  # (M,) -1 where the errors are independent
+
+    def innovations(self, t: np.ndarray, noise: Noise) -> "Residuals":
+        """Each measurement less what its source's last error predicts, at
+        the scale of the error itself."""
+        m = len(self.r)
+        at = np.flatnonzero(self.series >= 0)
+        at = at[np.lexsort((self.frame[at], self.group[at], self.series[at]))]
+        a, b = at[:-1], at[1:]
+        same = (self.series[a] == self.series[b]) & (self.group[a] == self.group[b])
+        a, b = a[same], b[same]
+        memory = np.array([noise.memory_s.get(g, 0.0) for g in GROUPS])[self.group[b]]
+        dt = t[self.frame[b]] - t[self.frame[a]]
+        rho = np.exp(-dt / np.maximum(memory, 1e-6))
+        keep = rho > 0.01  # forgotten: independent, and no needless coupling
+        a, b, rho = a[keep], b[keep], rho[keep]
+        scale = np.ones(m)
+        scale[b] = 1 / np.sqrt(1 - rho**2)
+        D = sparse.diags(scale).tolil()
+        D[b, a] = -rho * scale[b]
+        D = D.tocsr()
+        return Residuals(D @ self.r, D @ self.J, self.group, self.frame, self.series)
+
+
+# A box's side faces: which way along which axis (True: its length's).
+FACES = ((1.0, True), (-1.0, True), (1.0, False), (-1.0, False))
+
+
+def facing(trk: Track, xyh: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """(N, 4) bool, the FACES of each frame's box the sensor is in front of."""
+    c, s = np.cos(xyh[:, 2]), np.sin(xyh[:, 2])
+    gx, gy = trk.ego[:, 0] - xyh[:, 0], trk.ego[:, 1] - xyh[:, 1]
+    along, across = c * gx + s * gy, -s * gx + c * gy
+    return np.column_stack(
+        [sign * (along if a else across) > size[0 if a else 1] / 2 for sign, a in FACES]
+    )
+
+
+def residuals(
+    trk: Track, Y: np.ndarray, log_size: np.ndarray, seen: np.ndarray, noise: Noise
+) -> Residuals:
+    """Every residual at a state, unscaled. seen: facing(), fixed for a whole
+    solve so its objective doesn't jump."""
+    n = len(trk.t)
+    out = _Rows(n)
+    s = np.exp(log_size)
+    c, sn = np.cos(Y[:, _PSI]), np.sin(Y[:, _PSI])
+
+    def faces(source, k, u, v, reach):
+        """The four side faces of frames k from a point on each, (u, v) in the
+        box's axes ((K,) for one point, (K, 4) for one per face), and how far
+        beyond it the source's face lies."""
+        u, v = (np.broadcast_to(e.reshape(len(k), -1), (len(k), 4)) for e in (u, v))
+        for f, (sign, along) in enumerate(FACES):
+            j = 0 if along else 1
+            e, o = (u[:, f], v[:, f]) if along else (v[:, f], u[:, f])
+            r = sign * e + reach[:, f] - s[j] / 2
+            d = (-c[k], -sn[k], o) if along else (sn[k], -c[k], -o)
+            hidden = "end" if along else "side"
+            per = np.ones(len(k))
+            if source == _RETURNS:
+                per = noise.sigma[hidden] / noise.returns_scale(
+                    hidden, trk.n_returns[k]
+                )
+            for q, (g, m) in enumerate((("seen", seen[k, f]), (hidden, ~seen[k, f]))):
+                by = per[m] if q else 1.0
+                out.add(
+                    g,
+                    k[m],
+                    by * r[m],
+                    {
+                        (0, _X): by * sign * d[0][m],
+                        (0, _Y): by * sign * d[1][m],
+                        (0, _PSI): by * sign * d[2][m],
+                        j: -by * s[j] / 2,
+                    },
+                    16 * source + 8 * q + f,
+                )
+
+    def top(source, k, z):
+        d = {(0, _Z): -1.0, 2: -s[2]}
+        out.add("top", k, z - Y[k, _Z] - s[2], d, 16 * source + 4)
+
+    def bottom(source, k, z):
+        out.add("bottom", k, z - Y[k, _Z], {(0, _Z): -1.0}, 16 * source + 5)
+
+    d = np.flatnonzero(np.isfinite(trk.det[:, 0]))
+    if d.size:
+        ex, ey = trk.det[d, 0] - Y[d, _X], trk.det[d, 1] - Y[d, _Y]
+        u, v = c[d] * ex + sn[d] * ey, -sn[d] * ex + c[d] * ey
+        faces(
+            _DETECTOR,
+            d,
+            u,
+            v,
+            np.stack([trk.det[d, 4]] * 2 + [trk.det[d, 5]] * 2, 1) / 2,
+        )
+        out.add("yaw", d, _half_turn(trk.det[d, 3] - Y[d, _PSI]), {(0, _PSI): -1.0}, 6)
+        top(_DETECTOR, d, trk.det[d, 2] + trk.det[d, 6])
+        bottom(_DETECTOR, d, trk.det[d, 2])
+    h = np.array([i for i, hull in enumerate(trk.hulls) if hull is not None], int)
+    if h.size:
+        far = np.empty((h.size, 4, 2))  # the return furthest out on each face
+        for q, i in enumerate(h):
+            rel = trk.hulls[i] - Y[i, :2]
+            uv = np.column_stack(
+                [
+                    c[i] * rel[:, 0] + sn[i] * rel[:, 1],
+                    c[i] * rel[:, 1] - sn[i] * rel[:, 0],
+                ]
+            )
+            for f, (sign, along) in enumerate(FACES):
+                far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
+        faces(_RETURNS, h, far[:, :, 0], far[:, :, 1], np.zeros((h.size, 4)))
+    k = np.flatnonzero(np.isfinite(trk.top))
+    top(_RETURNS, k, trk.top[k])
+    for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
+        k = np.flatnonzero(np.isfinite(z))
+        bottom(source, k, z[k])
+
+    if not trk.slips:
+        k = np.arange(n)
+        vx, vy = Y[:, _VX], Y[:, _VY]
+        out.add(
+            "slip",
+            k,
+            -sn * vx + c * vy,
+            {(0, _VX): -sn, (0, _VY): c, (0, _PSI): -c * vx - sn * vy},
+        )
+    if n > 1:
+        k = np.arange(n - 1)
+        dt = np.diff(trk.t)
+        root = np.sqrt(dt)
+        # A white-noise acceleration's exact covariance over dt, whitened: the
+        # velocity's change, and the position's given it.
+        a = np.sqrt(12.0) / dt**1.5
+        for p, v in ((_X, _VX), (_Y, _VY)):
+            dv = Y[1:, v] - Y[:-1, v]
+            dp = Y[1:, p] - Y[:-1, p] - Y[:-1, v] * dt
+            out.add("acc", k, dv / root, {(1, v): 1 / root, (0, v): -1 / root})
+            out.add(
+                "acc",
+                k,
+                a * (dp - dt / 2 * dv),
+                {
+                    (1, p): a,
+                    (0, p): -a,
+                    (0, v): -a * dt / 2,
+                    (1, v): -a * dt / 2,
+                },
+            )
+        for g, p in (("turn", _PSI), ("climb", _Z)):
+            step = (Y[1:, p] - Y[:-1, p]) / root
+            out.add(g, k, step, {(1, p): 1 / root, (0, p): -1 / root})
+    for j in range(3):
+        out.add(
+            "size",
+            np.zeros(1, int),
+            np.array([log_size[j] - math.log(trk.size_mean[j])]),
+            {j: 1.0},
+        )
+    return out.done()
+
+
+_IS_MEASURED = np.array([g in MEASURED for g in GROUPS])
+
+
+def _weights(res: Residuals, noise: Noise):
+    """(IRLS weight per innovation, the objective): Student's t on what is
+    measured, Gaussian on the model."""
+    sigma = np.array([noise.sigma[g] for g in GROUPS])[res.group]
+    e2 = (res.r / sigma) ** 2
+    t = _IS_MEASURED[res.group]
+    w = np.where(t, (NU + 1) / (NU + e2), 1.0) / sigma**2
+    cost = np.where(t, (NU + 1) * np.log1p(e2 / NU), e2)
+    return w, float(cost.sum())
+
+
+def _factor(J: sparse.csr_matrix, w: np.ndarray, damp: float):
+    """JᵀWJ, factored. The three sizes couple every frame, so they are kept
+    last; the rest is ordered by time already."""
+    H = (J.T @ J.multiply(w[:, None]).tocsr()).tocsc()
+    H = H + sparse.diags(damp * H.diagonal() + 1e-9, format="csc")
+    return splu(
+        H, permc_spec="NATURAL", diag_pivot_thresh=0.0, options={"SymmetricMode": True}
+    )
+
+
+def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solution:
+    """The track's estimate from a starting state (N, 4: x, y, heading,
+    bottom) and l, w, h, by Levenberg-Marquardt on the reweighted residuals."""
+    n = len(trk.t)
+    Y = np.zeros((n, _K))
+    Y[:, :4] = start
+    Y[:, _PSI] = np.unwrap(start[:, 2], period=np.pi)
+    if n > 1:
+        Y[:, _VX] = np.gradient(start[:, 0], trk.t)
+        Y[:, _VY] = np.gradient(start[:, 1], trk.t)
+    ls = np.log(size)
+    seen = facing(trk, start, size)
+    res = residuals(trk, Y, ls, seen, noise).innovations(trk.t, noise)
+    w, cost = _weights(res, noise)
+    damp, converged = 1e-3, False
+    for _ in range(60):
+        step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
+        Y2 = Y + step[: _K * n].reshape(n, _K)
+        ls2 = ls + np.clip(step[_K * n :], -0.5, 0.5)
+        res2 = residuals(trk, Y2, ls2, seen, noise).innovations(trk.t, noise)
+        w2, cost2 = _weights(res2, noise)
+        if cost2 <= cost:
+            gain = cost - cost2
+            Y, ls, res, w, cost = Y2, ls2, res2, w2, cost2
+            damp = max(damp / 5, 1e-9)
+            if gain < 1e-5 * (1 + cost):
+                converged = True
+                break
+        else:
+            damp *= 8
+            if damp > 1e8:
+                break
+    return Solution(Y, np.exp(ls), seen, converged)
+
+
+def spread(trk: Track, sol: Solution, noise: Noise):
+    """(raw residuals, innovations, each innovation's variance under the
+    estimate's own uncertainty, its robust weight): what noise.py re-measures
+    the scales from."""
+    raw = residuals(trk, sol.state, np.log(sol.size), sol.seen, noise)
+    res = raw.innovations(trk.t, noise)
+    w, _ = _weights(res, noise)
+    H = _factor(res.J, w, 0.0)
+    var = np.empty(len(res.r))
+    for a in range(0, len(var), 512):
+        block = res.J[a : a + 512].toarray().T
+        var[a : a + 512] = np.einsum("ij,ij->j", block, H.solve(block))
+    sigma = np.array([noise.sigma[g] for g in GROUPS])[res.group]
+    robust = np.where(
+        _IS_MEASURED[res.group], (NU + 1) / (NU + (res.r / sigma) ** 2), 1.0
+    )
+    return raw, res, var, robust
