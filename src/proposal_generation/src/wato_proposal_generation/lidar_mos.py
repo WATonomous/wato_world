@@ -20,9 +20,10 @@ from wato_common.artifacts.lidar_sweeps import CanonicalLidarError, Frame
 from wato_common.artifacts.lifted_labels import LiftedInstance
 from wato_common.artifacts.motion_proposals import MotionCluster
 from wato_common.schemas import Box3D
-from wato_common.geometry.objects import to_ground
+from wato_common.geometry.objects import ClassSizeGate
 from wato_proposal_generation.boxes import SourceBox, proposal
-from wato_proposal_generation.config import LidarMosConfig
+from wato_proposal_generation.config import DeformableConfig, LidarMosConfig
+from wato_proposal_generation.deformable import class_box, class_means
 from wato_proposal_generation.frame_points import FramePoints
 from wato_proposal_generation.lifted import instance
 
@@ -154,7 +155,14 @@ def proposals(
     instances: dict[str, LiftedInstance],
     shapes: dict[int, TrackShape],
     cfg: LidarMosConfig,
+    size_gate: Optional[ClassSizeGate] = None,
+    deformable: Optional[DeformableConfig] = None,
 ) -> list[SourceBox]:
+    """A box per gated Step F cluster in the frame. One a camera vote classes
+    is dropped when ``size_gate`` finds its Step F box too big for that class:
+    the cluster holds more than the object. A kept one under a ``deformable``
+    class is extended to its class mean (deformable.class_box)."""
+    means = class_means(size_gate)
     out = []
     for c in clusters:
         members = fp.cluster_id == c.cluster_id
@@ -162,10 +170,16 @@ def proposals(
         inst = _vote(members, fp, instances, cfg.min_labeled_fraction)
         if inst is None and _too_small(shape_of(c, shapes), cfg):
             continue
+        if (
+            inst is not None
+            and size_gate is not None
+            and size_gate.too_big(box, inst.cls)
+        ):
+            continue
         p = proposal(
             f"mos-{c.cluster_id}",
             frame,
-            to_ground(box, ground),
+            class_box(box, inst.cls if inst else None, ground, deformable, means),
             cls=inst.cls if inst else None,
             # Placeholder until per-source reliability is measured: Chen's
             # criterion is motion_score > 1, saturating at 2.

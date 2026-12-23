@@ -20,6 +20,22 @@ from wato_common.schemas import Box3D
 # IoU terms of the association cost degenerate.
 MIN_EXTENT_M = 0.1
 
+FIT_CRITERIA = ("area", "closeness")
+
+# Zhang et al.'s search-based rectangle fitting (IV 2017, Alg. 2) with its
+# closeness criterion (Alg. 4), as Autoware's shape_estimation implements
+# them (BoundingBoxShapeModel::optimize / calcClosenessCriterion): headings
+# 1° apart over a quarter turn, the first best on a tie; each point's squared
+# distance to the nearer of the rectangle's two edges on each axis, the
+# smaller of the two, floored at 0.1² m² (a point on an edge doesn't outvote
+# the rest) and skipped beyond 0.4² m² (a roof return or a far face says
+# nothing about where the near faces are).
+_CLOSENESS_HEADINGS = np.deg2rad(np.arange(0.0, 90.0, 1.0))
+_CLOSENESS_D_MIN = 0.1**2
+_CLOSENESS_D_MAX = 0.4**2
+# Points x headings scored at once (memory only).
+_CLOSENESS_BLOCK = 1 << 22
+
 
 def wrap_heading_half_pi(theta: float) -> float:
     """Wrap an undirected heading into (-pi/2, pi/2]."""
@@ -27,14 +43,46 @@ def wrap_heading_half_pi(theta: float) -> float:
     return math.pi / 2.0 if t == -math.pi / 2.0 else t
 
 
-def fit_bev_box(xyz: np.ndarray) -> Box3D:
-    """Minimum-area oriented BEV rectangle + z extent around a point cluster.
+def _closeness_heading(xy: np.ndarray) -> float:
+    """The heading in [0, pi/2) whose rectangle maximises the closeness
+    criterion over the (N, 2) points."""
+    xy = xy - xy.mean(axis=0)
+    cos, sin = np.cos(_CLOSENESS_HEADINGS), np.sin(_CLOSENESS_HEADINGS)
+    q = np.empty(cos.size)
+    step = max(1, _CLOSENESS_BLOCK // xy.shape[0])
+    for k in range(0, cos.size, step):
+        c, s = cos[k : k + step], sin[k : k + step]
+        c1 = xy[:, :1] * c + xy[:, 1:] * s
+        c2 = -xy[:, :1] * s + xy[:, 1:] * c
+        d1 = np.minimum(c1.max(axis=0) - c1, c1 - c1.min(axis=0))
+        d2 = np.minimum(c2.max(axis=0) - c2, c2 - c2.min(axis=0))
+        d = np.minimum(d1, d2) ** 2
+        q[k : k + step] = np.where(
+            d <= _CLOSENESS_D_MAX, 1.0 / np.maximum(d, _CLOSENESS_D_MIN), 0.0
+        ).sum(axis=0)
+    return float(_CLOSENESS_HEADINGS[int(np.argmax(q))])
 
-    Rotating calipers over the 2D convex hull: the minimum-area rectangle has
-    one side collinear with a hull edge, so testing each edge direction is
-    exact. Degenerate clusters (< 3 points or collinear) fall back to the
-    axis of largest spread.
+
+def fit_bev_box(xyz: np.ndarray, criterion: str = "area") -> Box3D:
+    """Oriented BEV rectangle + z extent around a point cluster, enclosing it.
+
+    criterion "area": the minimum-area rectangle, by rotating calipers over
+    the 2D convex hull (the minimum-area rectangle has one side collinear
+    with a hull edge, so testing each edge direction is exact). It fits the
+    envelope: on an L-shaped view (two faces of a car) the rectangle on the
+    L's diagonal has the same area as the one on its legs, and a few returns
+    off the faces pick between them.
+
+    criterion "closeness": Zhang et al.'s L-shape fit (module constants):
+    the heading whose rectangle has the points closest to its edges, then
+    the rectangle enclosing them at that heading. Zhang et al. measured 2.5°
+    mean heading error on vehicles against 11.8° for minimum area.
+
+    Degenerate clusters (< 3 points or collinear) fall back to the axis of
+    largest spread under either criterion.
     """
+    if criterion not in FIT_CRITERIA:
+        raise ValueError(f"criterion {criterion!r} is none of {FIT_CRITERIA}")
     if xyz.shape[0] == 0:
         raise ValueError("fit_bev_box needs at least one point")
     xy = xyz[:, :2].astype(np.float64)
@@ -44,8 +92,13 @@ def fit_bev_box(xyz: np.ndarray) -> Box3D:
     try:
         hull = ConvexHull(xy)
         pts = xy[hull.vertices]
-        edges = np.roll(pts, -1, axis=0) - pts
-        angles = np.unique(np.mod(np.arctan2(edges[:, 1], edges[:, 0]), math.pi / 2))
+        if criterion == "closeness":
+            angles = np.array([_closeness_heading(xy)])
+        else:
+            edges = np.roll(pts, -1, axis=0) - pts
+            angles = np.unique(
+                np.mod(np.arctan2(edges[:, 1], edges[:, 0]), math.pi / 2)
+            )
     except (QhullError, ValueError):
         # < 3 points or all collinear: orient along the principal axis.
         centred = xy - xy.mean(axis=0)

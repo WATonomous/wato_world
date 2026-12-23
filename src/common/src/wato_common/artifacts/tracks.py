@@ -18,8 +18,9 @@ so an instant of a shared span can have one row per chunk (schemas.TrackRow).
 Invariants, checked on write and on read: a track has one summary and at
 least one frame; its frames have distinct (chunk_id, sweep_id), at most one
 owned frame per reference_timestamp_ns, and the summary's n_frames (distinct
-instants) and first / last timestamps match them; 0 <= n_confident <=
-n_frames; motion_state is one of MOTION_STATES. A file missing a column (one
+instants), first / last timestamps and n_confident (its confident frames, one
+per instant as per_instant picks them) match them; motion_state is one of
+MOTION_STATES. A file missing a column (one
 written before the column existed) raises with a rerun instruction.
 """
 
@@ -70,6 +71,7 @@ class TrackFrame:
     cls: Optional[str]
     score: float
     owned: bool
+    confident: bool
     supporting_cam_ids: tuple[str, ...] = ()
     supporting_masklet_ids: tuple[str, ...] = ()
     dino_feature_path: Optional[str] = None
@@ -122,8 +124,12 @@ def _problem(frames: list[TrackFrame], summaries: list[TrackSummary]) -> Optiona
         t = [f.reference_timestamp_ns for f in fs]
         if s.n_frames != len(set(t)):
             return f"{where}: n_frames {s.n_frames} but {len(set(t))} instants"
-        if not 0 <= s.n_confident <= s.n_frames:
-            return f"{where}: n_confident {s.n_confident} outside [0, n_frames]"
+        n_confident = sum(f.confident for f in per_instant(fs))
+        if s.n_confident != n_confident:
+            return (
+                f"{where}: n_confident {s.n_confident} but {n_confident} "
+                "confident instants"
+            )
         if (s.first_timestamp_ns, s.last_timestamp_ns) != (min(t), max(t)):
             return f"{where}: first/last timestamps don't match its frames"
     return None

@@ -2,8 +2,11 @@
 
 The opt-in scan_clusters method uses SAL-style matching to replace support with
 its best-IoU full-scan DBSCAN cluster when IoU > the threshold, retaining the
-original support otherwise. A class height cap then filters box support; the
-box is fit to it and lowered to ground. The default largest_group method keeps
+original support otherwise. A class height cap then filters box support, and
+a pedestrian's or bicycle's support is cut to OpenBox's largest HDBSCAN
+cluster and its statistical inliers (deformable.py); the box is fit to it and
+lowered to ground (a pedestrian's or bicycle's, after the size gate, extended
+to its class mean on the ground: deformable.class_box). The default largest_group method keeps
 radius-connected support per independent hypothesis. Larger hypotheses are
 considered first; two filters compare their final support only to already
 accepted survivors and reject another object's:
@@ -33,10 +36,11 @@ from scipy.spatial import cKDTree
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import Frame
 from wato_common.artifacts.lifted_labels import LiftedInstance
-from wato_common.geometry.objects import largest_group, to_ground
+from wato_common.geometry.objects import ClassSizeGate, largest_group
 from wato_common.tracking import bev_inside_fraction, fit_bev_box
 from wato_proposal_generation.boxes import SourceBox, box_of, proposal
-from wato_proposal_generation.config import LiftedConfig
+from wato_proposal_generation.config import BoxFitConfig, LiftedConfig
+from wato_proposal_generation.deformable import class_box, class_means, cleanup
 from wato_proposal_generation.frame_points import FramePoints
 from wato_proposal_generation.overlap import resolve_support
 from wato_proposal_generation.scan_refinement import Bank, RefinedMask, refine
@@ -120,12 +124,23 @@ def proposals(
     cfg: LiftedConfig,
     refinements: Optional[dict[str, RefinedMask]] = None,
     verdicts: Optional[dict[str, Verdict]] = None,
+    size_gate: Optional[ClassSizeGate] = None,
+    box_fit: Optional[BoxFitConfig] = None,
 ) -> list[SourceBox]:
     """Accepted lifted boxes; each carries its instance's LiDAR verification
-    verdict (lidar_verified) when ``verdicts`` is given, else None."""
+    verdict (lidar_verified) when ``verdicts`` is given, else None. A support
+    whose fit ``size_gate`` finds too big for its class is rejected first,
+    so it owns no points and suppresses no other hypothesis. ``box_fit``
+    picks each class's fit (the minimum-area rectangle without it)."""
     if refinements is None:
         refinements = refine_support(fp, instances, cfg)
     seeds = fp.seeds()
+    means = class_means(size_gate)
+
+    def fit(keep: np.ndarray, cls: Optional[str]):
+        return fit_bev_box(
+            fp.xyz[keep], box_fit.criterion(cls) if box_fit is not None else "area"
+        )
 
     def make_box(iid: str, keep: np.ndarray) -> SourceBox:
         inst = instance(instances, iid)
@@ -146,7 +161,7 @@ def proposals(
         p = proposal(
             f"lifted-{iid}-{frame.reference_sweep_id:06d}",
             frame,
-            to_ground(fit_bev_box(fp.xyz[keep]), ground),
+            class_box(fit(keep, inst.cls), inst.cls, ground, cfg.deformable, means),
             cls=inst.cls,
             # Placeholder until per-source reliability is measured.
             score=confidence,
@@ -167,6 +182,8 @@ def proposals(
         cap = cfg.max_height_m.get(inst.cls)
         if cap is not None and keep.size:
             keep = below_height(keep, fp.xyz, ground, cap)
+        if inst.cls in cfg.deformable.classes and keep.size:
+            keep = keep[cleanup(fp.xyz[keep], cfg.deformable)]
         supports[iid] = keep
 
     boxes: dict[str, SourceBox] = {}
@@ -175,6 +192,9 @@ def proposals(
         # No candidate may suppress another and then disappear at a later
         # geometry gate. Check the proposed final box against survivors only;
         # after acceptance this box and its ownership are permanent.
+        cls = instance(instances, iid).cls
+        if size_gate is not None and size_gate.too_big(fit(keep, cls), cls):
+            return False
         box = make_box(iid, keep)
         previous = [boxes[other] for other in accepted]
         p = box.proposal

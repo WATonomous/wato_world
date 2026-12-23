@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from wato_common.tracking import ENDPOINT_FRAMES
+
 
 class AssociationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -34,6 +36,17 @@ class AssociationConfig(BaseModel):
     # the shape gates (or the GIoU gate) exist to stop jumps to a neighbour,
     # which the shared identity already rules out.
     instance_opens_shape_gates: bool = True
+    # Opt-in: a box is never matched to a track of another known class, whatever
+    # its cost, instance or appearance: AB3DMOT and SimpleTrack track each class
+    # on its own, and CenterPoint's tracker makes a pair of different classes
+    # infeasible. A class-less box (lidar_mos only) may continue any track,
+    # and a class-less track takes the first class it is given. Without it, a
+    # pedestrian's track beside a parked truck took the truck's box for 61
+    # frames on the VLS-128 drive (docs/tracking_measurements.md, "Class
+    # gate"). Off because the class flickers per frame upstream: on the
+    # labelled WATO chunk it broke tracks whose class alternates car / truck
+    # (ID switches 23 -> 93). Turn it on once class is stable per track.
+    class_consistent: bool = False
 
 
 class DuplicateGroup(BaseModel):
@@ -157,18 +170,15 @@ class MotionConfig(BaseModel):
     # Fewer frames than this: motion state "unknown" (3DAL classifies tracks
     # of ≥ 7 boxes).
     min_frames: int = 7
-    # Moving iff the Kalman-filtered centre moved at least
-    # moving_displacement_m first → last (3DAL's and MS3D's 1 m), or, on a
-    # fragment too short to cover that, at least fast_displacement_m at an
-    # average of at least fast_speed_mps: a walker covers 0.6 m in a 0.4 s
-    # fragment. MS3D's centre-variance test is left out: a one-sided box's
-    # centre shifts as its visible face changes, which read parked cars and
-    # trucks as moving on nuScenes (docs/tracking_measurements.md).
-    moving_displacement_m: float = 1.0
-    fast_displacement_m: float = 0.5
-    fast_speed_mps: float = 0.5
+    # Otherwise moving iff the Kalman-filtered centre moved first → last
+    # further than the largest side of any of the track's boxes (Chen et al.;
+    # wato_common.tracking.motion, Step F's test). The boxes are fit to the
+    # visible points, so a parked car's centre drifts as its visible faces
+    # change, but within the car: a fixed 1 m (3DAL's, MS3D's, for amodal
+    # detector boxes) read parked cars and trucks as moving
+    # (docs/tracking_measurements.md).
     # Frames medianed at each end for the net displacement.
-    endpoint_frames: int = 3
+    endpoint_frames: int = ENDPOINT_FRAMES
 
 
 class FilterConfig(BaseModel):

@@ -38,7 +38,9 @@ ignores the height floor, so the wheels and feet it removed come back on
 moving clusters.
 
 Motion scoring uses wato_common.tracking (Chen's cost, Hungarian assignment,
-constant-velocity Kalman filter). A raw centroid-velocity gate fakes motion
+constant-velocity Kalman filter, and wato_common.tracking.motion's test,
+which the tracking component judges its tracks with too). A raw
+centroid-velocity gate fakes motion
 on static structure (per-sweep visibility drifts a cluster's centroid), so
 the score is deliberately conservative:
 motion_score = BEV distance between the median Kalman-filtered centre of the
@@ -87,7 +89,13 @@ from wato_common.artifacts.motion_proposals import (
 )
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import CHUNK_SUMMARY_SCHEMA, Box3D, ChunkSummaryRow
-from wato_common.tracking import MultiObjectTracker, fit_bev_box, points_in_box
+from wato_common.tracking import (
+    MOVING_SCORE,
+    MultiObjectTracker,
+    fit_bev_box,
+    points_in_box,
+    track_motion,
+)
 from wato_lidar_preprocessing.classify.dynamic_filter import (
     persistence_keep,
     sweep_rate_hz,
@@ -100,8 +108,6 @@ from wato_lidar_preprocessing.voxel import keys_in_sorted, voxel_indices
 
 log = logging.getLogger(__name__)
 
-# Chen §III-D: an instance is moving if its trajectory exceeds its max side.
-MOVING_SCORE = 1.0
 # Box fill needs a track of at least this many frames. A 1–2 frame "track"
 # has no motion evidence worth painting whole boxes with.
 BOX_FILL_MIN_TRACK_LIFE = 3
@@ -119,9 +125,6 @@ BOX_FILL_MAX_PERSISTENT = 0.5
 # On WATO ~20% of gated tracks are (docs/proposal_generation_measurements.md),
 # some with frac_persistent under 0.5; pedestrians and cyclists sit well under.
 BOX_FILL_MAX_ASPECT = 4.0
-# Frames medianed at each end of a track for its net displacement. Enough to
-# reject one bad fit at either end; small enough for short tracks.
-_ENDPOINT_FRAMES = 3
 # Attach-only points join a cluster within this margin of its seed box —
 # about one classify voxel, so edge returns straddling the box still join.
 _ATTACH_MARGIN_M = 0.25
@@ -439,21 +442,6 @@ def _frames(meta_rows: list[dict], cfg: ComponentConfig) -> list[_Frame]:
 # --------------------------------------------------------------------------- #
 # Motion features
 # --------------------------------------------------------------------------- #
-
-
-def track_motion(filtered_xy: np.ndarray, max_side_m: float) -> tuple[float, float]:
-    """(net displacement [m], motion_score) of one track.
-
-    filtered_xy: (T, 2) Kalman-filtered BEV centres in frame order.
-    """
-    t = filtered_xy.shape[0]
-    if t < 2:
-        return 0.0, 0.0
-    k = min(_ENDPOINT_FRAMES, max(1, t // 2))
-    a = np.median(filtered_xy[:k], axis=0)
-    b = np.median(filtered_xy[-k:], axis=0)
-    net = float(np.linalg.norm(b - a))
-    return net, net / max(max_side_m, 1e-6)
 
 
 def _score_tracks(

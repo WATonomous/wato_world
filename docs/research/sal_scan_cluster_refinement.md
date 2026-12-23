@@ -45,9 +45,8 @@ The shared `largest_group` helper remains unchanged for parked-track refinement.
 | --- | --- |
 | Euclidean XYZ distances; six values interpreted as radii in metres | A conventional spatial DBSCAN interpretation for metric LiDAR coordinates. SAL leaves metric, XYZ/XYZI, parameter name, and units unstated; this is an assumption, not a verified author setting. |
 | `min_samples: 5`, including self | SAL omits it. Five is the [standard scikit-learn default](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.DBSCAN.html); it is configurable and is not presented as a SAL default. |
-| Existing SciPy backend | [Exact `cKDTree` queries](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.cKDTree.query_ball_point.html), `p=2`, query approximation `eps=0`, need no new dependency or lock change. SciPy's `eps` here is search approximation, not the clustering radius. |
+| Exact Euclidean neighbours | [`cKDTree`'s test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.cKDTree.query_ball_point.html) (`p=2`, no approximation): a pair is within r when `dx²+dy²+dz² ≤ r²` in float64. `_dbscan_kernel` (Numba) applies it to every radius in one pass over the pairs within the largest, on a uniform grid; its labels equal the per-radius cKDTree implementation's. |
 | Core-only expansion; stable border assignment | Standard DBSCAN: borders never propagate connectivity. Core components are discovered in input order; ambiguous borders attach to the first adjacent component, following the [official implementation](https://github.com/scikit-learn/scikit-learn/blob/main/sklearn/cluster/_dbscan_inner.pyx) and [ordering convention](https://scikit-learn.org/stable/modules/clustering.html#dbscan). |
-| Exact tree rebuilds for efficiency | Once half a search tree's cores are assigned, rebuild it over the unassigned cores. Every original return still contributes to density counts and IoU. This avoids repeatedly materializing dense visited neighborhoods without voxelizing, sampling, limiting neighbors, or approximating distances. |
 | Equal-IoU ties keep the first published scale, then first component | SAL does not specify ties. Stable scale and point order make repeated runs deterministic. |
 | Refine merged independent instances in proposal generation | `lifted_candidates` preserves competing point-instance claims while retaining lifting's cross-camera identities. SAL Algorithm 1 instead refines per-camera masks before fusion; that difference remains explicit. |
 | Use the existing synchronized frame on multi-LiDAR data | Proposals and motion clusters already use that frame; single-LiDAR data uses one sweep. WATO's configured synchronization tolerance is 25 ms. Ego deskew does not compensate object motion between sensors; no adjacent-time accumulation or new compensation model is introduced. |
@@ -95,3 +94,26 @@ For WATO's `sensors_2026_07_07_23_01_24_2_with_eidos_mcap`, chunk 0000, eight un
 On the host environment (Python 3.10, NumPy 2.2.6, SciPy 1.15.3), median clustering/matching time was 4.25 s per selected nuScenes scan (maximum 14.21 s) and 0.54 s per selected WATO frame (maximum 0.67 s). These timings exclude loading and box fitting, can vary with concurrent host work, and are not measurements of the pinned container or full-chunk runtime.
 
 **Decision:** retain `largest_group` as the shipped default and expose the complete SAL-style path through `lifted.support_method: scan_clusters`. The measured precision/recall regression does not support default promotion. The strict fallback, merged-mask adaptation, scale/density transfer between sensors, and interaction with existing duplicate filters are plausible contributors that require separate controlled ablations; this comparison does not isolate their causes. No unpublished guard was added to improve these numbers.
+
+## Against ground truth, 2026-11-25
+
+Prompted by 10–40 m "car" and "truck" boxes on the VLS-128 drive (lifted supports bled onto a wall or the car row behind), `scan_clusters` was re-measured end to end on both nuScenes ground-truth scenes with the current pipeline: independent candidates, deferred ownership, one-scan verification and tracking's confirmation. Each variant re-ran proposals, tracking and label_refinement in a scratch root over the same upstream artifacts. Scripts and JSON are in `data/artifacts/eval_runs/2026-11-25_size_gate/` (`nus.sh`, `compare.py`). Matching is at 2 m (`eval_*.py`). "Oversized" means a box longer, wider or taller than 1.5× its class's nuScenes mean (`ClassSizeGate`).
+
+| | 0061 `largest_group` | 0061 `scan_clusters` | 1100 `largest_group` | 1100 `scan_clusters` |
+|---|---:|---:|---:|---:|
+| lifted recall / precision | 0.337 / 0.705 | 0.316 / 0.589 | 0.621 / 0.810 | 0.540 / 0.628 |
+| lifted false positives: background | 98 | 179 | 31 | 110 |
+| oversized lifted rows | 728 / 5,769 | 1,707 / 6,463 | 656 / 4,984 | 1,621 / 5,579 |
+| tracks true / false | 48 / 17 | 54 / 49 | 29 / 6 | 41 / 34 |
+| HOTA | 0.381 | 0.310 | 0.651 | 0.475 |
+| refined recall / precision | 0.355 / 0.823 | 0.314 / 0.686 | 0.616 / 0.852 | 0.434 / 0.570 |
+| refined tracks oversized (longest) | 17 / 73 (9.7 m) | 88 / 132 (71.8 m) | 5 / 37 (6.5 m) | 45 / 80 (47.0 m) |
+
+**Why it makes boxes bigger.** The replaced supports are not the oversized ones (on 0061, 334 of 3,981 replaced supports are oversized, median length 4.4 m). The oversized ones come from SAL's fallback:
+- **Rejected matches keep the whole seed.** A seed whose best cluster is at IoU ≤ 0.5 keeps the original seed, stray returns included: 1,274 oversized rows on 0061, median length 17.9 m. Seeds with no overlap at all add 99, median 31.4 m. On 1100 these are 1,349 and 200.
+- **`largest_group` drops those returns.** Its 2 m chain keeps only the seed's connected group.
+- **SAL never boxes its masks.** It keeps the original mask as a *point-mask* pseudo-label for training a segmenter, where a few stray returns barely count. As a box support they set the extent. This is a mismatch between SAL's assumption and box fitting, not a porting error.
+
+With OpenBox's size gate on (`size_gate`, `docs/proposal_generation_measurements.md`, "Size gate") `scan_clusters` is still below `largest_group` on both scenes: refined recall 0.319 vs 0.333 and 0.522 vs 0.559, car IoU 0.368 vs 0.528 on 0061.
+
+**Decision:** `scan_clusters` stays opt-in on every profile. `support_method: scan_clusters` can now be combined with `verification.aggregate_frames`. SAL refines on a one-scan bank of its own (`scan_refinement.build_bank`), as Algorithm 1 clusters each scan, beside verification's pooled bank (`pipeline.process_chunk`). It costs ~1 s and 0.5 GB per VLS-128 frame (~145k non-ground rows). Before this, `aggregate_frames` set on a loaded config silently handed SAL the pooled bank.

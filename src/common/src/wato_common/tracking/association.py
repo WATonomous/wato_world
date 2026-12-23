@@ -39,6 +39,12 @@ not an equal id (tracking's appearance ReID): each detection lists members
 callable prices a detection against a track from the two lists. A priced pair
 within T_d is feasible whatever its shape and costs the smaller of its
 geometric cost and that price (BoT-SORT's fusion, arXiv 2206.14651 Eq. 12-13).
+With `classes`, a detection never matches a track of another class, whatever
+its cost, key or price: AB3DMOT and SimpleTrack run one tracker per class,
+and CenterPoint's tracker makes a pair of different classes infeasible. A
+detection or track of no class (None) is compatible with any; a track takes
+the class of the first classed detection it is given, and only that class
+afterwards.
 """
 
 from __future__ import annotations
@@ -94,6 +100,7 @@ def associate(
     cost_adjust: Optional[np.ndarray] = None,
     distance_gate_only: Optional[np.ndarray] = None,
     cost_cap: Optional[np.ndarray] = None,
+    forbidden: Optional[np.ndarray] = None,
 ) -> tuple[list[tuple[int, int]], list[int], list[int]]:
     """Hungarian assignment of detections to predicted track boxes.
 
@@ -106,6 +113,8 @@ def associate(
     shape gates (IoU and volume, or GIoU); the distance gate still holds.
     cost_cap, (n_dets, n_preds), bounds a pair's cost from above before
     cost_adjust (inf: no bound); it changes no pair's feasibility.
+    forbidden, (n_dets, n_preds) bool, marks pairs that are never matched
+    (a detection and a track of different classes), exemptions included.
     """
     nd, npred = len(dets), len(preds)
     if nd == 0 or npred == 0:
@@ -129,6 +138,8 @@ def associate(
         candidate = ~hopeless | (exempt & near)
     else:
         candidate = centre <= gates.t_d + 1e-9  # c_d is re-checked exactly
+    if forbidden is not None:
+        candidate &= ~np.asarray(forbidden, dtype=bool)
     cost = np.zeros((nd, npred))
     ok = np.zeros((nd, npred), dtype=bool)
     for i, j in zip(*np.nonzero(candidate)):
@@ -181,6 +192,9 @@ class Track:
     last_key: Optional[Hashable] = None  # key of its latest detection, if any
     # Members of every detection it took (step's `members`), first seen first.
     members: dict[Hashable, None] = field(default_factory=dict)
+    # The class of the first classed detection it took (step's `classes`);
+    # None while it has taken only class-less ones.
+    cls: Optional[Hashable] = None
 
 
 class MultiObjectTracker:
@@ -227,6 +241,7 @@ class MultiObjectTracker:
         can_birth: Optional[Sequence[bool]] = None,
         priority: Optional[Sequence[int]] = None,
         members: Optional[Sequence[Sequence[Hashable]]] = None,
+        classes: Optional[Sequence[Optional[Hashable]]] = None,
     ) -> list[int]:
         """Process one frame at time t (seconds). Returns track_id per det
         (-1 for a det that neither matched nor started a track).
@@ -240,6 +255,8 @@ class MultiObjectTracker:
         priority: optional per-det tiers, smaller first; strong-first matching
         runs within each tier. Lets independent observations precede priors.
         members: per det, what member_cost compares (ignored without one).
+        classes: per det (None = no class); a det never matches a track of
+        another class.
         """
         self._frame_idx += 1
         preds = [trk.kf.predict(t - trk.last_t) for trk in self._live]
@@ -278,6 +295,18 @@ class MultiObjectTracker:
                         caps[r, c] = price
             return caps if np.isfinite(caps).any() else None
 
+        def other_class(det_idx: list[int], trk_idx: list[int]) -> Optional[np.ndarray]:
+            if classes is None:
+                return None
+            m = np.zeros((len(det_idx), len(trk_idx)), dtype=bool)
+            for r, di in enumerate(det_idx):
+                if classes[di] is None:
+                    continue
+                for c, ti in enumerate(trk_idx):
+                    own = self._live[ti].cls
+                    m[r, c] = own is not None and own != classes[di]
+            return m
+
         tiers = [
             (
                 priority[i] if priority is not None else 0,
@@ -308,6 +337,7 @@ class MultiObjectTracker:
                 else None,
                 exempt,
                 caps,
+                other_class(det_idx, free_trks),
             )
             matches += [(det_idx[d], free_trks[p]) for d, p in m]
             unmatched_dets += [det_idx[d] for d in ud]
@@ -326,6 +356,8 @@ class MultiObjectTracker:
                 trk.last_key = keys[di] if keys[di] is not None else trk.last_key
             if members is not None:
                 trk.members.update(dict.fromkeys(members[di]))
+            if classes is not None and trk.cls is None:
+                trk.cls = classes[di]
             ids[di] = trk.track_id
 
         for ti in unmatched_trks:
@@ -347,6 +379,7 @@ class MultiObjectTracker:
                 last_t=t,
                 last_key=keys[di] if keys is not None else None,
                 members=dict.fromkeys(members[di]) if members is not None else {},
+                cls=classes[di] if classes is not None else None,
             )
             trk.history.append(
                 TrackObservation(self._frame_idx, t, di, dets[di], kf.box, _v(kf))

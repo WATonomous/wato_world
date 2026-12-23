@@ -54,6 +54,7 @@ def camera_problem(tmp_path, monkeypatch, request):
         cls="car",
         score=1,
         owned=True,
+        confident=True,
         **asdict(box),
     )
     lens, coefficients = getattr(request, "param", ("", ()))

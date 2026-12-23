@@ -4,7 +4,8 @@ Staged scene, one LiDAR, 10 frames at 10 Hz, ego at the origin, ground at z 0
 (as one chunk, or as two sharing frame 5):
   P  a parked 4.4 x 1.8 m car at (10, 5); each frame sees one face of it
      (its rear in the first half, its left side in the second), so each
-     frame's box covers that face only
+     frame's box covers that face only; its rows carry masklet m0, whose
+     lifted instance claims those returns
   M  a 4.4 x 1.8 m car driving +x at 10 m/s along y = -6; each frame sees its
      near (left) side, 0.3 m deep
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import math
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -23,8 +25,16 @@ from wato_common.artifact_store import (
     local_path,
     poses_path,
 )
-from wato_common.artifacts import ground, lidar_sweeps, refined_labels, tracks
+from wato_common.artifacts import (
+    ground,
+    lidar_sweeps,
+    lifted_candidates,
+    lifted_labels,
+    refined_labels,
+    tracks,
+)
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
+from wato_common.geometry.objects import ClassSizeGate
 from wato_common.io.parquet_io import write_table
 from wato_common.schemas import (
     POSES_SCHEMA,
@@ -32,7 +42,7 @@ from wato_common.schemas import (
     Box3D,
     ProcessedSweepMeta,
 )
-from wato_common.tracking import fit_bev_box
+from wato_common.tracking import fit_bev_box, points_in_box
 from wato_label_refinement import refine
 from wato_label_refinement.config import (
     ComponentConfig,
@@ -74,9 +84,25 @@ def _t(k):
     return (100 + 100 * k) * MS
 
 
-def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False):
+def _stage_claims(chunk, sid, claims):
+    """semantic_lifting's lifted candidates of one sweep: {instance: point
+    indices it claims}, each inside its own frustum."""
+    idx = np.concatenate(list(claims.values())).astype(np.int32)
+    ids = np.concatenate([np.full(len(v), k) for k, v in claims.items()])
+    lifted_candidates.write_sweep(
+        BAG,
+        chunk,
+        sid,
+        lifted_candidates.SweepCandidates(
+            idx, ids, np.full(len(idx), 0.9, np.float32), idx, ids
+        ),
+    )
+
+
+def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False, neighbour=False):
     """Chunk `chunk` sees frames ks (its sweeps numbered from 0); returns its
-    track frames, owned where owned(k)."""
+    track frames, owned where owned(k). neighbour: another parked car's right
+    side 0.2 m beside P's left (y 6.1-6.4), no track's and no lift's."""
     os.makedirs(local_path(lidar_proc_dir(BAG, chunk)), exist_ok=True)
     normals = np.zeros((40, 40, 3), np.float32)
     normals[..., 2] = 1.0
@@ -94,7 +120,8 @@ def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False):
     meta, frames = [], []
     for sid, k in enumerate(ks):
         p, m = _parked_face(k), _mover_face(k)
-        xyz = np.concatenate([p, m])
+        near = [_face(7.8, 12.2, 6.1, 6.4, 200 + k)] if neighbour else []
+        xyz = np.concatenate([p, m, *near])
         uri = lidar_sweeps.write_world(
             BAG,
             chunk,
@@ -107,6 +134,7 @@ def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False):
                 ground_mask=np.zeros(len(xyz), bool),
             ),
         )
+        _stage_claims(chunk, sid, {"m0": np.arange(len(p))})
         meta.append(
             ProcessedSweepMeta(
                 bag_id=BAG,
@@ -143,11 +171,25 @@ def _stage_chunk(chunk, ks, owned, ground_z=0.0, masklets=False):
                     cls="car",
                     score=0.5,
                     owned=owned(tid, k),
+                    confident=True,
                     supporting_cam_ids=("CAM_A",) if masklets else (),
-                    supporting_masklet_ids=(f"m{tid[-1]}",) if masklets else (),
+                    # The parked car is a lift; the mover only with masklets.
+                    supporting_masklet_ids=(
+                        (f"m{tid[-1]}",) if masklets or tid == "0000-0" else ()
+                    ),
                 )
             )
     write_table(meta, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(BAG, chunk))
+    lifted_labels.write_instances(
+        BAG,
+        chunk,
+        [
+            lifted_labels.LiftedInstance(
+                f"m{i}", "car", (f"m{i}",), ("CAM_A",), 60 * len(ks), len(ks)
+            )
+            for i in "01"
+        ],
+    )
     write_table(
         [
             dict(
@@ -426,15 +468,30 @@ def test_size_is_a_high_percentile_of_the_densest_frames():
     assert len({b.l for b in r.boxes}) == 1
 
 
-def test_a_stray_box_does_not_stretch_a_parked_region():
-    car = [
-        Box3D(cx=10.0 + 0.1 * (i % 2), cy=5.0, cz=0.8, w=1.8, l=4.4, h=1.5, heading=0.0)
-        for i in range(9)
-    ]
+def test_a_stray_frame_does_not_stretch_a_parked_car():
+    """Each frame's points inside its own box, merged: one frame whose box
+    took a neighbour parked 3.5 m away adds the neighbour's points, which
+    don't chain to the car, so the car's box keeps its width."""
+    rng = np.random.default_rng(4)
+
+    def surface(cx, cy, n=400):
+        """A 4.4 x 1.8 m car's sides and roof, connected as its returns are."""
+        u = rng.uniform(-2.2, 2.2, n)
+        side = np.column_stack(
+            [u, rng.choice([-0.9, 0.9], n), rng.uniform(0.2, 1.5, n)]
+        )
+        roof = np.column_stack([u, rng.uniform(-0.9, 0.9, n), np.full(n, 1.5)])
+        return np.vstack([side, roof]) + [cx, cy, 0.0]
+
+    # The neighbour, seen in one frame, has fewer distinct points than the car.
+    xyz = np.vstack([surface(10.0, 5.0), surface(10.0, 8.5, n=150)])
+    car = Box3D(cx=10.0, cy=5.0, cz=0.8, w=1.8, l=4.4, h=1.5, heading=0.0)
     stray = Box3D(cx=10.0, cy=8.5, cz=0.8, w=1.8, l=4.4, h=1.5, heading=0.0)
-    region = refine.enclosing_region(car + [stray], 0.3, 1.0)
-    assert region.w == pytest.approx(1.8 + 0.6, abs=0.05)
-    assert refine.enclosing_region(car + [stray], 0.3, 10.0).w > 5.0
+    cfg = ParkedConfig()
+    crops = [xyz[points_in_box(xyz, b, cfg.box_margin_m)] for b in [car] * 9 + [stray]]
+    box = refine.refine_parked(np.concatenate(crops), None, cfg)
+    assert box.cy == pytest.approx(5.0, abs=0.1)
+    assert box.w == pytest.approx(1.8, abs=0.1)
 
 
 def test_velocity_standard_error_measures_the_centres_jitter():
@@ -500,3 +557,259 @@ def test_a_slow_real_mover_keeps_its_velocity_heading():
     )
     assert np.mean(r.heading_directed) > 0.9
     assert np.median([abs(b.heading) for b in r.boxes]) < np.radians(5)
+
+
+def _drive(t, xy, heading, jitter_m=0.02, seed=0):
+    """A track's observed boxes at times t (s): centres xy (N, 2) plus
+    jitter, each box at its own (one-face fit) heading."""
+    rng = np.random.default_rng(seed)
+    return [
+        Box3D(
+            cx=float(x + rng.normal(0, jitter_m)),
+            cy=float(y + rng.normal(0, jitter_m)),
+            cz=0.75,
+            w=1.8,
+            l=4.5,
+            h=1.5,
+            heading=float(h),
+        )
+        for (x, y), h in zip(xy, heading)
+    ]
+
+
+def _refine_path(t, boxes):
+    n = len(boxes)
+    return refine.refine_moving(
+        (t * 1e9).astype(np.int64),
+        boxes,
+        np.full(n, 50),
+        np.zeros((n, 2)),
+        [None] * n,
+        MovingConfig(),
+    )
+
+
+def _off_deg(boxes, heading):
+    return np.degrees(
+        np.abs([math.remainder(b.heading - heading, 2 * math.pi) for b in boxes])
+    )
+
+
+def test_a_stop_holds_the_heading_through_it():
+    """A car driving -x stops for 4 s, its boxes there fit length and width
+    swapped, then drives on: every frame keeps the direction it drives, front
+    included, instead of switching to the boxes' heading at the stop."""
+    t = np.arange(80) * 0.1
+    x = np.where(t < 2, -5 * t, np.where(t < 6, -10.0, -10 - 5 * (t - 6)))
+    still = (t >= 2) & (t < 6)
+    r = _refine_path(
+        t, _drive(t, np.column_stack([x, 0 * t]), np.where(still, math.pi / 2, 0.0))
+    )
+    assert all(r.heading_directed)
+    assert _off_deg(r.boxes, math.pi).max() < 3
+
+
+def test_a_reversing_car_keeps_its_front():
+    """Forward 3 s, a stop, then 1.5 s in reverse: the reverse's velocity
+    points backwards, but the car's front stays the one it drove towards."""
+    t = np.arange(55) * 0.1
+    x = np.where(t < 3, 3 * t, np.where(t < 4, 9.0, 9 - (t - 4)))
+    r = _refine_path(t, _drive(t, np.column_stack([x, 0 * t]), np.zeros_like(t)))
+    assert all(r.heading_directed)
+    # Not turned round; the 1 m/s reverse's own velocity noise is a few degrees.
+    assert _off_deg(r.boxes, 0.0).max() < 10
+
+
+def test_a_car_pulling_away_has_that_heading_while_parked():
+    """Parked 3 s (its boxes' heading 90° off), then it drives off at 0.3 rad:
+    a car turns only while it moves, so its parked frames take that heading."""
+    t = np.arange(50) * 0.1
+    s = np.where(t < 3, 0.0, 4 * (t - 3))
+    xy = np.column_stack([s * math.cos(0.3), s * math.sin(0.3)])
+    r = _refine_path(t, _drive(t, xy, np.where(t < 3, 0.3 + math.pi / 2, 0.3)))
+    assert all(r.heading_directed)
+    assert _off_deg(r.boxes, 0.3).max() < 3
+
+
+def test_track_heading_interpolates_between_moving_frames():
+    t = np.arange(30) * 0.1
+    vel = np.zeros((30, 2))
+    vel[:10] = [1.0, 0.0]
+    vel[20:] = [0.0, 1.0]
+    moving = np.zeros(30, bool)
+    moving[:10] = moving[20:] = True
+    h = refine.track_heading(t, vel, moving)
+    assert h[:10] == pytest.approx(0.0)
+    assert h[20:] == pytest.approx(math.pi / 2)
+    assert h[10:20] == pytest.approx(np.interp(t[10:20], [0.9, 2.0], [0, math.pi / 2]))
+
+
+def test_track_heading_takes_the_front_most_moving_frames_travel_towards():
+    """Twelve frames travel -x and eight +x (a reversal): every frame takes
+    the -x front, the one most of them travel towards."""
+    t = np.arange(20) * 0.1
+    vel = np.where((np.arange(20) < 12)[:, None], [[-1.0, 0.0]], [[1.0, 0.0]])
+    h = refine.track_heading(t, vel, np.ones(20, bool))
+    assert np.abs(np.cos(h) + 1).max() < 1e-9  # all -x, the majority's front
+
+
+def test_frames_too_big_for_the_class_give_no_size():
+    """Three bled frames, 40 m long and the densest (the bleed adds points),
+    would set the 90th percentile; untrusted, the size is the car's."""
+    boxes = [
+        Box3D(cx=float(i), cy=0, cz=0.8, w=1.8, l=4.4, h=1.5, heading=0.0)
+        for i in range(7)
+    ] + [
+        Box3D(cx=float(i), cy=0, cz=5.0, w=2.8, l=40.0, h=10.0, heading=0.0)
+        for i in range(7, 10)
+    ]
+    args = (
+        np.arange(10) * 100 * MS,
+        boxes,
+        np.arange(10),
+        np.zeros((10, 2)),
+        [None] * 10,
+        MovingConfig(),
+    )
+    assert refine.refine_moving(*args, cls="car").boxes[0].l == pytest.approx(40.0)
+    trusted = np.array([True] * 7 + [False] * 3)
+    r = refine.refine_moving(*args, cls="car", trusted=trusted)
+    assert {(b.l, b.w, b.h) for b in r.boxes} == {(4.4, 1.8, 1.5)}
+    # No frame trusted: every frame still sizes the track.
+    none = refine.refine_moving(*args, cls="car", trusted=np.zeros(10, bool))
+    assert none.boxes[0].l == pytest.approx(40.0)
+
+
+def test_a_parked_pool_too_big_for_its_class_is_left_to_the_moving_path():
+    """A car's returns chained at 0.5 m onto a wall: the pool's largest group
+    is car and wall, 15 m long, too long for a car or a truck."""
+    rng = np.random.default_rng(5)
+    car = rng.uniform([-2.2, -0.9, 0.2], [2.2, 0.9, 1.5], size=(300, 3))
+    wall = np.column_stack(
+        [np.linspace(-2.2, 12.8, 400), np.full(400, 1.1), rng.uniform(0.2, 3, 400)]
+    )
+    pool = np.vstack([car, wall])
+    box = refine.refine_parked(pool, None, ParkedConfig(), "car")
+    assert max(box.l, box.w) > 14.0  # off by default
+    gated = ParkedConfig(size_gate=ClassSizeGate())
+    assert refine.refine_parked(pool, None, gated, "car") is None
+    # A bus may be that long; a truck may not.
+    assert refine.refine_parked(pool, None, gated, "bus") is not None
+    assert refine.refine_parked(pool, None, gated, "truck") is None
+
+
+def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
+    from wato_label_refinement.pipeline import gather
+
+    _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, neighbour=True))
+    frames, _ = tracks.read(BAG)
+    args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
+    _, region, _ = gather(*args, parked_points="region")
+    _, own, _ = gather(*args)
+    # Every frame's box grown by the margin reaches the neighbour, 0.2 m away
+    # (chained to the car at the 0.5 m cluster radius); its lift doesn't.
+    assert (region["0000-0"][:, 1] > 6.0).any()
+    assert not (own["0000-0"][:, 1] > 6.0).any()
+    box = refine.refine_parked(own["0000-0"], None, ParkedConfig())
+    assert box.w == pytest.approx(1.8, abs=0.15)
+    assert refine.refine_parked(region["0000-0"], None, ParkedConfig()).w > 1.95
+
+
+def test_untrusted_frames_add_no_points_to_the_parked_pool():
+    from wato_label_refinement.pipeline import gather, trusted_frames
+
+    _stage()
+    frames, _ = tracks.read(BAG)
+    parked = [f for f in frames if f.track_id == "0000-0"]
+    cfg = ComponentConfig(slf=SlfConfig(enabled=False), size_gate=ClassSizeGate())
+    _, pool, _ = gather(
+        BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05
+    )
+    _, one, _ = gather(
+        BAG,
+        CHUNK,
+        frames,
+        {"0000-0"},
+        cfg.parked.box_margin_m,
+        None,
+        0.05,
+        untrusted={("0000-0", f.sweep_id) for f in parked[1:]},
+    )
+    assert 0 < len(one["0000-0"]) < len(pool["0000-0"])
+    # trusted_frames: per frame against the track's class; all when none is.
+    assert trusted_frames(cfg, parked, "car").all()
+    huge = [replace(f, l=12.0) if i < 3 else f for i, f in enumerate(parked)]
+    assert trusted_frames(cfg, huge, "car").tolist() == [False] * 3 + [True] * (
+        len(parked) - 3
+    )
+    assert trusted_frames(cfg, huge, "bus").all()
+    assert trusted_frames(cfg, huge[:3], "car").all()
+    # Off by default: every frame is trusted.
+    assert trusted_frames(PHASE3, huge, "car").all()
+
+
+def _fence_track(untrusted):
+    """A car driving +x at 5 m/s along y = 0, 30 frames at 10 Hz; the
+    `untrusted` frames' boxes lie on a fence 3 m to its side, 0.1 m thin
+    (a lift no LiDAR segment backs, boxed on the fence in front of it)."""
+    boxes = [
+        Box3D(cx=0.5 * i, cy=-3.0, cz=0.8, w=0.1, l=1.2, h=1.6, heading=0.0)
+        if i in untrusted
+        else Box3D(cx=0.5 * i, cy=0.0, cz=0.8, w=1.8, l=4.4, h=1.5, heading=0.0)
+        for i in range(30)
+    ]
+    trusted = np.array([i not in untrusted for i in range(30)])
+    args = (
+        np.arange(30) * 100 * MS,
+        boxes,
+        np.full(30, 50),
+        np.column_stack([np.arange(30) * 0.5, np.full(30, -20.0)]),
+        [None] * 30,
+        MovingConfig(),
+    )
+    return args, trusted
+
+
+def test_untrusted_frames_between_trusted_ones_take_the_tracks_path():
+    gap = set(range(10, 20))
+    args, trusted = _fence_track(gap)
+    r = refine.refine_moving(*args, cls="car", trusted=trusted)
+    assert {(b.l, b.w, b.h) for b in r.boxes} == {(4.4, 1.8, 1.5)}
+    for i in gap:
+        assert r.boxes[i].cy == pytest.approx(0.0, abs=1e-6)
+        assert r.boxes[i].cx == pytest.approx(r.boxes[9].cx + 0.5 * (i - 9), abs=0.05)
+        assert math.cos(r.boxes[i].heading) == pytest.approx(1.0)
+        assert r.velocity[i] == pytest.approx([5.0, 0.0], abs=1e-6)
+    # Every frame trusted: the fence frames pull the path towards the fence.
+    all_in = refine.refine_moving(*args, cls="car")
+    assert min(b.cy for b in all_in.boxes) < -1.0
+
+
+def test_untrusted_frames_after_the_last_trusted_one_keep_their_own_centre():
+    """No motion model bounds an extrapolation: a tail frame keeps its own
+    anchored centre, but with the track's size and heading."""
+    tail = set(range(25, 30))
+    args, trusted = _fence_track(tail)
+    r = refine.refine_moving(*args, cls="car", trusted=trusted)
+    assert {(b.l, b.w, b.h) for b in r.boxes} == {(4.4, 1.8, 1.5)}
+    assert all(math.cos(b.heading) == pytest.approx(1.0) for b in r.boxes)
+    assert r.boxes[29].cy < -2.0
+    assert r.boxes[20].cy == pytest.approx(0.0, abs=1e-6)
+
+
+def test_frames_without_lidar_evidence_are_untrusted():
+    from wato_label_refinement.pipeline import trusted_frames
+
+    _stage()
+    frames, _ = tracks.read(BAG)
+    parked = [f for f in frames if f.track_id == "0000-0"]
+    some = [replace(f, confident=i % 2 == 0) for i, f in enumerate(parked)]
+    assert trusted_frames(PHASE3, some, "car").tolist() == [
+        i % 2 == 0 for i in range(len(parked))
+    ]
+    off = ComponentConfig(slf=SlfConfig(enabled=False))
+    off.frames.confident_only = False
+    assert trusted_frames(off, some, "car").all()
+    # A track with no confident frame (confirmation off) uses every frame.
+    none = [replace(f, confident=False) for f in parked]
+    assert trusted_frames(PHASE3, none, "car").all()

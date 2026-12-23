@@ -54,6 +54,10 @@ way while their IoU rises: a few long trucks dominate the median.
 
 ## SLF
 
+Measured before proposal_generation's deformable boxes made pedestrians
+person-sized; pedestrians have since left `slf.classes` ("SLF without
+pedestrians", below).
+
 Per-track comparison: the boxes with and without the track's fit, against the
 same ground-truth box at each labelled instant (the one nearest the Phase 3
 box), mean IoU over the matched instants, every fit kept (no gate):
@@ -183,6 +187,137 @@ Not done: better parked support (lifted instances' own points rather than
 everything in the region), closeness seeds, LISO-style trajectory smoothing
 before the velocity heading.
 
+### One heading model per track (2026-11-23)
+
+Before, each frame of a non-parked track took its velocity heading when it
+passed the motion test and the track's mean box heading (mod π) otherwise. On
+the two WATO bags, 93% (May 30) and 91% (July 7) of the > 20° frame-to-frame
+heading changes on non-parked vehicles were at a switch between the two, and
+so were all but six of the 180° front flips. Now a track with any frame
+passing the test takes its heading from those frames: obtuse steps turned by π
+(3DAL), the front by majority vote (LabelFormer, our reading; its details are
+in its unread supplement), other frames interpolated in time or held at the
+ends. Same tracks, HEAD's `refine.py` against the new one, SLF on.
+
+Owned consecutive frames (< 0.25 s apart), all tracks:
+
+| bag | frame pairs | > 20° | 180° flips | tracks with a flip |
+|---|---|---|---|---|
+| May 30 | 19,763 | 556 → 93 | 469 → 0 | 87 → 0 of 208 |
+| July 7 | 59,889 | 629 → 93 | 495 → 0 | 140 → 0 of 555 |
+| scene-0061 | 4,746 | 89 → 16 | 92 → 0 | 28 → 0 of 68 |
+| scene-1100 | 4,585 | 78 → 10 | 77 → 0 | 14 → 0 of 37 |
+
+Heading error mod π (median / p90, degrees) against nuScenes ground truth,
+`eval_refined.py`:
+
+| group | scene-0061 | scene-1100 |
+|---|---|---|
+| all | 10.8 / 77.7 → 11.4 / 76.9 | 17.4 / 81.5 → 15.9 / 63.7 |
+| pedestrian | 43.3 / 82.7 → 20.3 / 75.1 | 54.7 / 81.5 → 40.6 / 73.1 |
+| car | 9.4 / 77.7 → 9.0 / 77.7 | 3.2 / 14.7 → 3.2 / 35.5 |
+| truck | 1.8 / 20.7 → 3.3 / 35.3 | – |
+| vehicle, GT moving | 3.5 / 12.2 → 3.5 / 11.4 | 3.7 / 14.7 → 3.2 / 39.3 |
+| vehicle, GT parked | 9.4 / 77.7 → 12.8 / 77.7 | – |
+
+Per vehicle track matched to ground truth, every regression is a vehicle that
+barely moves and that tracking calls moving, whose "moving" frames are box
+centre jumps as its visible faces change:
+
+- scene-0061: four parked vehicles (ground truth) tracked as moving,
+  `0000-100` 26.4 → 45.7°, `0000-59` 13.2 → 30.6°, `0000-27` 7.7 → 13.2°,
+  `0000-81` 14.6 → 18.4°, with 24-59% of frames passing the motion test and
+  1.6-8.6 m net displacement from centre drift. Before, their box mean set
+  most frames.
+- scene-1100: `0000-5`, a car creeping 1.6 m in 19 s (ground truth −37.4°
+  throughout) whose centre path is 154 m; 8% of its frames pass the test,
+  with velocity headings from −78° to −2°, and the track now holds them
+  (14.7 → 24.8°).
+
+Ground-truth movers pass the test on 75-100% of frames and are unchanged or
+better (truck `0000-10` 20.7 → 3.8°, `0000-70` 8.4 → 5.2°). The share of
+moving frames doesn't separate the two groups (a moving truck at 21%, a
+parked one at 59%); the regressions are tracking's motion state and the
+centre-jump velocity evidence, not the heading model.
+
+### With tracking's size-relative motion test and per-frame crops (2026-11-23)
+
+tracking now calls a track moving only if it moved further than its largest
+box side (`docs/tracking_measurements.md`), so those parked vehicles reach
+the parked path. That path gathered points inside one rectangle around the
+boxes centred within 1 m of their median, a rule written for the old 1 m
+motion test: a parked 10 m truck's box centre drifts up to its length, half
+its boxes fell outside, and the rectangle cut the truck or took the structure
+beside it (`0000-59` aggregated 11.3 × 6.3 × 5.5 m against 10.1 × 2.85 ×
+3.6 m). Each frame's points inside its own box (3DAL's static path), merged:
+
+| aggregate box before SLF, IoU | rectangle | per-frame crop |
+|---|---|---|
+| truck `0000-27` | 0.40 | 0.62 |
+| truck `0000-59` | 0.26 | 0.42 |
+| car `0000-100` | 0.15 | 0.23 |
+| car `0000-81` | 0.70 | 0.72 |
+| car `0000-4` (scene-1100) | 0.44 | 0.41 |
+
+`eval_refined.py`, step 1 alone → with the motion test → with the crop too:
+
+| scene-0061 | IoU | centre | yaw med / p90 | recall |
+|---|---|---|---|---|
+| vehicle, GT parked | 0.32 → 0.16 → 0.46 | 0.67 → 1.02 → 0.29 | 12.8 / 77.7 → 1.1 / 77.7 → 1.1 / 28.2 | 0.53 → 0.58 → 0.66 |
+| truck | 0.44 → 0.32 → 0.46 | 0.43 → 0.65 → 0.29 | 3.3 / 35.3 → 0.5 / 3.6 → 1.2 / 3.5 | 0.58 → 0.61 → 0.73 |
+| car | 0.34 → 0.38 → 0.38 | 0.71 → 0.65 → 0.65 | 9.0 / 77.7 → 5.3 / 77.7 → 1.8 / 28.2 | 0.62 → 0.66 → 0.66 |
+| all | 0.31 → 0.31 → 0.35 | 0.31 → 0.28 → 0.28 | 11.4 / 76.9 → 7.3 / 76.7 → 4.6 / 62.4 | 0.34 → 0.34 → 0.36 |
+
+| scene-1100 | IoU | yaw med / p90 |
+|---|---|---|
+| car | 0.34 → 0.37 → 0.37 | 3.2 / 35.5 → 2.2 / 3.8 → 2.2 / 3.6 |
+| vehicle, GT moving | 0.36 → 0.44 → 0.47 | 3.2 / 39.3 → 2.2 / 4.0 → 2.2 / 4.0 |
+| vehicle, GT parked | 0.27 → 0.27 → 0.26 | 3.2 / 3.2 → 3.2 / 3.2 → 3.0 / 3.0 |
+
+Precision on scene-0061 0.80 → 0.81 → 0.82 with five more parked tracks
+confirmed. GT-moving vehicles on scene-0061 move 3.5 / 11.4 → 3.5 / 13.7:
+truck `0000-70` (1.58 m in 5.2 s) now reads parked and gets one box.
+Frame-to-frame > 20° heading changes on vehicles, from the shipped code
+before step 1: May 30 461 → 8, July 7 542 → 32 (0 front flips), with 101 and
+182 vehicle tracks from the parked path (37 and 79 before).
+
+## Symptom profile baseline (2026-11-25)
+
+The four bags' artifacts as of 2026-11-23, scored by the symptom profile
+(`wato_common.eval.symptoms`, `GLOSSARY.md`), 2 m matching. The per-script
+JSON and printouts are in
+`data/artifacts/eval_runs/2026-11-25_symptom_profile/`.
+
+Against nuScenes ground truth, tracked → refined:
+
+| | 0061 tracked | 0061 refined | 1100 tracked | 1100 refined |
+|---|---|---|---|---|
+| flips, all matches | 65.8% | 47.9% | 53.8% | 33.9% |
+| flips, parked vehicles | 96.9% | 98.4% | 94.7% | 100% |
+| false positives: Bkg / Loc / Dupe | 68 / 32 / 2 | 66 / 16 / 1 | 26 / 45 / 3 | 21 / 43 / 2 |
+| jitter vs GT, centre p90 (m) | 0.97 | 0.26 | 0.76 | 0.27 |
+| jitter vs GT, heading p90 (°) | 62.8 | 14.4 | 66.0 | 12.0 |
+| instants with overlapping boxes (GT: 27.0%, 0%) | 10.8% | 43.2% | 2.6% | 71.1% |
+| IDSW (early termination) | 20 (16) | 15 (15) | 8 (7) | 6 (5) |
+
+- **Refined parked vehicles all face one way.** A parked track's heading is
+  undirected and wrapped into (−90°, 90°] (`refine.py`), so every one facing
+  the other half-plane is written backwards; the modulo-180° yaw above
+  reports their median error as 1–3°.
+- **Refinement makes overlaps.** Instants with overlapping boxes, at DetZero's
+  merge thresholds, rise from 10.8% to 43.2% (0061) and from 2.6% to 71.1%
+  (1100, whose ground truth has none). It is mostly pedestrian/pedestrian,
+  car/car and truck/truck: boxes grown into their neighbours. Without ground
+  truth: May 30 10.4% → 28.0% of frames, July 7 2.3% → 7.5%.
+- **Jitter is the tracker's.** Refined boxes' centre second difference is
+  p90 0.03–0.06 m a frame on all four bags; tracked boxes' is 1.10–1.23 m.
+
+Without ground truth, the refined boxes that declare a front (May 30 45.9%,
+July 7 82.8%) agree with the best BEVFusion box of their class group on
+96.1% and 96.5% of frames. On nuScenes, 75.2% (0061) and 69.2% (1100):
+pedestrians with a velocity front against a detector whose pedestrian
+heading is weak.
+
 ## Choices
 
 - **Small classes take the median size and aren't aggregated.** With every
@@ -196,6 +331,204 @@ before the velocity heading.
   (ground truth 6.5 × 2.5; truck IoU 0.17). Only boxes within 1 m of the
   median centre now shape the region: truck IoU 0.26. Still below the tracked
   boxes' 0.38, on 3-4 trucks; recall 0.53 → 0.61.
+
+## Size gate (2026-11-25)
+
+Oversized boxes on the VLS-128 drive came out of proposals: a camera
+mask's support bled onto a wall, boxed 10-40 m long. Three things in this
+stage then trusted them:
+- The parked pool took every point inside every frame's box. One car
+  (0003-269) was a 3 × 1.4 m car in 18 of its 22 frames, and 4 frames at
+  40 m made its one box 41 × 2.8 × 10 m.
+- The bled frames have the most points, so they set the size percentile.
+- SLF's views prefer the largest projected box.
+
+proposal_generation's OpenBox gate (`size_gate`) now drops those boxes
+before tracking. Applying the same gate here as well (`size_gate`: frames
+too big for the track's class give no points, size or SLF view; with
+`parked.size_gate`, a pool that fails is refined from the boxes) was measured
+on the gated nuScenes
+tracks (`data/artifacts/eval_runs/2026-11-25_size_gate/`,
+`gate` vs `gate_lr0`):
+
+| | 0061 with | 0061 without | 1100 with | 1100 without |
+|---|---:|---:|---:|---:|
+| refined recall / precision | 0.319 / 0.782 | 0.333 / 0.817 | 0.559 / 0.880 | 0.559 / 0.880 |
+| refined truck recall / IoU | 0.584 / 0.195 | 0.743 / 0.481 | – | – |
+
+- **Here it only took real trucks' evidence.** Of the 222 track frames it
+  distrusted on 0061, 138 were trucks over 4.26 m tall only after their
+  bottom had been lowered to the ground grid; this stage sees no other
+  height. Most of the rest were mis-associated frames.
+- **The pool gate was not OpenBox's.** It sent the two 10.1-10.2 m parked
+  trucks, whose pools came out just over 1.5 × the truck mean (10.4 m), to
+  the per-frame path. OpenBox gates per-frame fits only; its aggregated
+  static boxes are not gated.
+
+So both are opt-in and off (`size_gate.max_ratio: null`,
+`parked.size_gate.max_ratio: null`).
+
+### The pool gate alone (2026-11-27)
+
+`parked.size_gate` at 1.5 without the frame gate, on the parked pool as it
+is now (each frame's lifted returns, L-shape fit), the same proposals and
+tracks as the shipped run (`data/artifacts/eval_runs/2026-11-26_class_gate/`,
+`base` vs `pool`):
+
+| | 0061 off | 0061 on | Nov 24 off | Nov 24 on |
+|---|---:|---:|---:|---:|
+| pools rejected | – | 3 | – | 3 |
+| refined recall / precision | 0.345 / 0.830 | 0.334 / 0.798 | – | – |
+| refined truck recall / IoU | 0.726 / 0.584 | 0.602 / 0.190 | – | – |
+| oversized tracks (of them parked pools) | 5 (3) | 2 (0) | 29 (13) | 26 (10) |
+
+On 1100 it rejects nothing. On 0061 it rejects two trucks' pools (truck
+0000-59 came out 4.7 m tall, the truth is 6.5 × 2.5 × 3.2 m) and a 7.9 m
+sliver of a car. The fallback sizes truck 0000-59 better (5.9 × 2.2 × 3.0 m)
+but places it worse: a parked truck's per-frame boxes follow its visible
+faces, and truck IoU falls from 0.58 to 0.19. On Nov 24 it shortens three
+cars' pools (7.7 → 4.4 m long, 3.9 → 2.8 m and 3.3 → 1.6 m wide). Still off.
+
+Nov 24's 9-11 m parked aggregates are mostly gone without it. On the same
+proposals, 13 of 167 parked pools come out oversized, against 28 of 149 on
+2026-11-26, since three changes in this stage: each frame's lifted returns
+rather than every return in its grown box (`parked.points`), the L-shape fit
+(`parked.fit`) and `frames.confident_only`.
+
+## SLF without pedestrians (2026-11-26)
+
+proposal_generation's deformable boxes now extend every pedestrian box to the
+class mean (0.73 × 0.67 × 1.77 m), so Phase 3's pedestrians start
+person-sized, not as the slivers SLF used to widen ("SLF", above). The
+same proposals and tracks (`2026-11-25_size_gate/ext`, the shipped configs)
+were refined three ways (`data/artifacts/eval_runs/2026-11-26_contrib/`):
+SLF on every class, SLF off, and SLF without `pedestrian`.
+
+Per track SLF reshaped, the SLF box and the SLF-off box against the same
+ground-truth box (nearest the SLF-off box, within 2 m):
+
+| tracks SLF reshaped | tracks | IoU, SLF off | IoU, SLF | better / worse (±0.02) | l × w: SLF off · SLF · truth |
+|---|---:|---:|---:|---:|---|
+| pedestrian, 0061 | 24 | 0.34 | 0.28 | 2 / 19 | 0.73×0.67 · 0.64×0.57 · 0.91×0.75 |
+| pedestrian, 1100 | 14 | 0.34 | 0.25 | 0 / 11 | 0.73×0.67 · 0.55×0.58 · 0.80×0.56 |
+| car, 0061 | 5 | 0.09 | 0.26 | 3 / 1 | 3.1×0.3 · 4.0×1.5 · 4.7×1.9 |
+| car, 1100 | 2 | 0.16 | 0.15 | 0 / 1 | 2.2×1.2 · 3.9×1.6 · 4.5×1.8 |
+| truck, 0061 | 3 | 0.37 | 0.48 | 2 / 0 | 10.2×3.8 · 9.2×2.0 · 10.1×2.9 |
+
+SLF shrinks a person-sized box toward masks drawn tight, while the
+annotations are wider than the class mean. It still gains where Phase 3's
+vehicle box is broken: a sliver, or a pool that took in a neighbour.
+
+`eval_refined.py`, owned frames, within 2 m (recall and precision don't
+move: SLF reshapes boxes only):
+
+| | IoU | centre | pedestrian IoU | car IoU | truck IoU |
+|---|---:|---:|---:|---:|---:|
+| 0061, SLF on every class | 0.36 | 0.22 | 0.32 | 0.53 | 0.48 |
+| 0061, SLF off | 0.43 | 0.27 | 0.37 | 0.53 | 0.47 |
+| 0061, SLF without pedestrian | 0.44 | 0.22 | 0.37 | 0.53 | 0.48 |
+| 1100, SLF on every class | 0.30 | 0.20 | 0.28 | 0.37 | – |
+| 1100, SLF off | 0.39 | 0.13 | 0.39 | 0.41 | – |
+| 1100, SLF without pedestrian | 0.37 | 0.13 | 0.39 | 0.37 | – |
+
+- **Pedestrian boxes are exactly the SLF-off ones** (1,689 and 2,309 rows);
+  every other box is the SLF-on one (one truck differs by 2 mm, a changed fit
+  batch on the GPU).
+- **The symptom profile only improves.** 0061: moving pedestrians' centre
+  jitter p90 0.19 → 0.15 m, heading jitter p90 14.8 → 10.9°, flip rate
+  0.22 → 0.21; overlapping pairs 22 → 20. 1100: overlapping pairs 21 → 3.
+- **Cars on 1100 still lose 0.04 IoU to SLF**, from its 2 kept car fits;
+  0061's 5 kept car fits gain. Vehicles keep SLF until more labelled
+  vehicles decide it.
+
+On the 2026-11-24 VLS-128 drive (no ground truth) SLF had reshaped 76 of 82
+pedestrian tracks the same way (0.73 × 0.67 → 0.63 × 0.56 m, centre moved
+0.06 m); its vehicle fits there mostly shrank parked pools that had taken in
+a neighbour (median 5.0 × 2.7 → 4.0 × 1.7 m; 22 of 24 oversized tracks
+brought under the gate's limit).
+
+## Geometry from confident frames only (2026-11-26)
+
+`frames.confident_only` (on): a track's size, heading, path, parked pool and
+SLF views come only from the frames tracking marks `confident`. Same
+proposals and tracks in both arms (`eval_runs/2026-11-26_trusted`, one frozen
+copy of the source, parked pinned to `points: region`, `fit: area`); with it
+off, both nuScenes scenes reproduce the shipped refined labels exactly.
+
+| scene | non-confident instants | refined R / P | vehicle 3D IoU (instants matched in both) | car centre err (m) | car yaw (°) | truck centre / yaw |
+|---|---|---|---|---|---|---|
+| 0061 off | | 0.343 / 0.827 | 0.473 | 0.27 | 2.1 | 0.29 / 2.0 |
+| 0061 on | 1690 of 4712 | 0.345 / 0.830 | 0.478 | 0.22 | 1.1 | 0.22 / 0.7 |
+| 1100 off | | 0.598 / 0.883 | 0.357 | 0.50 | 2.2 | |
+| 1100 on | 1281 of 4412 | 0.598 / 0.883 | 0.357 | 0.50 | 2.2 | |
+
+- eval_refined's car median IoU on 0061 falls 0.528 → 0.496 because two
+  more cars come within the 2 m match, with poor boxes (0.09, 0.12); on the
+  instants both arms match, vehicles go 0.473 → 0.478. Bicycles on 0061:
+  centre 0.44 → 0.17 m, yaw 64° → 5°.
+- nuScenes has few occluders in front of its objects, so little moves.
+- Nov 24 VLS-128 drive (no ground truth): 28% of owned instants are not
+  confident. Those frames' vehicle boxes move a median 0.21 m (19% over
+  1 m; confident frames 0.03 m). In 8 sampled tracks' most-moved frames,
+  drawn in the camera with the mask, the new box sits on the masked car
+  where the old one sat beside it in 4, 3 can't be judged (a car beside the
+  camera, a small mask by a pole, a box on neither), 1 barely moved; none is
+  clearly worse. Vehicle tracks with a side under half the class mean:
+  34 → 40 of 388, the refined sizes of the reviewed fence / shelter cars
+  were already car-sized with it off.
+- It leaves SLF fewer views: Nov 24 track 0002-86, a storefront ~95 m away
+  that YOLO called a bus (0.46, 0.55), has 4 confident frames of 32. Its
+  parked box shrinks 11.1 → 8.2 m, SLF gets 4 views from one camera within
+  0.3 s, and the fit stretched to the 20 m size limit passes (silhouette
+  residual 0.60 → 0.37); with every frame it was rejected (0.54 → 0.46,
+  gain under 0.15). Keeping the unconfident frames' masks as views, without
+  their LiDAR, still accepted 18.9 m (the smaller starting box makes the
+  relative gain) and moved scene-0061 car centres 0.22 → 0.28 m, so it was
+  not kept. What bounds this fit is the class: nothing caps SLF's size but
+  `slf.max_size_m`.
+
+## SLF size gate (2026-11-27)
+
+`slf.size_gate` (on): OpenBox's too-large gate (`ClassSizeGate`: no side
+over 1.5 × the class's nuScenes mean) on the fitted box; a fit that fails
+keeps Phase 3's box. Same tracks in both arms (`eval_runs/2026-11-27_slf_gate`,
+one frozen copy of the source; nuScenes proposals and tracks rerun on it);
+with the gate off, Nov 24 reproduces the shipped labels (≤ 2 mm, same size
+sources).
+
+| bag | SLF fits kept, off → on | rejected |
+|---|---|---|
+| 0061 | 11 → 9 | two parked trucks |
+| 1100 | 2 → 2 | |
+| Nov 24 VLS-128 | 41 → 38 | the storefront "bus", two "cars" |
+
+Every rejected fit:
+
+- 0061 trucks 0000-28 and 0000-29 (ground truth 10.1 × 2.9 × 3.6 and
+  6.5 × 2.5 × 3.2 m), each the only box on its truck. SLF made them 5.3 m
+  tall, over the truck bound of 4.26 m; Phase 3's box is a one-face sliver
+  (3.4 × 0.20, 4.0 × 0.14 m). 3D IoU at their labelled instants
+  0.39 → 0.02 and 0.06 → 0.04; eval_refined's medians don't move (113 truck
+  instants).
+- Nov 24 0002-88, the storefront: 20.0 × 2.0 × 5.0 → 8.2 × 0.85 × 5.0 m,
+  still a false bus.
+- Nov 24 0001-236, a "car" that is a person beside a utility cabinet 66 m
+  away, its mask cut by the NW image's edge: 2.2 × 1.1 × 2.9 →
+  0.35 × 0.30 × 2.6 m, a false car either way.
+- Nov 24 0002-304, a car whose boxes both sit beside its mask:
+  4.3 × 1.4 × 3.0 → 5.3 × 2.4 × 1.9 m.
+
+On the ground truth the gate costs two trucks; on Nov 24 it trades one wrong
+box for another, and no box reaches the 20 m cap.
+
+Near-identical views (`viewspan.py`): with `frames.confident_only` a fit's
+views come only from its confident frames. On Nov 24, 9 of the 41 kept fits
+had every view within 1 s, 8 of them from one camera; such fits were kept
+more often (15% of 62 vs 10% of 316), and 7 of the 9 have a side under
+0.7 × the class mean (11 of the other 32). nuScenes: 1 of 11 on 0061 (truck
+0000-29, 14 views in 0.26 s), 0 of 2 on 1100. The gate rejects 2 of the 9
+(the bus, 0001-236): the rest are undersized cars, and OpenBox gates only
+boxes too large.
 
 ## WATO
 

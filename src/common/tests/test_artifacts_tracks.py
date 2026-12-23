@@ -43,6 +43,7 @@ def _frame(sweep_id=4, **overrides) -> tr.TrackFrame:
         cls="car",
         score=0.6,
         owned=True,
+        confident=False,
         supporting_cam_ids=("PANO_NN",),
         supporting_masklet_ids=("m3",),
     )
@@ -73,10 +74,17 @@ def _summary(**overrides) -> tr.TrackSummary:
 def _bag():
     # Sweep 6 of chunk 0000 is in the span chunk 0001 owns; 0001 saw the same
     # instant as its sweep 1. Two rows, one instant.
+    # The non-owned row's verdict is not counted: n_confident is judged one
+    # frame per instant.
     frames = [
-        _frame(4),
+        _frame(4, confident=True),
         _frame(
-            6, owned=False, cls=None, supporting_cam_ids=(), supporting_masklet_ids=()
+            6,
+            owned=False,
+            confident=True,
+            cls=None,
+            supporting_cam_ids=(),
+            supporting_masklet_ids=(),
         ),
         _frame(1, chunk_id="0001", reference_timestamp_ns=6_000),
     ]
@@ -140,6 +148,13 @@ def test_records_track_the_row_schemas():
             "n_confident",
         ),
         (
+            lambda fs, ss: (
+                [dataclasses.replace(fs[0], confident=False)] + fs[1:],
+                ss,
+            ),
+            "n_confident",
+        ),
+        (
             lambda fs, ss: (fs, [dataclasses.replace(ss[0], last_timestamp_ns=9)]),
             "timestamps",
         ),
@@ -178,4 +193,13 @@ def test_summaries_written_before_a_column_existed_name_the_rerun():
     )
     write_table(read_rows(track_summaries_path(BAG)), old, track_summaries_path(BAG))
     with pytest.raises(ArtifactFormatError, match="n_confident.*re-run tracking"):
+        tr.read(BAG)
+
+
+def test_tracks_written_before_confident_existed_name_the_rerun():
+    frames, summaries = _bag()
+    tr.write(BAG, frames, summaries)
+    old = TRACK_SCHEMA.remove(TRACK_SCHEMA.get_field_index("confident"))
+    write_table(read_rows(tracks_path(BAG)), old, tracks_path(BAG))
+    with pytest.raises(ArtifactFormatError, match="confident.*re-run tracking"):
         tr.read(BAG)

@@ -130,6 +130,7 @@ def _frame(
         cls=None,
         score=p.score,
         owned=window[0] <= p.reference_timestamp_ns < window[1],
+        confident=o.det.confident,
         supporting_cam_ids=p.supporting_cam_ids,
         supporting_masklet_ids=p.supporting_masklet_ids,
     )
@@ -220,6 +221,8 @@ def _judgement(
         cls=s.cls,
         motion_state=s.motion_state,
         n_frames=s.n_frames,
+        net_displacement_m=s.net_displacement_m,
+        max_side_m=summary.max_side(line),
         first_timestamp_ns=s.first_timestamp_ns,
         last_timestamp_ns=s.last_timestamp_ns,
         n_strong=s.n_strong,

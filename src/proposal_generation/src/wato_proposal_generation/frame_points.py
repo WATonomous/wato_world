@@ -81,6 +81,96 @@ class FramePoints:
         )
 
 
+class StaticNeighbours:
+    """Other scans' static returns around a frame, for the verification
+    bank's multi-frame clustering (CPD, Wu et al., CVPR 2024, Sec. 3.1: the
+    2n+1 consecutive frames, the current one whole, moving points removed
+    from the others).
+
+    around(i) is every non-ground return outside Step B's dynamic mask
+    (lidar_preprocessing's contract for excluding movers: `~mask` is trusted
+    static) of the frames within half_window of frames[i] in the chunk's
+    frame order, frames[i] itself left out. World sweeps already share one
+    world frame. Frames are meant to be visited in order: a sweep is read
+    once while its frame is in the window.
+
+    With voxel_m > 0 the pooled returns are voxel-sampled first, one return
+    per voxel_m cube (the last in sweep order), as CPD samples its pooled
+    cloud before DBSCAN (voxel_sample). Only the neighbours are: the frame's
+    own rows are each judged, so they stay whole."""
+
+    def __init__(
+        self,
+        sweeps: ProcessedSweeps,
+        frames: list[Frame],
+        half_window: int,
+        voxel_m: float = 0.0,
+    ):
+        if half_window < 0:
+            raise ValueError("half_window must be >= 0")
+        if not voxel_m >= 0:
+            raise ValueError("voxel_m must be >= 0")
+        self.sweeps = sweeps
+        self.frames = frames
+        self.half_window = half_window
+        self.voxel_m = voxel_m
+        self._cache: dict[int, np.ndarray] = {}
+
+    def _static(self, sid: int) -> np.ndarray:
+        if sid not in self._cache:
+            world, dynamic = self.sweeps.world_and_dynamic_mask(sid)
+            if world.ground_mask is None:
+                raise ArtifactFormatError(
+                    self.sweeps.get(sid).world_path,
+                    "no ground_mask: multi-frame verification needs Patchwork++ "
+                    "ground; re-run lidar_preprocessing",
+                )
+            self._cache[sid] = world.xyz[~world.ground_mask & ~dynamic]
+        return self._cache[sid]
+
+    def window(self, index: int) -> list[int]:
+        """Indices into frames of index's neighbours, in order."""
+        lo = max(0, index - self.half_window)
+        hi = min(len(self.frames), index + self.half_window + 1)
+        return [j for j in range(lo, hi) if j != index]
+
+    def around(self, index: int) -> np.ndarray:
+        """(M, 3) float64 world points of the neighbours' static returns."""
+        window = self.window(index)
+        keep = {s for j in window + [index] for s in self.frames[j].sweep_ids}
+        for sid in [s for s in self._cache if s not in keep]:
+            del self._cache[sid]
+        parts = [self._static(s) for j in window for s in self.frames[j].sweep_ids]
+        pooled = np.concatenate(parts) if parts else np.zeros((0, 3))
+        return voxel_sample(pooled, self.voxel_m) if self.voxel_m > 0 else pooled
+
+
+def voxel_sample(xyz: np.ndarray, voxel_m: float) -> np.ndarray:
+    """One point per occupied voxel_m cube of a world-aligned grid, the last
+    of its points in input order, kept in input order.
+
+    CPD (Wu et al., CVPR 2024; code cpd/unsupervised_core/outline_utils.py
+    voxel_sampling, 0.1 m on all three axes, the last point per voxel)
+    samples the pooled frames this way before DBSCAN. A denser LiDAR then
+    pools to the same surface density as a sparse one wherever its returns
+    are closer together than the voxel, so the bank's size and DBSCAN's
+    min_samples mean the same on every sensor: 11 VLS-128 scans pooled whole
+    are ~1.6M returns and 3-6e9 neighbour pairs within the bank's largest
+    radius."""
+    xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
+    if len(xyz) == 0:
+        return xyz
+    cells = np.floor(xyz / voxel_m).astype(np.int64)
+    cells -= cells.min(axis=0)
+    dims = cells.max(axis=0) + 1
+    key = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
+    # np.unique's index is a key's first occurrence: of the reversed keys,
+    # the last.
+    _, first_reversed = np.unique(key[::-1], return_index=True)
+    keep = np.sort(len(key) - 1 - first_reversed)
+    return xyz[keep]
+
+
 def load(
     bag_id: str,
     chunk_id: str,

@@ -2,13 +2,18 @@
 
 1. Each track's frames, one per instant (tracks.per_instant: the owned frame
    where two chunks saw it), are what is refined; a track linked across
-   chunks is refined whole.
+   chunks is refined whole. A frame no LiDAR evidence backs
+   (frames.confident_only: not TrackFrame.confident) and, with the opt-in
+   size_gate, a frame whose box is too big for the track's class is
+   untrusted: it gives the track no points, size, heading, path or SLF view
+   (refine.py), unless no frame of the track is trusted.
 2. SLF's views of each track of its classes (views.py): the images where its
    masklets have masks.
 3. Per chunk, each such frame's non-ground world points, loaded once: every
-   frame's box counts its points, a parked track gathers the points inside
-   the rectangle enclosing all its boxes, and a frame SLF views keeps the
-   returns on its observed box.
+   frame's box counts its points, a parked track gathers its lifted
+   instance's returns inside each frame's own box (3DAL's static path;
+   config parked.points), and a frame SLF views keeps the returns on its
+   observed box.
 4. Each track refined (refine.py): a parked vehicle from its gathered points
    (refined as a mover when there are too few), any other track from its
    boxes, each frame against its own chunk's ground grid and poses. Then SLF
@@ -39,7 +44,12 @@ from wato_common.artifact_store import (
     tracks_path,
 )
 from wato_common.artifacts import ground as ground_artifact
-from wato_common.artifacts import refined_labels, tracks
+from wato_common.artifacts import (
+    lifted_candidates,
+    lifted_labels,
+    refined_labels,
+    tracks,
+)
 from wato_common.artifacts.calibration import Calibration
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
@@ -74,27 +84,56 @@ def _ground(bag_id: str, chunk_id: str) -> Optional[GroundGrid]:
         return None
 
 
+def _instances(instance_of: dict[str, str], f: TrackFrame, chunk_id: str) -> set[str]:
+    """The lifted instances (semantic_lifting's) of a track frame's masklets;
+    empty for a row no lift supports."""
+    try:
+        return {instance_of[m] for m in f.supporting_masklet_ids}
+    except KeyError as exc:
+        raise KeyError(
+            f"chunk {chunk_id}: track {f.track_id} names masklet {exc.args[0]!r}, "
+            "which no lifted instance lists; re-run from proposal_generation"
+        ) from None
+
+
 def gather(
     bag_id: str,
     chunk_id: str,
     frames: list[TrackFrame],
-    parked_regions: dict[str, Box3D],
+    parked: set[str],
+    box_margin_m: float,
     canonical_lidar: Optional[str],
     voxel_m: float,
     keep_points: Optional[set[tuple[str, int]]] = None,
     point_margin_m: float = 0.0,
+    untrusted: Optional[set[tuple[str, int]]] = None,
+    parked_points: str = "lifted",
 ) -> tuple[
     dict[tuple[str, int], int], dict[str, np.ndarray], dict[tuple[str, int], np.ndarray]
 ]:
-    """For the chunk's frames: (points per (track, sweep_id) box, each parked
-    track's points inside its region, one per voxel_m cell, and for each
+    """For the chunk's frames: (points per (track, sweep_id) box, each
+    `parked` track's points inside each of its frames' boxes but the
+    `untrusted` (track, sweep_id) ones, grown by box_margin_m, one per
+    voxel_m cell, and for each
     (track, sweep_id) in keep_points the returns on its observed box grown by
-    point_margin_m)."""
+    point_margin_m). parked_points (config parked.points) "lifted" pools
+    only the returns the frame's lifted instance claims, "region" every
+    non-ground return."""
     sweeps = ProcessedSweeps.load(bag_id, chunk_id)
     frame_of = {f.reference_sweep_id: f for f in sweeps.frames(canonical_lidar)}
     at_sweep: dict[int, list[TrackFrame]] = defaultdict(list)
     for f in frames:
         at_sweep[f.sweep_id].append(f)
+    lifted = parked_points == "lifted" and any(f.track_id in parked for f in frames)
+    instance_of = (
+        {
+            m: i.instance_id
+            for i in lifted_labels.read_instances(bag_id, chunk_id)
+            for m in i.masklet_ids
+        }
+        if lifted
+        else {}
+    )
     counts: dict[tuple[str, int], int] = {}
     parts: dict[str, list[np.ndarray]] = defaultdict(list)
     kept: dict[tuple[str, int], np.ndarray] = {}
@@ -106,18 +145,42 @@ def gather(
                 f"canonical LiDAR {canonical_lidar!r}; frames.canonical_lidar "
                 "differs from the one the proposals were made with"
             )
+        pooling = [
+            f
+            for f in tfs
+            if f.track_id in parked
+            and (untrusted is None or (f.track_id, sid) not in untrusted)
+        ]
         pts = []
+        claims: dict[str, list[np.ndarray]] = defaultdict(list)
         for s in frame.sweep_ids:
             w = sweeps.world(s)
             pts.append(w.xyz[~w.ground_mask] if w.ground_mask is not None else w.xyz)
+            if lifted and pooling:
+                c = lifted_candidates.read_sweep(
+                    bag_id, chunk_id, s, n_points=w.n_points
+                )
+                for iid in np.unique(c.instance_ids):
+                    claims[str(iid)].append(
+                        w.xyz[c.point_indices[c.instance_ids == iid]]
+                    )
         xyz = np.concatenate(pts)
         for f in tfs:
             counts[(f.track_id, sid)] = int(
                 points_in_box(xyz, _box(f), _COUNT_MARGIN_M).sum()
             )
-            region = parked_regions.get(f.track_id)
-            if region is not None:
-                parts[f.track_id].append(xyz[points_in_box(xyz, region)])
+        for f in pooling:
+            if lifted:
+                own = [
+                    p
+                    for iid in sorted(_instances(instance_of, f, chunk_id))
+                    for p in claims.get(iid, [])
+                ]
+                cand = np.concatenate(own) if own else np.empty((0, 3))
+            else:
+                cand = xyz
+            parts[f.track_id].append(cand[points_in_box(cand, _box(f), box_margin_m)])
+        for f in tfs:
             if keep_points and (f.track_id, sid) in keep_points:
                 kept[(f.track_id, sid)] = views.object_points(
                     xyz, _box(f), point_margin_m
@@ -149,9 +212,11 @@ def refine_track(
     points: Optional[np.ndarray],
     grounds: dict[str, Optional[GroundGrid]],
     poses: dict[str, PoseLookup],
+    trusted: Optional[np.ndarray] = None,
 ) -> Phase3:
     """frames one per instant; points is the parked region's gathered cloud
-    (None for a track not aggregated)."""
+    (None for a track not aggregated); trusted (len(frames),) bool, the
+    frames that may give the track its size (trusted_frames)."""
     ego = np.array(
         [
             poses[f.chunk_id].at(f.reference_timestamp_ns).world_T_ego[:2, 3]
@@ -160,7 +225,7 @@ def refine_track(
     )
     home = Counter(f.chunk_id for f in frames).most_common(1)[0][0]
     parked_box = (
-        refine.refine_parked(points, grounds[home], cfg.parked)
+        refine.refine_parked(points, grounds[home], cfg.parked, summary.cls)
         if points is not None
         else None
     )
@@ -169,13 +234,13 @@ def refine_track(
         return Phase3(
             [parked_box] * n, [False] * n, None, AGGREGATE, np.zeros((n, 2)), ego
         )
-    r = moving(cfg, frames, summary, counts, ego, grounds)
+    r = moving(cfg, frames, summary, counts, ego, grounds, trusted)
     return Phase3(
         r.boxes, r.heading_directed, r.residual_smoothness, PERCENTILE, r.velocity, ego
     )
 
 
-def moving(cfg, frames, summary, counts, ego, grounds):
+def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
     return refine.refine_moving(
         np.array([f.reference_timestamp_ns for f in frames], dtype=np.int64),
         [_box(f) for f in frames],
@@ -184,7 +249,27 @@ def moving(cfg, frames, summary, counts, ego, grounds):
         [grounds[f.chunk_id] for f in frames],
         cfg.moving,
         cls=summary.cls,
+        trusted=trusted,
     )
+
+
+def trusted_frames(
+    cfg: ComponentConfig, frames: list[TrackFrame], cls: Optional[str]
+) -> np.ndarray:
+    """(len(frames),) bool: the frames that may give the track its geometry:
+    confident (TrackFrame.confident, with frames.confident_only) and with a
+    box that passes cfg.size_gate for the track's class (all with the gate
+    off). Every frame when none is: the track still needs a box, and its
+    frames are all it has."""
+    ok = np.array(
+        [
+            (f.confident or not cfg.frames.confident_only)
+            and not cfg.size_gate.too_big(_box(f), cls)
+            for f in frames
+        ],
+        bool,
+    )
+    return ok if ok.any() else np.ones(len(frames), bool)
 
 
 @dataclass(frozen=True)
@@ -243,8 +328,10 @@ def apply_slf(
     p3: Phase3,
     fit,
 ) -> tuple[Phase3, SlfOutcome]:
-    """Write SLF's evaluated geometry where it passes its gates; otherwise
-    keep Phase 3 and its own residuals on the views."""
+    """Write SLF's evaluated geometry where it passes its gates (silhouette
+    gain and residual, LiDAR residual, and slf.size_gate on the fitted size
+    against the track's class); otherwise keep Phase 3 and its own residuals
+    on the views."""
     gain = fit.start_residual_silhouette - fit.residual_silhouette
     need = cfg.slf.min_silhouette_gain_by_class.get(
         summary.cls, cfg.slf.min_silhouette_gain
@@ -253,17 +340,19 @@ def apply_slf(
         math.isnan(fit.residual_lidar)
         or fit.residual_lidar <= cfg.slf.max_residual_lidar_m
     )
+    length, width, height = (float(x) for x in fit.size)
+    fitted = Box3D(cx=0.0, cy=0.0, cz=0.0, w=width, l=length, h=height, heading=0.0)
     if not (
         gain >= need
         and fit.residual_silhouette <= cfg.slf.max_residual_silhouette
         and lidar_ok
+        and not cfg.slf.size_gate.too_big(fitted, summary.cls)
     ):
         return p3, SlfOutcome(
             False,
             _value(fit.start_residual_silhouette),
             _value(fit.start_residual_lidar),
         )
-    length, width, height = (float(x) for x in fit.size)
     centres = np.asarray(fit.centres)
     headings = np.asarray(fit.headings)
     if (
@@ -338,10 +427,24 @@ def rows(
 
 
 def _write_chunk_manifest(
-    bag_id: str, chunk_id: str, config_path: Optional[str], with_slf: bool
+    bag_id: str,
+    chunk_id: str,
+    config_path: Optional[str],
+    with_slf: bool,
+    with_lifted: bool = False,
 ) -> None:
-    """Best-effort: never fails a run that succeeded."""
+    """Best-effort: never fails a run that succeeded. with_lifted: parked
+    pools read semantic_lifting's lifted candidates (parked.points)."""
     root = chunk_root(bag_id, chunk_id)
+    lifted_inputs = (
+        {
+            "manifest_semantic_lifting": (
+                f"{root}/{common_manifest.component_manifest_name('semantic_lifting')}"
+            ),
+        }
+        if with_lifted
+        else {}
+    )
     slf_inputs = (
         {
             "frame_index": frame_index_path(bag_id, chunk_id),
@@ -364,6 +467,7 @@ def _write_chunk_manifest(
                     f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
                 ),
                 **slf_inputs,
+                **lifted_inputs,
             },
             outputs={"refined_labels": refined_labels_path(bag_id)},
             config_path=config_path,
@@ -393,17 +497,22 @@ def run(
         rows_of[f.track_id].append(f)
     line = {tid: tracks.per_instant(fs) for tid, fs in rows_of.items()}
     summary_of = {s.track_id: s for s in summaries}
-    parked_regions = {
-        tid: refine.enclosing_region(
-            [_box(f) for f in fs],
-            cfg.parked.region_margin_m,
-            cfg.parked.region_max_centre_offset_m,
-        )
-        for tid, fs in line.items()
+    parked = {
+        tid
+        for tid in line
         if summary_of[tid].motion_state == PARKED
         and summary_of[tid].cls in cfg.parked.aggregate_classes
     }
     chunk_ids = sorted({f.chunk_id for fs in line.values() for f in fs})
+    trusted = {
+        tid: trusted_frames(cfg, fs, summary_of[tid].cls) for tid, fs in line.items()
+    }
+    untrusted = {
+        (tid, f.chunk_id, f.sweep_id)
+        for tid, fs in line.items()
+        for f, ok in zip(fs, trusted[tid])
+        if not ok
+    }
 
     # SLF's views, chosen before the points are read: their frames keep theirs.
     slf_tracks = [
@@ -419,7 +528,12 @@ def run(
         chunks = {cid: views.Chunk.load(bag_id, cid, frames) for cid in chunk_ids}
         for tid in slf_tracks:
             sel = views.select(
-                views.candidates(line[tid], chunks, calib, cfg.slf), cfg.slf.max_views
+                [
+                    v
+                    for v in views.candidates(line[tid], chunks, calib, cfg.slf)
+                    if trusted[tid][v.frame]
+                ],
+                cfg.slf.max_views,
             )
             if len(sel) >= cfg.slf.min_views:
                 selected[tid] = sel
@@ -437,11 +551,14 @@ def run(
             bag_id,
             cid,
             [f for fs in line.values() for f in fs if f.chunk_id == cid],
-            parked_regions,
+            parked,
+            cfg.parked.box_margin_m,
             cfg.frames.canonical_lidar,
             cfg.parked.voxel_m,
             {(tid, sid) for tid, ch, sid in keep if ch == cid},
             cfg.slf.point_margin_m,
+            {(tid, sid) for tid, ch, sid in untrusted if ch == cid},
+            cfg.parked.points,
         )
         counts.update({(tid, cid, sid): n for (tid, sid), n in c.items()})
         kept.update({(tid, cid, sid): p for (tid, sid), p in pts.items()})
@@ -467,9 +584,10 @@ def run(
             fs,
             summary_of[tid],
             counts,
-            np.concatenate(parts[tid]) if tid in parked_regions else None,
+            np.concatenate(parts[tid]) if tid in parked and parts[tid] else None,
             grounds,
             poses,
+            trusted[tid],
         )
         for tid, fs in line.items()
     }
@@ -524,11 +642,18 @@ def run(
             )
     refined_labels.write(bag_id, out)
     for cid in chunk_ids:
-        _write_chunk_manifest(bag_id, cid, config_path, bool(selected))
+        _write_chunk_manifest(
+            bag_id,
+            cid,
+            config_path,
+            bool(selected),
+            with_lifted=bool(parked) and cfg.parked.points == "lifted",
+        )
     log.info(
         "label_refinement complete for bag %s: %d tracks (%d across chunks, %d "
         "parked from their accumulated points, %d SLF fits of which %d kept, "
-        "%.0f s), %d boxes",
+        "%.0f s), %d boxes; %d of %d track frames gave no geometry (not "
+        "confident, or too big for their class)",
         bag_id,
         len(line),
         n_linked,
@@ -537,4 +662,6 @@ def run(
         n_slf,
         time.monotonic() - t0,
         len(out),
+        len(untrusted),
+        sum(len(fs) for fs in line.values()),
     )

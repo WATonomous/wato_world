@@ -1,6 +1,6 @@
 # Locked Python dependency set for the proposal_generation component.
 #
-# GENERATED, NOT HAND-EDITED. Frozen on 2026-11-02 from the deps stage built on
+# GENERATED, NOT HAND-EDITED. Frozen on 2026-11-26 from the deps stage built on
 # the digest-pinned base in docker/proposal_generation.Dockerfile:
 #     docker run --rm --entrypoint uv \
 #         ghcr.io/watonomous/wato_world/proposal_generation:deps_<tag> pip freeze --system
@@ -21,13 +21,21 @@
 
 annotated-types==0.8.0
 click==8.5.0
+cloudpickle==3.1.3
 fsspec==2026.9.0
+hdbscan==0.8.44
+joblib==1.6.0
+llvmlite==0.49.0
+narwhals==2.29.0
+numba==0.67.0
 numpy==2.5.4
 pillow==13.0.0
 pyarrow==26.0.0
 pydantic==2.14.2
 pydantic-core==2.50.2
 pyyaml==6.0.3
+scikit-learn==1.9.1
 scipy==1.18.1
+threadpoolctl==3.8.0
 typing-extensions==4.16.0
 typing-inspection==0.4.4

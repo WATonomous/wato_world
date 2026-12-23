@@ -12,6 +12,10 @@ tracking:
     max_coast_s: null                # null: coast until the chunk ends (Immortal Tracker)
     instance_bonus: 1.0              # same lifted instance as the track's last box
     instance_opens_shape_gates: true # ...is held only to max_centre_dist_m
+    # true: never match a box to a track of another class (AB3DMOT, SimpleTrack).
+    # Off until class is stable per track: a class flickering car / truck
+    # breaks the track (ID switches 23 -> 93 on the labelled WATO chunk).
+    class_consistent: false
 
   duplicates:                        # CenterPoint circle NMS per frame
     enabled: true
@@ -42,10 +46,7 @@ tracking:
     min_detector_birth_score: 0.6    # a detector-only box starts a track only this sure (ByteTrack)
 
   motion:
-    min_frames: 7                    # fewer: "unknown"
-    moving_displacement_m: 1.0       # moving: at least this far first → last,
-    fast_displacement_m: 0.5         # or at least this far...
-    fast_speed_mps: 0.5              # ...at at least this average speed
+    min_frames: 7                    # fewer: "unknown"; else moving iff further than its largest box side
     endpoint_frames: 3
 
   filter:                            # drop a track only if short AND weak

@@ -43,6 +43,12 @@ by the frame's score). From those matches:
   track had a box within --distance-m of the new track's first box
   (a duplicate birth), whether the switch crosses a chunk, and how long the
   old track had gone unmatched. Shares are given overall and per class group.
+  The switches and their cause are the symptom profile's; the flags are this
+  script's, since they read proposals.
+- **symptoms**: the symptom profile (wato_common.eval.symptoms) of the owned
+  track frames: heading modulo 2π, false positives in TIDE's categories,
+  jitter, overlapping boxes beside the ground truth's own, identity, and the
+  half needing no ground truth (also written for a bag without any).
 """
 
 from __future__ import annotations
@@ -59,9 +65,9 @@ from wato_common.artifact_store import bag_root, chunks_index_path, local_path
 from wato_common.artifacts import proposals, tracks
 from wato_common.artifacts.proposals import Proposal
 from wato_common.chunk_spans import owned_windows, shared_spans
-from wato_common.eval import mot
-from wato_common.eval.boxes import Scored, Tally, match_frame, tally_frame
-from wato_common.eval.instants import box_of, gt_by_time, labelled_instants
+from wato_common.eval import mot, symptoms
+from wato_common.eval.boxes import Tally, match_frame, tally_frame
+from wato_common.eval.instants import gt_by_time
 from wato_common.io.parquet_io import read_rows
 from wato_tracking.detections import FUSION_DETECTOR, LIFTED, instance_of
 
@@ -137,14 +143,14 @@ def _geometry(p: Proposal, by_id: dict[str, Proposal]) -> tuple[str, bool]:
 
 
 def switch_causes(
-    events: list[mot.IdSwitch],
-    instant_ns: list[int],
+    events: list[dict],
     gt_class: dict[tuple, str],
     frames: list[tracks.TrackFrame],
     props: Props,
     distance_m: float,
 ) -> dict:
-    """Each IDSW as SimpleTrack splits them, with its descriptive flags."""
+    """Each IDSW of the symptom profile (with its SimpleTrack cause), with the
+    descriptive flags."""
     rows_of: dict[str, list[tracks.TrackFrame]] = defaultdict(list)
     for f in frames:
         rows_of[f.track_id].append(f)
@@ -157,9 +163,8 @@ def switch_causes(
 
     out = []
     for e in events:
-        t = instant_ns[e.frame]
-        old, new = rows_of[e.previous_tracker_id], rows_of[e.tracker_id]
-        old_at = [f for f in old if f.reference_timestamp_ns == t]
+        t = e["t_ns"]
+        old, new = rows_of[e["previous_track"]], rows_of[e["track"]]
         old_last = [f for f in old if f.reference_timestamp_ns < t][-1]
         new_at = next(
             f
@@ -176,11 +181,11 @@ def switch_causes(
         out.append(
             dict(
                 t_ns=t,
-                gt=list(e.gt_id),
-                group=CLASS_GROUPS.get(gt_class.get(e.gt_id), "other"),
-                previous_track=e.previous_tracker_id,
-                track=e.tracker_id,
-                cause="wrong_association" if old_at else "early_termination",
+                gt=list(e["gt"]),
+                group=CLASS_GROUPS.get(gt_class.get(e["gt"]), "other"),
+                previous_track=e["previous_track"],
+                track=e["track"],
+                cause=e["cause"],
                 previous_unmatched_s=(t - old_last.reference_timestamp_ns) * 1e-9,
                 new_track_age_s=(t - born.reference_timestamp_ns) * 1e-9,
                 new_track_detector_only=geometry(born)[1],
@@ -234,20 +239,6 @@ def _print_switches(sw: dict) -> None:
             )
 
 
-def _mot_frame(inst, tf, m, distance_m: float) -> mot.MotFrame:
-    """The instant for wato_common.eval.mot: cared-for ground truth, and the
-    track frames not matched to ignore-GT."""
-    cared = [j for j, g in enumerate(inst.gts) if g.cls is not None]
-    kept = [i for i in range(len(tf)) if i not in set(m.ignored_preds)]
-    g_xy = np.array([[inst.gts[j].box.cx, inst.gts[j].box.cy] for j in cared])
-    t_xy = np.array([[tf[i].cx, tf[i].cy] for i in kept])
-    return mot.MotFrame(
-        tuple((inst.boxes[j].source, inst.boxes[j].instance_id) for j in cared),
-        tuple(tf[i].track_id for i in kept),
-        mot.distance_similarity(g_xy, t_xy, distance_m),
-    )
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("bag_id")
@@ -264,19 +255,28 @@ def main() -> None:
         local_path(bag_root(args.bag_id)), "eval", "eval_tracks.json"
     )
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    track_frames = symptoms.build_frames(
+        args.bag_id,
+        {"tracks": symptoms.track_preds(args.bag_id)},
+        args.canonical_lidar,
+        args.max_offset_ms,
+    )["tracks"]
+    profile = symptoms.profile(track_frames, args.distance_m)
     gt = gt_by_time(args.bag_id)
     if not gt:
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(dict(bag_id=args.bag_id, instance_splits=splits), fh, indent=2)
+            json.dump(
+                dict(bag_id=args.bag_id, instance_splits=splits, symptoms=profile),
+                fh,
+                indent=2,
+            )
         print(f"{args.bag_id}: no gt_boxes.parquet, instance splits only")
         _print_splits(splits)
+        for line in symptoms.format_profile(profile, "tracks"):
+            print(line)
         print(f"\nwrote {path}")
         return
     state = {s.track_id: s.motion_state for s in summaries}
-    by_chunk_sweep: dict[tuple[str, int], list[tracks.TrackFrame]] = defaultdict(list)
-    for f in frames:
-        if f.owned:
-            by_chunk_sweep[(f.chunk_id, f.sweep_id)].append(f)
 
     tally: dict[str, Tally] = {}
     seen: Counter = Counter()  # track -> labelled instants it appears at
@@ -285,57 +285,38 @@ def main() -> None:
     gt_state: dict[tuple, str] = {}
     gt_cls: dict[tuple, str] = {}
     matched_at: dict[tuple, list[tuple[int, str]]] = defaultdict(list)
-    mot_frames: list[mot.MotFrame] = []
-    instant_ns: list[int] = []  # each mot frame's time
     gt_class: dict[tuple, str] = {}
     n_instants = 0
     index = read_rows(chunks_index_path(args.bag_id))
     windows = owned_windows(index)
-    for row in index:
-        cid = row["chunk_id"]
-        for inst in labelled_instants(
-            args.bag_id,
-            cid,
-            args.canonical_lidar,
-            gt,
-            int(args.max_offset_ms * 1e6),
-            window=windows[cid],
-        ):
-            tf = by_chunk_sweep.get((cid, inst.frame.reference_sweep_id), [])
-            preds = [
-                Scored(
-                    box_of(f),
-                    score=f.score,
-                    cls=f.cls,
-                    range_m=inst.range_of(f.cx, f.cy),
-                )
-                for f in tf
-            ]
-            gts = list(inst.gts)
-            m = match_frame(preds, gts, args.distance_m)
-            mot_frames.append(_mot_frame(inst, tf, m, args.distance_m))
-            instant_ns.append(inst.frame.reference_timestamp_ns)
-            for j, g in enumerate(inst.gts):
-                if g.cls is not None:
-                    gt_class[(inst.boxes[j].source, inst.boxes[j].instance_id)] = g.cls
-            if not tf:
-                continue
-            n_instants += 1
-            tally_frame(tally, preds, gts, args.distance_m)
-            for i in range(len(tf)):
-                seen[tf[i].track_id] += 1
-            for i, j in m.pairs:
-                b = inst.boxes[j]
-                key = (b.source, b.instance_id)
-                hits[tf[i].track_id][key] += 1
-                matched_at[key].append(
-                    (inst.frame.reference_timestamp_ns, tf[i].track_id)
-                )
-                if b.motion_state is not None:
-                    gt_state[key] = b.motion_state
-                    gt_cls[key] = b.cls
-            for i in m.ignored_preds:
-                ignored[tf[i].track_id] += 1
+    for fr in track_frames:
+        if fr.truth is None:
+            continue
+        inst = fr.origin[1]
+        tf = [p.row for p in fr.preds]
+        preds = [p.scored() for p in fr.preds]
+        gts = list(fr.truth.boxes)
+        m = match_frame(preds, gts, args.distance_m)
+        for j, g in enumerate(gts):
+            if g.cls is not None:
+                gt_class[fr.truth.ids[j]] = g.cls
+        if not tf:
+            continue
+        n_instants += 1
+        tally_frame(tally, preds, gts, args.distance_m)
+        for i in range(len(tf)):
+            seen[tf[i].track_id] += 1
+        for i, j in m.pairs:
+            b = inst.boxes[j]
+            key = (b.source, b.instance_id)
+            hits[tf[i].track_id][key] += 1
+            matched_at[key].append((fr.t_ns, tf[i].track_id))
+            if b.motion_state is not None:
+                gt_state[key] = b.motion_state
+                gt_cls[key] = b.cls
+        for i in m.ignored_preds:
+            ignored[tf[i].track_id] += 1
+    mot_frames = symptoms.mot_frames(track_frames, args.distance_m)
 
     true_tracks = false_tracks = 0
     for tid, n in seen.items():
@@ -388,8 +369,7 @@ def main() -> None:
                 )
             )
     switches = switch_causes(
-        mot.id_switches(mot_frames),
-        instant_ns,
+        profile["gt"]["identity"]["events"],
         gt_class,
         frames,
         props,
@@ -452,6 +432,7 @@ def main() -> None:
         ),
         instance_splits=splits,
         switch_causes=switches,
+        symptoms=profile,
     )
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2)
@@ -502,6 +483,9 @@ def main() -> None:
     print(
         f"  accuracy when judged {ms['accuracy_when_judged'] or 0:.2f}, unknown {ms['unknown_share'] or 0:.2f}"
     )
+    print()
+    for line in symptoms.format_profile(profile, "tracks"):
+        print(line)
     print(f"\nwrote {path}")
 
 

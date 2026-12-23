@@ -348,6 +348,144 @@ WATO-validated values.
   (SUSTechPOINTS, `src/ingest/scripts/`) in a parking lot and along hedged
   streets are needed to measure them.
 
+## Parking lots (2026-11-21)
+
+On the 2026-11-19 WATO run (verification and confirmation on), camera
+masks of cars in parking lots still make kept tracks boxed on the hedge,
+fence or sign in front of the car. Of the 112 kept parked vehicles, 89 rest
+on the camera alone (no lidar_mos, no detection_3d member); 48% of their
+refined car boxes are under 2.5 m or over 6 m long, against 9% for parked
+vehicles with LiDAR-motion or detector evidence. Hand-checked cases:
+
+| Track | What it is | Verified frames | Refined box |
+|---|---|---:|---|
+| 0008-111 | car mask behind a low hedge; every return in the box is hedge | 3 of 46 | 6.2 × 3.1 m (hedge + an evergreen) |
+| 0008-185 | base of a plaza sign; car mask between its legs | 4 of 362 | 3.0 × 1.2 m |
+| 0009-217 | car mask behind a crossing-sign pole | 7 of 72 | 2.7 × 1.6 m |
+| 0006-251 | sliver beside a far car | 3 of 35 | 1.7 × 0.2 m |
+
+**Why they pass.** A parked vehicle needs 3 confident instants however
+long its track, and these pass in frames whose frustum holds 5–11 returns
+and whose verifying segment has 1–33 points (0008-185: seed 7, frustum 7,
+cluster 4). On camera-only tracks a quarter to a third of verified frames
+rest on clusters under 10 points (lidar_mos tracks: 10%). With so few
+points inside a rectangle, "a segment inside the frustum" holds for any
+segment. The best-IoU cluster is also the occluder whenever the seed is.
+
+**Three published fixes, tried** (fixes 1 and 2 built as opt-ins, measured
+and then removed from the code; 3 a study script; WATO by eye and by the
+same track ids, nuScenes GT with `eval_tracks.py` / `eval_refined.py`):
+
+1. **MS3D++'s own evidence** (tracking's confirmation, removed): confident = a detection_3d box above MS3D++'s POS_TH
+   (vehicles 0.7) or a lidar_mos member; verified lifts don't count.
+   - WATO: all four cases above go, and so does every camera-only track,
+     but also 111 of 396 tracks with LiDAR-motion or detector evidence;
+     4 parked vehicles remain in the bag. Of 6 sampled dropped parked
+     tracks with a detector member, 5 are real cars in lots (0008-118,
+     0008-146, 0005-336, 0008-180, 0005-260); the sixth (0001-164) is too
+     far to judge in the overlay. BEVFusion's best
+     score on a parked vehicle has a median of 0.33 on WATO; 13% of those
+     tracks ever exceed 0.7 (moving: 56%). The threshold is MS3D++'s
+     ensemble's, not this detector's on this rig.
+   - nuScenes (fusion_detector on, BEVFusion's training scenes, so
+     optimistic): 0061 false tracks 20 → 9, true 53 → 43, frame
+     precision 0.80 → 0.90, recall 0.37 → 0.31, parked-vehicle recall
+     0.57 → 0.33; 1100 false 6 → 4, true 33 → 31.
+2. **FGR's segment** (proposal_generation's verification, removed): region
+   growing at 0.1–0.7 m, the largest component ≥ 0.8 inside
+   the frustum, instances nearest first with their segments removed, then
+   SAL's IoU > 0.5 against the seed.
+   - WATO: it verifies more, not less (80,287 of 204,103 frame-instance
+     hypotheses against 69,621; they disagree on 38k). Kept tracks 592 →
+     586 (33 dropped, 27 added). 0008-111, 0008-185 and 0009-217 stay:
+     with 5–11 frustum returns FGR's largest contained component is the
+     same few occluder points (0008-185: components of 3–4 points).
+   - nuScenes: 0061 false tracks 14 → 18, frame precision 0.79 → 0.77;
+     1100 false 6 → 7. Worse.
+3. **The parked box from verified segments** (study,
+   `e3_parked_segments.py`): a parked vehicle's points are only the
+   clusters that verified its lifts, not every return in the rectangle.
+   - WATO: the false boxes shrink (0008-111: 6.2 → 2.9 m) but stay labels,
+     and real parked cars shrink too: with LiDAR-motion or detector
+     evidence, boxes outside 2.5–6 m go from 9% to 23%. A verified segment
+     is one scan's visible face (0008-146, a real car at 56 m: 4.2 × 1.9 →
+     2.2 × 1.2 m).
+   - nuScenes: no change (four parked vehicles aggregate on 0061; 1100's
+     parked IoU 0.27 → 0.26).
+
+None is enabled. A fourth published rule, FGR's own validity check (its
+code makes no label from an object with fewer than 30 points in its box),
+was estimated on the base run without a rerun: as a floor on verified
+lifts it drops all four cases above and 4 of the 5 real lot cars above;
+it keeps 25 of 101 camera-only parked tracks.
+
+**What the data say.** At 25–60 m a single 32-beam scan gives a parked
+car about as few returns as a hedge piece or sign base, so no single-scan
+test (cluster match, containment, point count) separates them, and the one
+detector on the rig scores parked cars too low to carry them. Parked
+objects don't move, so their returns can be pooled across scans before
+segmenting: CPD (CVPR 2024, §3.1) and UNION (NeurIPS 2024, §3.3) cluster
+several world-frame scans with moving points removed ("The segment bank is
+one scan" above). That is the step these cases point to; it is tried below.
+
+**Multi-frame clustering** (`proposal_generation`
+`lifted.verification.aggregate_frames: 5`, on in the WATO profile since
+2026-11-21; 0 in the nuScenes one). CPD's
+recipe (§3.1, code `cpd/unsupervised_core/mfcf.py`): the 2n+1 consecutive
+frames (n = 5) in the world frame, the current frame whole, moving points
+removed from the others, then DBSCAN on the pooled cloud. Here: the
+frame's non-ground rows, then the n frames before and after it, each
+sweep's non-ground returns outside Step B's `dynamic_mask`
+(lidar_preprocessing's rule for excluding movers), through the existing
+bank (SAL's six radii, `min_samples` 5) and `verify` unchanged (since
+2026-11-25 the neighbours' returns are first voxel-sampled to 0.1 m, as
+CPD's `outline_utils.voxel_sampling` does to its pooled cloud; the port had
+skipped it, and 11 VLS-128 scans pooled whole don't fit in memory: same
+verdicts on 8 May 30 frames); every
+cluster is judged on the frame's own rows (`scan_refinement.restrict`),
+since the seed and the frustum name only those. UNION (§3.3, ±7 scans,
+HDBSCAN, motion judged after clustering) was not followed: CPD's
+"remove movers, then cluster" is what the existing artifacts support.
+- Checks before the run: with `aggregate_frames: 0` the new code writes
+  byte-identical proposals and audit rows to the old (nuScenes 0061:
+  11,984 and 16,089 rows); neighbouring scans register to a median 2–9 cm
+  (chunk 0008); the dynamic mask lets 55% of the neighbours' lidar_mos
+  cluster points into the pool, but removing those too changes no verdict
+  that matters (lifted instances on lidar_mos movers, 30 frames of chunk
+  0008: 73, 73 and 72 of 80 verified alone, pooled, pooled without them),
+  so the documented rule stays.
+- nuScenes GT: 0061 false tracks 14 → 9, true 47 → 45, frame precision
+  0.79 → 0.86 at recall 0.33 → 0.32, refined precision 0.81 → 0.89, IDSW
+  19 → 18. 1100: false 6 → 7, true 29 → 29, frame recall 0.61 → 0.60,
+  precision 0.84 → 0.83.
+- WATO: 592 → 555 kept tracks: 64 dropped (59 camera-only), 27 newly kept
+  (23 camera-only). The hedge (0008-111, 0 confident instants of 46), the
+  sign base (0008-185, 0 of 362) and the sliver (0006-251) go; the five
+  real lot cars stay (0005-260 on exactly 3). By eye, of 10 sampled dropped
+  camera-only tracks 7 are false (bushes, a storefront sign, a tree), 2
+  ambiguous, 1 likely real; of 10 sampled newly kept, 7 are real cars in
+  lots or far on the road, 2 false (pole, tree), 1 ambiguous. Camera-only
+  parked vehicles 89 → 70, car boxes outside 2.5–6 m 48% → 42%.
+- What it doesn't fix: a mask on a wrong but distinct object. Of 10
+  sampled camera-only parked tracks still kept, 4 are false — two signs
+  boxed as cars, a tree behind a passing SUV, roadside vegetation — and
+  the crossing-sign pole 0009-217 stays (8 of 72). A sign is a separate
+  segment inside its mask's frustum in every scan; that is the semantic
+  error under "Limits and open questions", not an association one.
+- Cost: the pooled bank is 2–10 s a frame on WATO (~1.4 GB a worker): the
+  bag took 6 h on 6 workers, against minutes alone; nuScenes ~75 min a
+  scene (~5 GB). (SciPy's bank; the Numba bank since 2026-11-22 gives the
+  same labels at 0.5–1.4 s a WATO frame on 32 threads.) On in the WATO profile; the nuScenes profile stays off
+  (the GT scenes split 0061 better, 1100 flat, at that cost).
+
+Scripts and per-variant artifact roots:
+`data/artifacts/eval_runs/2026-11-20_parking_lot/` (git-ignored):
+`mkroot.py` (a scratch root per variant, symlinks to the real tree),
+`run.sh`, `nusc.sh`, `wato.sh`, `pool.sh`, `e3_parked_segments.py`,
+`check_pooled.py`, `check_movers.py`,
+`nusc_table.py`, `wato_compare.py`, `overlay.py`; results in `results/`,
+overlays in `ov_e1/`, `ov_e3/`.
+
 ## Reproduce
 
 Scripts and results: `data/artifacts/eval_runs/2026-11-16_lifted_fp/`

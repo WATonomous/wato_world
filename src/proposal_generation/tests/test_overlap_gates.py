@@ -3,14 +3,19 @@
 import numpy as np
 
 from wato_common.artifacts.lidar_sweeps import Frame
+from wato_common.geometry.objects import ClassSizeGate
 from wato_common.artifacts.lifted_labels import LiftedInstance
 from wato_proposal_generation import lifted
-from wato_proposal_generation.config import LiftedConfig, ScanRefinementConfig
+from wato_proposal_generation.config import (
+    DeformableConfig,
+    LiftedConfig,
+    ScanRefinementConfig,
+)
 from wato_proposal_generation.frame_points import FramePoints, LiftedSeed
 from wato_proposal_generation.scan_refinement import RefinedMask
 
 
-def _proposals(xyz, supports, classes, **config):
+def _proposals(xyz, supports, classes, size_gate=None, **config):
     n = len(xyz)
     seeds = {
         iid: LiftedSeed(np.asarray(indices, np.int64), np.ones(len(indices)))
@@ -46,6 +51,7 @@ def _proposals(xyz, supports, classes, **config):
             **config,
         ),
         refinements,
+        size_gate=size_gate,
     )
     return {min(row.proposal.supporting_masklet_ids): row for row in rows}
 
@@ -108,3 +114,54 @@ def test_nested_gate_uses_refitted_exclusive_support():
     assert boxes["B"].proposal.cx == 7
     assert boxes["B"].proposal.l == 2
     assert boxes["B"].proposal.lift_seed_point_count == 3
+
+
+def test_a_support_bled_onto_a_wall_is_too_big_and_suppresses_nothing():
+    rng = np.random.default_rng(7)
+    car = rng.uniform([-2.2, -0.9, 0.3], [2.2, 0.9, 1.6], size=(60, 3))
+    wall = np.column_stack(
+        [np.linspace(-15, 15, 120), np.full(120, 3.0), rng.uniform(0, 4, 120)]
+    )
+    xyz = np.vstack([car, wall])
+    supports = {"car": np.arange(60), "bled": np.arange(180)}
+    classes = {"car": "car", "bled": "car"}
+    # Largest first: the bled support wins and the car inside it is a
+    # duplicate (IoM 1 > 0.5).
+    assert set(_proposals(xyz, supports, classes)) == {"bled"}
+    gated = _proposals(xyz, supports, classes, size_gate=ClassSizeGate())
+    assert set(gated) == {"car"}
+    assert gated["car"].proposal.l < 5.0
+
+
+def _blob(centre, n, seed):
+    return np.random.default_rng(seed).normal(centre, [0.12, 0.12, 0.4], (n, 3))
+
+
+def _bled_pedestrian():
+    """A pedestrian's 40 returns and 15 bled onto a wall 1.5 m behind."""
+    return np.vstack([_blob([10.0, 0.0, 0.9], 40, 5), _blob([11.5, 0.0, 0.9], 15, 6)])
+
+
+def test_a_pedestrian_is_boxed_on_its_cleaned_support_before_the_gate():
+    xyz = _bled_pedestrian()
+    supports = {"ped": np.arange(55)}
+    off = _proposals(
+        xyz,
+        supports,
+        {"ped": "pedestrian"},
+        size_gate=ClassSizeGate(),
+        deformable=DeformableConfig(classes=[]),
+    )
+    assert off == {}  # the box spans the wall: too long for a pedestrian
+    on = _proposals(xyz, supports, {"ped": "pedestrian"}, size_gate=ClassSizeGate())
+    p = on["ped"].proposal
+    assert max(p.l, p.w) < 1.0 and p.lidar_point_count <= 40
+    # Gated on the cleaned fit, then at least the class mean (OpenBox).
+    mean = ClassSizeGate().class_size_m["pedestrian"]
+    assert p.l >= mean[0] and p.w >= mean[1] and p.h >= mean[2]
+
+
+def test_a_car_support_is_not_cleaned():
+    xyz = _bled_pedestrian()
+    p = _proposals(xyz, {"car": np.arange(55)}, {"car": "car"})["car"].proposal
+    assert p.lidar_point_count == 55

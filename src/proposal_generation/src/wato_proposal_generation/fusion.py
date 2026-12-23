@@ -3,7 +3,11 @@
 A lidar_mos box and a lifted box are the same object when they share enough of
 the frame's LiDAR points (config `fusion`); pairs are taken greedily, most
 shared points first, each box in at most one pair. A pair becomes one box fit
-to both boxes' points, with the lifted box's class. A box no other source
+to both boxes' points (config box_fit's fit for its class), with the lifted
+box's class; with a size gate, a pair
+whose union is too big for that class is no pair (ClassSizeGate: no one
+object of the class holds both). A pair under a deformable class is then
+extended to its class mean (deformable.class_box), as its lifted box was. A box no other source
 matched is fused on its own, class-less if it has no class, so every object
 either source found has a fused row.
 
@@ -17,7 +21,7 @@ object when fusion_detector.add_unmatched is set.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -25,17 +29,25 @@ from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import Frame
 from wato_common.artifacts.proposals import FUSED, Proposal
 from wato_common.tracking import fit_bev_box
-from wato_common.geometry.objects import to_ground
+from wato_common.geometry.objects import ClassSizeGate
 from wato_proposal_generation.boxes import SourceBox, proposal
-from wato_proposal_generation.config import FusionConfig
+from wato_proposal_generation.config import (
+    BoxFitConfig,
+    DeformableConfig,
+    FusionConfig,
+)
+from wato_proposal_generation.deformable import class_box, class_means
 from wato_proposal_generation.frame_points import FramePoints
 
 
 def _pairs(
-    a: list[np.ndarray], b: list[np.ndarray], cfg: FusionConfig
+    a: list[np.ndarray],
+    b: list[np.ndarray],
+    cfg: FusionConfig,
+    admissible: Optional[Callable[[int, int], bool]] = None,
 ) -> list[tuple[int, int]]:
     """(a index, b index) pairs of member masks sharing enough points, one to
-    one, most shared points first."""
+    one, most shared points first, among the pairs ``admissible`` allows."""
     candidates = []
     for i, ma in enumerate(a):
         n_a = int(ma.sum())
@@ -45,7 +57,11 @@ def _pairs(
                 continue
             shared = int((ma & mb).sum())
             fraction = shared / min(n_a, n_b)
-            if shared >= cfg.min_shared_points and fraction >= cfg.min_shared_fraction:
+            if (
+                shared >= cfg.min_shared_points
+                and fraction >= cfg.min_shared_fraction
+                and (admissible is None or admissible(i, j))
+            ):
                 candidates.append((shared, fraction, i, j))
     pairs = []
     used_a: set[int] = set()
@@ -60,10 +76,45 @@ def _pairs(
 
 
 def match(
-    mos: list[SourceBox], lifted: list[SourceBox], cfg: FusionConfig
+    mos: list[SourceBox],
+    lifted: list[SourceBox],
+    cfg: FusionConfig,
+    fp: Optional[FramePoints] = None,
+    size_gate: Optional[ClassSizeGate] = None,
+    box_fit: Optional[BoxFitConfig] = None,
 ) -> list[tuple[int, int]]:
-    """(mos index, lifted index) pairs, one to one."""
-    return _pairs([m.members for m in mos], [f.members for f in lifted], cfg)
+    """(mos index, lifted index) pairs, one to one. With ``size_gate`` (and
+    the frame's points ``fp``), a pair whose union fit (``box_fit``'s for the
+    lifted box's class) is too big for that class is no pair: no one object
+    of that class holds both boxes' points."""
+    admissible = None
+    if size_gate is not None:
+        if fp is None:
+            raise ValueError("match needs the frame's points to gate pair unions")
+        admissible = _union_fits(mos, lifted, fp, size_gate, box_fit)
+    return _pairs(
+        [m.members for m in mos], [f.members for f in lifted], cfg, admissible
+    )
+
+
+def _union_fits(
+    mos: list[SourceBox],
+    lifted: list[SourceBox],
+    fp: FramePoints,
+    size_gate: ClassSizeGate,
+    box_fit: Optional[BoxFitConfig] = None,
+) -> Callable[[int, int], bool]:
+    def fits(i: int, j: int) -> bool:
+        union = mos[i].members | lifted[j].members
+        cls = lifted[j].proposal.cls
+        return not size_gate.too_big(_fit(fp.xyz[union], cls, box_fit), cls)
+
+    return fits
+
+
+def _fit(xyz: np.ndarray, cls: Optional[str], box_fit: Optional[BoxFitConfig]):
+    """The class's fit (box_fit), the minimum-area rectangle without one."""
+    return fit_bev_box(xyz, box_fit.criterion(cls) if box_fit is not None else "area")
 
 
 def _alone(p: Proposal, fused_id: str) -> Proposal:
@@ -108,8 +159,12 @@ def fuse(
     add_unmatched_detector: bool = True,
     unmatched_detector_min_score: float = 0.6,
     unmatched_detector_min_points: int = 5,
+    size_gate: Optional[ClassSizeGate] = None,
+    deformable: Optional[DeformableConfig] = None,
+    box_fit: Optional[BoxFitConfig] = None,
 ) -> list[Proposal]:
-    pairs = match(mos, lifted, cfg)
+    pairs = match(mos, lifted, cfg, fp, size_gate, box_fit)
+    means = class_means(size_gate)
     matched_m = {i for i, _ in pairs}
     matched_f = {j for _, j in pairs}
     # In emission order: pairs, then lone lidar_mos, then lone lifted boxes.
@@ -136,7 +191,13 @@ def fuse(
                     proposal(
                         next_id(),
                         frame,
-                        to_ground(fit_bev_box(fp.xyz[union]), ground),
+                        class_box(
+                            _fit(fp.xyz[union], f.cls, box_fit),
+                            f.cls,
+                            ground,
+                            deformable,
+                            means,
+                        ),
                         cls=f.cls,
                         score=(m.score + f.score) / 2.0,
                         provenance=FUSED,

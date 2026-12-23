@@ -14,7 +14,11 @@ proposal_generation:
     min_volume_m3: 0.5
 
   lifted:
-    # Set scan_clusters for SAL; the frozen nuScenes check regressed recall.
+    # SAL's scan_clusters stays opt-in: a seed no cluster matches keeps its
+    # stray returns, which SAL's point-mask labels tolerate but a box does
+    # not (oversized lifted boxes 2.3x on nuScenes; it can share runs with
+    # aggregate_frames: docs/research/sal_scan_cluster_refinement.md,
+    # "Against ground truth, 2026-11-25").
     support_method: largest_group
     # Independent claims survive lifting and refinement. Suppress duplicates
     # only in 3D at strict IoM > this value; residual support is exclusive.
@@ -36,8 +40,21 @@ proposal_generation:
       enabled: true
       min_iou: 0.5          # SAL App. A.1: best-IoU scan cluster, strictly above
       min_containment: 0.8  # FGR Sec. 3.1 theta_seg: share inside the 2D box frustum
+      # CPD's multi-frame clustering: also cluster the static returns of the 5
+      # frames before and after (CPD's n); judged on the frame's rows. A hedge
+      # or sign in front of a parked car no longer verifies as the car
+      # (docs/research/lidar_verified_lifting.md, "Parking lots"). 2-10 s a
+      # frame, ~1.4 GB a worker: run with --workers.
+      aggregate_frames: 5
     max_height_m:
       car: 3.0
+    deformable:
+      classes: [pedestrian, bicycle]
+      hdbscan: {min_cluster_size: 3, min_samples: 1, cluster_selection_epsilon: 0.5}
+      min_points_for_clustering: 10
+      outlier_neighbour_fraction: 2
+      outlier_std_ratio: 2.0
+      extend_to_class_mean: true
     max_nested_fraction: 0.3
     fragment_radius_m: 0.3
     fragment_min_fraction: 0.8
@@ -47,6 +64,19 @@ proposal_generation:
   fusion:
     min_shared_points: 5
     min_shared_fraction: 0.3
+
+  size_gate:
+    max_ratio: 1.5
+
+  # The fit of a box to a camera-classed support (a lifted instance's, a
+  # lidar_mos + lifted pair's union; wato_common.tracking.fit_bev_box):
+  # Zhang et al.'s L-shape closeness criterion for these classes, as
+  # Autoware's shape_estimation and the car's spatial_association fit
+  # vehicles, the minimum-area rectangle for any other. On a car seen from
+  # one corner the minimum-area rectangle ties its heading with the L's
+  # diagonal (docs/proposal_generation_measurements.md, "L-shape fit").
+  box_fit:
+    closeness_classes: [car, truck, bus]
 
   # detection_3d's BEVFusion boxes as a third source (detector.py); needs
   # detection_3d to have run. Measurements: docs/detection_3d_measurements.md.

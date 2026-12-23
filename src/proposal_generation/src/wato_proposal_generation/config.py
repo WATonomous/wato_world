@@ -8,6 +8,8 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from wato_common.geometry.objects import ClassSizeGate
+
 
 class FramesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -87,6 +89,60 @@ class VerificationConfig(BaseModel):
     # share of its points inside the 2D box frustum belongs to another object
     # (a hedge strip, a wall, the tree line behind).
     min_containment: float = Field(default=0.8, ge=0.0, le=1.0)
+    # Multi-frame clustering (CPD, CVPR 2024, Sec. 3.1; n = 5 there): the
+    # bank clusters the frame's non-ground rows together with the static
+    # (Step B ~dynamic_mask), non-ground returns of this many frames before
+    # and after it, then judges every cluster on the frame's own rows
+    # (scan_refinement.restrict). One scan gives a parked car 40 m away about
+    # as few returns as a hedge piece, and a hedge DBSCAN splits into pieces
+    # that each fit inside a car's frustum; pooled, the hedge is one segment
+    # reaching past the frustum. 0: the frame alone (the default, and
+    # nuScenes'); the WATO profile uses 5. Measured with 5: fewer false tracks
+    # on nuScenes 0061 and in WATO's parking lots, at 2-10 s a WATO frame
+    # (docs/research/lidar_verified_lifting.md, "Parking lots").
+    aggregate_frames: int = Field(default=0, ge=0)
+    # CPD's voxel sampling of the pooled frames before DBSCAN
+    # (cpd/unsupervised_core/outline_utils.py voxel_sampling: 0.1 m, the last
+    # point per voxel), applied to the neighbours' returns only: the frame's
+    # rows are judged one by one. It keeps the pooled bank the same density
+    # on a dense LiDAR as on a sparse one; 11 VLS-128 scans pooled whole need
+    # a 19-32 GiB neighbour-pair list (docs/lidar_preprocessing_measurements.md,
+    # "VLS-128"). 0: every return. Unused without aggregate_frames.
+    aggregate_voxel_m: float = Field(default=0.1, ge=0.0, allow_inf_nan=False)
+
+
+class DeformableHdbscan(BaseModel):
+    """The hdbscan package's arguments; min_samples is that package's count
+    (neighbours besides the point; scikit-learn's HDBSCAN counts the point)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_cluster_size: int = Field(default=3, ge=2)
+    min_samples: int = Field(default=1, ge=1)
+    cluster_selection_epsilon: float = Field(default=0.5, ge=0)
+
+
+class DeformableConfig(BaseModel):
+    """OpenBox's per-frame cleanup of a deformable class's support before
+    its box is fit and gated (deformable.py). Defaults are OpenBox's release
+    values (boxgen/configs/waymo.yaml, ``deformable``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # OpenBox's [person, bicycle] in this taxonomy; [] turns the cleanup off.
+    classes: list[str] = Field(default_factory=lambda: ["pedestrian", "bicycle"])
+    hdbscan: DeformableHdbscan = Field(default_factory=DeformableHdbscan)
+    # Fewer points are not clustered, only outlier-filtered.
+    min_points_for_clustering: int = Field(default=10, ge=1)
+    # Outlier removal's neighbour count is the point count // this.
+    outlier_neighbour_fraction: int = Field(default=2, ge=1)
+    outlier_std_ratio: float = Field(default=2.0, gt=0)
+    # A gated box is then at least the class's mean (size_gate.class_size_m)
+    # and stands on the ground at its mean height, as OpenBox's (gen_bbox,
+    # refine_z_deform): its cleaned support is the visible part of a person.
+    # Applies to every box fit under these classes: lifted, a camera-classed
+    # Step F box, a lidar_mos + lifted pair.
+    extend_to_class_mean: bool = True
 
 
 class LiftedConfig(BaseModel):
@@ -117,6 +173,10 @@ class LiftedConfig(BaseModel):
     # grid, height is over the refined support's lowest point. This is a box
     # postfilter, applied AFTER SAL matching; it never changes the seed IoU.
     max_height_m: dict[str, float] = Field(default_factory=dict)
+    # A pedestrian's or bicycle's support is cut to OpenBox's largest HDBSCAN
+    # cluster and then its statistical inliers, before ownership, the box fit
+    # and the size gate: bleed past a narrow mask is a large share of it.
+    deformable: DeformableConfig = Field(default_factory=DeformableConfig)
     # A box with at least this share of its BEV footprint inside a same-class
     # box with more points in the frame is dropped (DetZero's nested-box
     # filter): a car hidden behind another is boxed on its occluder's edge
@@ -142,6 +202,26 @@ class LiftedConfig(BaseModel):
                 "support_method verified_clusters needs verification.enabled"
             )
         return self
+
+
+class BoxFitConfig(BaseModel):
+    """How a box is fit to a camera-classed support (a lifted instance's, a
+    lidar_mos + lifted pair's union): wato_common.tracking.fit_bev_box."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Zhang et al.'s L-shape closeness criterion for these classes, as
+    # Autoware's shape_estimation and the car's spatial_association fit
+    # vehicles; the minimum-area rectangle for any other. On a car seen from
+    # one corner the minimum-area rectangle ties its true heading with the
+    # L's diagonal (docs/proposal_generation_measurements.md, "L-shape fit").
+    # The size gate judges the box this fit emits.
+    closeness_classes: list[str] = Field(
+        default_factory=lambda: ["car", "truck", "bus"]
+    )
+
+    def criterion(self, cls: Optional[str]) -> str:
+        return "closeness" if cls in self.closeness_classes else "area"
 
 
 class FusionConfig(BaseModel):
@@ -192,6 +272,15 @@ class ComponentConfig(BaseModel):
     lifted: LiftedConfig = Field(default_factory=LiftedConfig)
     fusion: FusionConfig = Field(default_factory=FusionConfig)
     fusion_detector: FusionDetectorConfig = Field(default_factory=FusionDetectorConfig)
+    # OpenBox's too-large gate (wato_common.geometry.objects.ClassSizeGate) on
+    # every box fit to points under a camera class: a lifted box (before it
+    # owns points or suppresses another), a Step F box a camera vote classed,
+    # and a lidar_mos + lifted pair's union (not paired when it fails). Not
+    # on detector boxes, which are no point fits. A support bled onto the
+    # wall or the car row behind made 10-40 m "car" and "truck" boxes on
+    # WATO's VLS-128 (docs/proposal_generation_measurements.md, "Size gate").
+    size_gate: ClassSizeGate = Field(default_factory=ClassSizeGate)
+    box_fit: BoxFitConfig = Field(default_factory=BoxFitConfig)
 
 
 def load_config(path: str) -> ComponentConfig:

@@ -27,6 +27,10 @@ CONFIRMATION_SCHEMA = pa.schema(
         pa.field("cls", pa.string()),
         pa.field("motion_state", pa.string()),
         pa.field("n_frames", pa.int64()),
+        # The motion state's evidence: the net displacement first → last and
+        # the largest box side it must exceed (wato_common.tracking.motion).
+        pa.field("net_displacement_m", pa.float64()),
+        pa.field("max_side_m", pa.float64()),
         pa.field("first_timestamp_ns", pa.int64()),
         pa.field("last_timestamp_ns", pa.int64()),
         pa.field("n_strong", pa.int64()),

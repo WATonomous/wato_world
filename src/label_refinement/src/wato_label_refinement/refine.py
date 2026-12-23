@@ -1,19 +1,30 @@
 """Refining one track's boxes, training-free.
 
 **Parked** (3D Auto Labeling's static path): every frame sees the car from a
-different side, and it doesn't move, so the points of all its frames inside
-the rectangle enclosing its boxes are one cloud. Its largest dense group is the
-car; one box is fit to it and lowered to the ground, and every frame gets it.
+different side, and it doesn't move, so each frame's points of the car inside
+its box (the returns its lifted instance claims: config parked.points), all
+frames together, are one cloud. Its largest dense group is the car; one box
+is fit to it by Zhang et al.'s L-shape closeness criterion (parked.fit) and
+lowered to the ground, and every frame gets it.
 
 **Moving** (and unknown): one size for the whole track, a high percentile over
 its densest frames (far frames see one face, so their boxes are small; LISO,
 OYSTER). Each frame's box is placed on the observed box's corner nearest the
 ego and extends away from it (OYSTER, CPD): the near face is where the points
 are. An axis the observed box already spans at full size keeps its observed
-centre. Heading comes from the smoothed velocity where the track moves fast
-enough (VESPA), which also gives the box its front; centres are smoothed by a
+centre. Heading is one model per track: a track that moves fast enough at
+some frames (VESPA) takes its heading, and its front, from its velocity there,
+and its other frames hold or interpolate that heading (track_heading); only a
+track that never does takes its boxes' own heading. Centres are smoothed by a
 local linear fit (Offline-Poly's sliding window). Moving points are not
 stacked: 3DAL found aligning a mover's points by its noisy boxes hurt.
+
+With the opt-in size gate (config size_gate), both take a track's shape
+only from frames whose box passes OpenBox's too-large gate for the track's
+class (ClassSizeGate); with parked.size_gate, a parked box the gate rejects
+is refined as a moving track's. proposal_generation's gate is what keeps a
+support bled onto a wall out of the tracks; both of these are off by
+default.
 """
 
 from __future__ import annotations
@@ -56,29 +67,6 @@ class Anchor:
         return self.lo + size / 2 if self.near_lo else self.hi - size / 2
 
 
-def enclosing_region(
-    boxes: list[Box3D], margin_m: float, max_centre_offset_m: float
-) -> Box3D:
-    """The rectangle (and z span) enclosing the boxes centred within
-    max_centre_offset_m of their median centre, grown by margin_m."""
-    xy = np.array([[b.cx, b.cy] for b in boxes])
-    near = np.linalg.norm(xy - np.median(xy, axis=0), axis=1) <= max_centre_offset_m
-    boxes = [b for b, keep in zip(boxes, near) if keep] or boxes
-    corners = np.vstack([bev_corners(b) for b in boxes])
-    lo = min(b.cz - b.h / 2 for b in boxes)
-    hi = max(b.cz + b.h / 2 for b in boxes)
-    rect = fit_bev_box(np.column_stack([corners, np.full(len(corners), lo)]))
-    return Box3D(
-        cx=rect.cx,
-        cy=rect.cy,
-        cz=(lo + hi) / 2,
-        w=rect.w + 2 * margin_m,
-        l=rect.l + 2 * margin_m,
-        h=(hi - lo) + 2 * margin_m,
-        heading=rect.heading,
-    )
-
-
 def one_per_voxel(points: np.ndarray, voxel_m: float) -> np.ndarray:
     """The first point in each voxel_m cell, in input order: a parked car's
     frames see the same surface again and again."""
@@ -88,17 +76,24 @@ def one_per_voxel(points: np.ndarray, voxel_m: float) -> np.ndarray:
 
 
 def refine_parked(
-    points: np.ndarray, ground: Optional[GroundGrid], cfg: ParkedConfig
+    points: np.ndarray,
+    ground: Optional[GroundGrid],
+    cfg: ParkedConfig,
+    cls: Optional[str] = None,
 ) -> Optional[Box3D]:
     """One box for a parked track from its accumulated points; None when too
-    few points for it."""
+    few points for it, or when cfg.size_gate finds the box too big for
+    ``cls`` (the pool chained onto a neighbour or a wall)."""
     if points.shape[0] < cfg.min_points:
         return None
     p = one_per_voxel(points, cfg.voxel_m)
     group = p[largest_group(p, cfg.cluster_radius_m)]
     if group.shape[0] < cfg.min_points:
         return None
-    return to_ground(fit_bev_box(group), ground)
+    box = fit_bev_box(group, cfg.fit)
+    if cfg.size_gate.too_big(box, cls):
+        return None
+    return to_ground(box, ground)
 
 
 def local_linear(
@@ -127,6 +122,32 @@ def local_linear(
             sigma2 = rss / (2 * (n - 2))
             se[i] = math.sqrt(sigma2 / float(np.sum((dt - dt.mean()) ** 2)))
     return fitted, vel, se
+
+
+def track_heading(t_s: np.ndarray, vel: np.ndarray, moving: np.ndarray) -> np.ndarray:
+    """(N,) directed heading at each time of t_s (ascending) for a track
+    whose velocity vel (N, 2) gives its heading at the frames `moving` (at
+    least one).
+
+    Each moving frame's velocity heading is turned by pi when it is obtuse to
+    the previous moving frame's (3D Auto Labeling's rule for a detection
+    against its track), so a reversal keeps the front; the front is then the
+    one most moving frames travel towards (LabelFormer's majority vote). A
+    frame between moving frames takes the heading interpolated linearly in
+    time between them, one before the first or after the last holds it: a
+    vehicle turns only while it moves, and a forward-backward smoother of a
+    random-walk heading fills a gap in its measurements the same way."""
+    idx = np.flatnonzero(moving)
+    raw = np.arctan2(vel[idx, 1], vel[idx, 0])
+    cont = np.empty(idx.size)
+    cont[0] = raw[0]
+    for k in range(1, idx.size):
+        cont[k] = cont[k - 1] + wrap_heading_half_pi(float(raw[k] - cont[k - 1]))
+    agree = np.cos(cont - raw) > 0
+    if agree.sum() < (~agree).sum():
+        cont += math.pi
+    filled = np.interp(t_s, t_s[idx], cont)
+    return np.arctan2(np.sin(filled), np.cos(filled))
 
 
 def _undirected_mean(headings: np.ndarray) -> float:
@@ -177,19 +198,33 @@ def refine_moving(
     grounds: Sequence[Optional[GroundGrid]],
     cfg: MovingConfig,
     cls: Optional[str] = None,
+    trusted: Optional[np.ndarray] = None,
 ) -> Refined:
     """Boxes for a moving (or unknown) track, one per frame in input order.
 
     ego_xy: (N, 2) ego position at each frame's time; grounds: each frame's
     ground grid (its chunk's), None to keep the boxes' median bottom; cls
     picks the size percentile and whether the box is corner-anchored or keeps
-    its observed centre (cfg.centred_classes). SLF (slf.py) starts from these
-    boxes and, where accepted, replaces them with its own evaluated poses.
+    its observed centre (cfg.centred_classes); trusted (N,) bool, the frames
+    whose boxes may give the track its geometry (all when None or none is):
+    its size, heading, velocity and smoothed path. A frame between trusted
+    ones is placed on that path, linearly between the trusted frames' smoothed
+    centres around it, with the heading and velocity interpolated there; one
+    before the first or after the last keeps its own anchored centre,
+    smoothed as before, with the track's size and the heading held. SLF
+    (slf.py) starts from these boxes and, where accepted, replaces them with
+    its own evaluated poses.
     """
     n = len(boxes)
     order = np.argsort(t_ns, kind="stable")
-    k = max(1, math.ceil(cfg.densest_fraction * n))
-    dense = np.argsort(n_points, kind="stable")[-k:]
+    ok = (
+        np.asarray(trusted, bool)
+        if trusted is not None and np.any(trusted)
+        else np.ones(n, bool)
+    )
+    sizing = np.flatnonzero(ok)
+    k = max(1, math.ceil(cfg.densest_fraction * sizing.size))
+    dense = sizing[np.argsort(n_points[sizing], kind="stable")[-k:]]
     ls = np.array([boxes[i].l for i in dense])
     ws = np.array([boxes[i].w for i in dense])
     hs = np.array([boxes[i].h for i in dense])
@@ -202,15 +237,26 @@ def refine_moving(
 
     t = (t_ns[order] - t_ns[order][0]) * 1e-9
     measured = np.array([[boxes[i].cx, boxes[i].cy] for i in order])
-    _, vel, vel_se = local_linear(t, measured, cfg.smooth_window_s)
-    speed = np.linalg.norm(vel, axis=1)
+    good = ok[order]  # trusted, in time order
+    tt = t[good]
+    # The velocity at the trusted frames from their centres alone, linear
+    # in time between them and held before the first and after the last.
+    _, vel_t, vel_se = local_linear(tt, measured[good], cfg.smooth_window_s)
+    vel = np.column_stack([np.interp(t, tt, vel_t[:, k]) for k in range(2)])
+    speed = np.linalg.norm(vel_t, axis=1)
     # A velocity no larger than its centres' jitter explains is no heading: a
     # parked car whose visible faces change moves its box centre back and
     # forth faster than heading_min_speed_mps (docs/label_refinement_measurements.md).
-    directed = (speed >= cfg.heading_min_speed_mps) & (
+    moving = np.zeros(n, bool)
+    moving[good] = (speed >= cfg.heading_min_speed_mps) & (
         speed >= cfg.heading_speed_z * vel_se
     )
-    heading = np.where(directed, np.arctan2(vel[:, 1], vel[:, 0]), still_heading)
+    # One heading model for the whole track: switching frame by frame between
+    # the velocity and the boxes' mean turned boxes by tens of degrees and
+    # flipped their front at every switch. track_heading fills every frame
+    # that isn't a moving one, untrusted frames included.
+    directed = bool(moving.any())
+    heading = track_heading(t, vel, moving) if directed else np.full(n, still_heading)
 
     centred = cls in cfg.centred_classes
     anchored = np.array(
@@ -221,10 +267,19 @@ def refine_moving(
             for j, i in enumerate(order)
         ]
     )
+    # The path: the trusted frames' anchored centres smoothed, and a frame
+    # between them placed linearly between their smoothed centres. A frame
+    # outside them is smoothed with every frame, as no path reaches it.
+    smooth_t, _, _ = local_linear(tt, anchored[good], cfg.smooth_window_s)
     smooth, _, _ = local_linear(t, anchored, cfg.smooth_window_s)
+    span = (t >= tt[0]) & (t <= tt[-1])
+    smooth[span] = np.column_stack(
+        [np.interp(t[span], tt, smooth_t[:, k]) for k in range(2)]
+    )
+    smooth[good] = smooth_t
     residual = (
-        float(np.sqrt(np.mean(np.sum((smooth - anchored) ** 2, axis=1))))
-        if n > 1
+        float(np.sqrt(np.mean(np.sum((smooth_t - anchored[good]) ** 2, axis=1))))
+        if tt.size > 1
         else None
     )
 
@@ -247,10 +302,10 @@ def refine_moving(
             l=length,
             h=height,
             heading=float(heading[j])
-            if directed[j]
+            if directed
             else wrap_heading_half_pi(float(heading[j])),
         )
-        flags[i] = bool(directed[j])
+        flags[i] = directed
     velocity = np.zeros((n, 2))
     velocity[order] = vel
     return Refined(
