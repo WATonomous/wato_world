@@ -775,7 +775,50 @@ DETECTION_3D_FRAME_SCHEMA = pa.schema(
 # ---------------------------------------------------------------------------
 
 
-class ProposalRow(BaseModel):
+class DetectorColumns(BaseModel):
+    """The learned detector's box behind a row, as the model gave it (world
+    frame; read and written as wato_common.artifacts.detector_box.DetectorBox).
+    All null on a row no detector box joined.
+
+    It is evidence beside the row's own box, which fusion takes from the
+    motion / lifted sources where they saw the object.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    det_source: Optional[str] = None  # the provenance it proposes under
+    det_id: Optional[str] = None  # its Detection3DRow.detection_id
+    det_cx: Optional[float] = None
+    det_cy: Optional[float] = None
+    det_cz: Optional[float] = None
+    det_w: Optional[float] = None
+    det_l: Optional[float] = None  # along det_heading, not the longer side
+    det_h: Optional[float] = None
+    det_heading: Optional[float] = None  # radians, directed
+    det_vx: Optional[float] = None  # m/s
+    det_vy: Optional[float] = None
+    det_cls: Optional[str] = None  # the model's own name (detections_3d.CLASSES)
+    det_score: Optional[float] = None
+
+
+_DETECTOR_FIELDS = [
+    pa.field("det_source", pa.string()),
+    pa.field("det_id", pa.string()),
+    pa.field("det_cx", pa.float64()),
+    pa.field("det_cy", pa.float64()),
+    pa.field("det_cz", pa.float64()),
+    pa.field("det_w", pa.float64()),
+    pa.field("det_l", pa.float64()),
+    pa.field("det_h", pa.float64()),
+    pa.field("det_heading", pa.float64()),
+    pa.field("det_vx", pa.float64()),
+    pa.field("det_vy", pa.float64()),
+    pa.field("det_cls", pa.string()),
+    pa.field("det_score", pa.float64()),
+]
+
+
+class ProposalRow(DetectorColumns):
     """One row per 3D box proposal for one object in one frame.
 
     A frame is lidar_preprocessing's frame_sync group: a canonical-LiDAR sweep
@@ -791,7 +834,9 @@ class ProposalRow(BaseModel):
     geometry the model's), "lidar_detector" or "fused". (SLF fits shapes per
     track in label_refinement, not per frame here.) A fused row lists
     the source rows it merges in member_proposal_ids; source rows stay so each
-    source's reliability can be measured. tracking reads the fused rows. List
+    source's reliability can be measured. tracking reads the fused rows. A
+    fusion_detector row, and a fused row it joined, also carry the model's box
+    unconverted (DetectorColumns). List
     columns are JSON-encoded. The evidence columns at the end are null except
     on rows of the source that measures them.
     """
@@ -848,6 +893,10 @@ class ProposalRow(BaseModel):
     # lying >= 0.8 inside the masks' 2D box frustum, FGR). Lifted rows only;
     # null when verification is off and on legacy proposals.
     lidar_verified: Optional[bool] = None
+    # Whether the mask shows the thing the box is on (proposal_generation's
+    # sight.py). Lifted rows whose segment verified only; null when it was not
+    # asked or no posed image shows the instance.
+    mask_agrees: Optional[bool] = None
 
 
 PROPOSAL_SCHEMA = pa.schema(
@@ -880,6 +929,8 @@ PROPOSAL_SCHEMA = pa.schema(
         pa.field("lift_confidence", pa.float64()),
         pa.field("lift_seed_point_count", pa.int64()),
         pa.field("lidar_verified", pa.bool_()),
+        pa.field("mask_agrees", pa.bool_()),
+        *_DETECTOR_FIELDS,
     ]
 )
 
@@ -905,7 +956,7 @@ def decode_int_list(s: str) -> list[int]:
 # ---------------------------------------------------------------------------
 
 
-class TrackRow(BaseModel):
+class TrackRow(DetectorColumns):
     """One row per (track, chunk, frame) in tracks.parquet: the fused proposal
     the track took in that chunk's frame.
 
@@ -917,11 +968,11 @@ class TrackRow(BaseModel):
     shared span's midpoint (wato_common.chunk_spans), so a track has at most
     one owned row per instant. The box is the proposal's, as measured;
     label_refinement refines it. cls is the track's class (TrackSummaryRow),
-    on every row. confident: LiDAR evidence backs this frame's box (what
-    tracking's confirmation counts: a lidar_mos member, a LiDAR-verified
+    on every row. confident: LiDAR evidence backs this frame's box (a lidar_mos member, a LiDAR-verified
     lifted member, or a detector-only box scored to start a track); a lift
     without it may be boxed on whatever its mask's frustum hit first, so
-    label_refinement takes a track's geometry from its confident frames.
+    label_refinement takes a track's geometry from its confident frames. The
+    detector box that joined the proposal comes with it (DetectorColumns).
     List columns are JSON-encoded.
     """
 
@@ -932,7 +983,9 @@ class TrackRow(BaseModel):
     chunk_id: str
     sweep_id: int  # the frame's reference sweep (ProposalRow.sweep_id)
     reference_timestamp_ns: int
-    proposal_id: str  # the fused ProposalRow
+    # The fused ProposalRow, or the fusion_detector one that filled a frame the
+    # track missed.
+    proposal_id: str
     cx: float
     cy: float
     cz: float
@@ -971,6 +1024,7 @@ TRACK_SCHEMA = pa.schema(
         pa.field("supporting_cam_ids", pa.string()),
         pa.field("supporting_masklet_ids", pa.string()),
         pa.field("dino_feature_path", pa.string()),
+        *_DETECTOR_FIELDS,
     ]
 )
 
@@ -1040,7 +1094,7 @@ class RefinedTrackRow(BaseModel):
     heading is undirected (mod pi), as proposed. size_source says where the
     size came from: "aggregate" (fit to the parked track's points over every
     frame), "percentile" (a high percentile of its densest frames' boxes),
-    "slf" (a box shape fit to the track's masks and points, which replaced
+    "estimate" (one estimate with its path, from every measurement), "slf" (a box shape fit to the track's masks and points, which replaced
     either where it passed SLF's gates). confidence is an uncalibrated ranking
     until labels calibrate it. owned is tracks.parquet's. The residual
     columns are null unless the step that measures them ran.
@@ -1071,7 +1125,8 @@ class RefinedTrackRow(BaseModel):
     # its LiDAR returns (outside only, for a class whose box encloses them).
     residual_silhouette: Optional[float] = None
     residual_lidar_fit: Optional[float] = None
-    # RMS distance [m] between the anchored and the smoothed centres (moving).
+    # RMS distance [m] between the anchored and the smoothed centres
+    # (size_source "percentile").
     residual_smoothness: Optional[float] = None
 
 

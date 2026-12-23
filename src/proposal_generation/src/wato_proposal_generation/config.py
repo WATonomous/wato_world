@@ -89,6 +89,11 @@ class VerificationConfig(BaseModel):
     # share of its points inside the 2D box frustum belongs to another object
     # (a hedge strip, a wall, the tree line behind).
     min_containment: float = Field(default=0.8, ge=0.0, le=1.0)
+    # The other half of containment (sight.py): the lifted box seen by the
+    # camera must match its mask's rectangle at an IoU above this (Find n'
+    # Propagate's score, PASCAL VOC's threshold), or the detector's box that
+    # does must hold its returns. null: not asked, and no mask is read.
+    min_mask_iou: Optional[float] = Field(default=0.5, ge=0.0, le=1.0)
     # Multi-frame clustering (CPD, CVPR 2024, Sec. 3.1; n = 5 there): the
     # bank clusters the frame's non-ground rows together with the static
     # (Step B ~dynamic_mask), non-ground returns of this many frames before

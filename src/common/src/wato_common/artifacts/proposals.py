@@ -18,7 +18,10 @@ Invariants, checked on write and on read: proposal_ids are unique; provenance
 is one of PROVENANCES; sweep_id is among sweep_ids; a fused row lists at least
 one member, every member is a non-fused row of the same file and frame (same
 sweep_id), and only fused rows list members. lift_seed_point_count and
-lidar_verified appear on lifted rows only.
+lidar_verified appear on lifted rows only, and mask_agrees only where
+lidar_verified is true. A detector box (detector_box) is on its own source row
+and on the fused row that lists it, nowhere else; a file
+written before it was recorded has none (records_detector).
 """
 
 from __future__ import annotations
@@ -28,7 +31,8 @@ from dataclasses import asdict, dataclass, fields
 from typing import Optional
 
 from wato_common.artifact_store import local_path, proposals_path
-from wato_common.artifacts import ArtifactFormatError
+from wato_common.artifacts import ArtifactFormatError, detector_box
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import (
     PROPOSAL_SCHEMA,
@@ -84,13 +88,15 @@ class Proposal:
     lift_confidence: Optional[float] = None
     lift_seed_point_count: Optional[int] = None
     lidar_verified: Optional[bool] = None
+    mask_agrees: Optional[bool] = None
+    detector: Optional[DetectorBox] = None
 
 
 # Columns older files lack, read as None: lift_seed_point_count predates scan
 # refinement (labeled support was the total count), lidar_verified predates
-# verification. Every other missing column is a format error rather than
+# verification and mask_agrees its image half. Every other missing column is a format error rather than
 # silently defaulted evidence.
-_LEGACY_OPTIONAL = ("lift_seed_point_count", "lidar_verified")
+_LEGACY_OPTIONAL = ("lift_seed_point_count", "lidar_verified", "mask_agrees")
 
 
 def _problem(proposals: list[Proposal]) -> Optional[str]:
@@ -119,6 +125,17 @@ def _problem(proposals: list[Proposal]) -> Optional[str]:
                 )
         if p.lidar_verified is not None and p.provenance != "lifted":
             return f"{where}: only lifted rows carry lidar_verified"
+        if p.mask_agrees is not None and not p.lidar_verified:
+            return f"{where}: only a verified lifted row carries mask_agrees"
+        if p.detector is not None:
+            holder = by_id.get(p.detector.id)
+            if holder is None or holder.provenance != p.detector.source:
+                return (
+                    f"{where}: detector box {p.detector.id!r} is no "
+                    f"{p.detector.source!r} row of the file"
+                )
+            if p.detector.id not in (p.proposal_id, *p.member_proposal_ids):
+                return f"{where}: detector box {p.detector.id!r} is not its member"
         if p.provenance != FUSED:
             if p.member_proposal_ids:
                 return f"{where}: only fused rows list member_proposal_ids"
@@ -149,6 +166,8 @@ def write(bag_id: str, chunk_id: str, proposals: list[Proposal]) -> None:
         row = asdict(p)
         for name, (encode, _) in _LIST_FIELDS.items():
             row[name] = encode(list(row[name]))
+        del row["detector"]
+        row |= detector_box.to_columns(p.detector)
         rows.append(ProposalRow(bag_id=bag_id, chunk_id=chunk_id, **row).model_dump())
     write_table(rows, PROPOSAL_SCHEMA, uri)
 
@@ -162,7 +181,7 @@ def read(bag_id: str, chunk_id: str) -> list[Proposal]:
             values = {
                 f.name: row[f.name]
                 for f in fields(Proposal)
-                if f.name not in _LEGACY_OPTIONAL
+                if f.name not in _LEGACY_OPTIONAL and f.name != "detector"
             }
         except KeyError as exc:
             raise ArtifactFormatError(
@@ -172,6 +191,12 @@ def read(bag_id: str, chunk_id: str) -> list[Proposal]:
             values[name] = row.get(name)
         for name, (_, decode) in _LIST_FIELDS.items():
             values[name] = tuple(decode(values[name]))
+        try:
+            values["detector"] = detector_box.from_columns(row)
+        except ValueError as exc:
+            raise ArtifactFormatError(
+                local_path(uri), f"proposal {row['proposal_id']!r}: {exc}"
+            ) from None
         out.append(Proposal(**values))
     problem = _problem(out)
     if problem is not None:
@@ -182,6 +207,12 @@ def read(bag_id: str, chunk_id: str) -> list[Proposal]:
 def fused(proposals: list[Proposal]) -> list[Proposal]:
     """The rows tracking consumes."""
     return [p for p in proposals if p.provenance == FUSED]
+
+
+def records_detector(bag_id: str, chunk_id: str) -> bool:
+    """The file carries detector boxes; False when it predates them, so a row
+    without one may still have had one."""
+    return detector_box.recorded(proposals_path(bag_id, chunk_id))
 
 
 def exists(bag_id: str, chunk_id: str) -> bool:

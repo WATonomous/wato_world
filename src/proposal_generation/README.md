@@ -83,7 +83,21 @@ corner sweeps):
   claims) must match it at IoU > 0.5 (SAL A.1) and lie ≥ 0.8 inside the
   instance's 2D box frustum from lifting (FGR's θ_seg: a segment reaching
   beyond it belongs to another object); any scale passing verifies it.
-  The verdict is `lidar_verified` on its lifted rows; geometry is unchanged.
+  That is half the question: a strip of hedge under a parked car's windows is
+  a distinct segment inside the car's mask. The other half (`sight.py`,
+  `min_mask_iou`) is whether the mask shows the thing the returns are on,
+  asked in the image that shows most of it. A 3D box is a mask's when its
+  rectangle in the image matches the mask's at IoU > 0.5 (Find n' Propagate's
+  score, PASCAL VOC's threshold). The detector decides when it has such a box,
+  whatever it scored: the returns are the object's if that box holds them
+  (`fusion`'s shared-points rule), and another thing's if it lies elsewhere on
+  the same rays. With no such box, the box on the returns must be the mask's.
+  The verdicts are `lidar_verified` (the segment) and `mask_agrees` (the image)
+  on its lifted rows; geometry is unchanged. Tracking's confirmation counts a
+  frame only when both hold, but a confirmed track's geometry comes from every
+  `lidar_verified` frame: a real car's box on few returns often misses its
+  mask's rectangle, and dropping those frames cost IoU 0.7 and turned headings
+  around (docs/proposal_generation_measurements.md, "What the mask shows").
   It is evidence for tracking's confirmation, not a filter: a real object
   fails it in about a third of frames (docs/research/lidar_verified_lifting.md).
   Testing one scan lets a seed on an occluder verify itself: a mask's
@@ -127,10 +141,10 @@ corner sweeps):
   ego zone, of a class in `fusion_detector.class_map` (car, truck, bus,
   motorcycle, bicycle, pedestrian; trailers, construction vehicles, barriers
   and cones are not relabelled into them). Its box is the model's — centre,
-  size, heading (made undirected here; the directed one stays in
-  `detections_3d`) — not refit to points; `lidar_point_count` counts the
+  size, heading (made undirected here) — not refit to points; `lidar_point_count` counts the
   frame's non-ground points inside it, `score` is the model's, `cls` the
-  mapped class.
+  mapped class. The row also carries the detection as the model gave it (the
+  `det_*` columns, "Output").
 - **`fused`**: a lidar_mos and a lifted box sharing ≥ 5 LiDAR points, ≥ 30%
   of the smaller one's, are one object (greedy, most shared first, one to one):
   a box fit to both point sets (the class's box fit), with the lifted class, unless that box is too
@@ -141,7 +155,8 @@ corner sweeps):
   found has one fused row. A fusion_detector box then joins the object it
   shares the most points with by the same rule, one to one. The matched
   object's geometry, class, score, point count and camera evidence remain
-  those of the motion/lifted sources; the detector adds provenance only.
+  those of the motion/lifted sources; the detector's own box, score and
+  velocity are carried beside them in the row's `det_*` columns.
   An unmatched detector box can add an object when `fusion_detector.add_unmatched`,
   score ≥ `unmatched_min_score` (0.6, the tracker birth threshold) and point
   count ≥ `unmatched_min_points` (5 non-ground returns, the lifted minimum).
@@ -302,6 +317,13 @@ dimensions against calibration. Viewing leaves stored proposal geometry intact.
   them. `lidar_verified` (lifted rows; null with verification off) is the
   LiDAR verification verdict above; fused rows keep it on their lifted
   member.
+- The `det_*` columns (`Proposal.detector`,
+  `wato_common.artifacts.detector_box`) are the detection behind the row,
+  unconverted: `det_source`, `det_id`, the world-frame box with its directed
+  heading and `det_l` along it, `det_vx` / `det_vy`, the model's class name and
+  score. Set on `fusion_detector` rows and on the fused row such a box joined
+  or made, null elsewhere. tracking copies them to its rows; nothing in fusion
+  or tracking weighs them.
 
 `proposal_refinement.parquet` is a component-local diagnostic table, written
 before the proposals completion marker. It includes EVERY instance/frame
@@ -313,7 +335,8 @@ emitted or not (`lidar_verified`, `verify_status` — verified /
 iou_not_above_threshold / containment_below_threshold / no_overlap — and the
 radius, cluster, IoU, containment and size of the best-IoU passing scale, else
 of the best-IoU scale, and
-the frustum's size), and `n_bank_points`, the
+the frustum's size), `mask_agrees` with its evidence (`verify_mask_iou`,
+`verify_detector`: here, elsewhere or null), and `n_bank_points`, the
 points the frame's bank clustered (its non-ground rows, plus the neighbours'
 static returns with `aggregate_frames`). The
 manifest records both outputs. No downstream component consumes this table.
@@ -322,7 +345,9 @@ Older proposal files without `lift_seed_point_count` or `lidar_verified`
 remain readable, as None. A missing seed count's original total count serves
 as labelled evidence in tracking; a missing verdict stops tracking's
 confirmation, which needs it. New lifted rows always carry the separate
-count; fused rows keep evidence on their source members.
+count; fused rows keep evidence on their source members. Files without the
+`det_*` columns read with no detector box; tracking then takes the boxes the
+rows name from `detections_3d`, and stops if detection_3d has been re-run since.
 
 ## Configuration
 
@@ -348,6 +373,7 @@ substitutes largest-group filtering for rejected matches. The legacy radius
 fields are only used with `support_method: largest_group`. Ground masks are
 required for either method: proposal points remain non-ground.
 `lifted.verification` (`enabled`, `min_iou` 0.5, `min_containment` 0.8,
+`min_mask_iou` 0.5,
 `aggregate_frames`, `aggregate_voxel_m` 0.1)
 needs lifting's frustum relation (`lifted_candidates`), present since
 2026-11-17; tracking's `confirmation` needs it on.

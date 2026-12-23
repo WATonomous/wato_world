@@ -21,10 +21,18 @@ from wato_common.artifact_store import (
 from wato_common.artifacts import lifted_candidates, lifted_labels, proposals
 from wato_common.artifacts.lidar_sweeps import CanonicalLidarError
 from wato_common.io.parquet_io import read_rows
-from wato_proposal_generation.config import ComponentConfig, FramesConfig, LiftedConfig
+from wato_proposal_generation.config import (
+    ComponentConfig,
+    FramesConfig,
+    LiftedConfig,
+    VerificationConfig,
+)
 from wato_proposal_generation.pipeline import process_chunk, run
 
-from ._staging import BAG, CHUNK, N_FRAMES, sweep_id, stage_chunk
+from ._staging import BAG, CHUNK, N_FRAMES, sweep_id, stage_chunk, stage_masks
+
+# The LiDAR half of verification alone: the staged chunk has no images.
+NO_MASKS = {"min_mask_iou": None}
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +43,7 @@ def artifact_root(tmp_path, monkeypatch):
 def _cfg(canonical: str | None = "lidar_cc") -> ComponentConfig:
     return ComponentConfig(
         frames=FramesConfig(canonical_lidar=canonical),
-        lifted=LiftedConfig(support_method="scan_clusters"),
+        lifted=LiftedConfig(support_method="scan_clusters", verification=NO_MASKS),
     )
 
 
@@ -530,3 +538,42 @@ def test_sal_refines_on_the_one_scan_while_verification_pools(monkeypatch, metho
         f = 0 if r["sweep_id"] == sweep_id(0, "lidar_cc") else 1
         own = sum(lidar_points(s) for s in _sweeps(f))
         assert r["n_bank_points"] > own  # the verification bank's size
+
+
+@pytest.mark.parametrize(
+    "rows, agrees",
+    [
+        (slice(20, 24), True),  # the car the returns are on
+        (slice(14, 22), False),  # one behind it
+    ],
+)
+def test_a_verified_row_says_whether_its_box_is_the_masks(rows, agrees):
+    stage_chunk(with_camera=True)
+    stage_masks(rows)
+    cfg = _verifying("largest_group")
+    cfg.lifted.verification = VerificationConfig()
+    process_chunk(cfg, BAG, CHUNK)
+    rows_of = {"mA": [], "mB": []}
+    for p in proposals.read(BAG, CHUNK):
+        if p.provenance == "lifted":
+            assert p.lidar_verified
+            rows_of[p.supporting_masklet_ids[0]].append(p.mask_agrees)
+    assert set(rows_of["mA"]) == {agrees}
+    assert set(rows_of["mB"]) == {None}  # no image shows it
+    audit = [
+        r
+        for r in read_rows(proposal_refinement_path(BAG, CHUNK))
+        if r["instance_id"] == "mA"
+    ]
+    assert {(r["verify_status"], r["mask_agrees"]) for r in audit} == {
+        ("verified", agrees)
+    }
+    assert all((r["verify_mask_iou"] > 0.5) == agrees for r in audit)
+
+
+def test_masks_missing_for_verification_name_the_step_to_run():
+    stage_chunk(with_camera=True)
+    cfg = _verifying()
+    cfg.lifted.verification = VerificationConfig()
+    with pytest.raises(FileNotFoundError, match="run perception_2d"):
+        process_chunk(cfg, BAG, CHUNK)

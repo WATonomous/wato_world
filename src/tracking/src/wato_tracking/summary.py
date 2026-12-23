@@ -7,14 +7,14 @@ iff the Kalman-filtered centre moved first → last further than the largest
 side of any of the track's boxes, which are fit to the visible points and so
 drift as the visible faces change; "unknown" when the track is too short to
 tell (3DAL judges tracks of at least 7 boxes). A track is dropped when it is both short and weak (Offline-Poly), and,
-with confirmation on, when it has too few confident instants (MS3D++'s
+with confirmation on, when it has too few confirming instants (MS3D++'s
 retroactive labelling, `confirmed`).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Optional
+from typing import Iterable, Optional
 
 import numpy as np
 
@@ -80,7 +80,7 @@ def keep(summary: TrackSummary, cfg: FilterConfig) -> bool:
 
 
 def required_confident(summary: TrackSummary, cfg: ConfirmationConfig) -> int:
-    """Confident instants the track needs to be a label: a parked vehicle's
+    """Confirming instants the track needs to be a label: a parked vehicle's
     count, any other vehicle's (moving or too short to tell), or the other
     classes' (a class-less track is not a vehicle)."""
     if summary.cls in cfg.vehicle_classes:
@@ -90,5 +90,8 @@ def required_confident(summary: TrackSummary, cfg: ConfirmationConfig) -> int:
     return cfg.min_confident_other
 
 
-def confirmed(summary: TrackSummary, cfg: ConfirmationConfig) -> bool:
-    return summary.n_confident >= required_confident(summary, cfg)
+def confirmed(
+    summary: TrackSummary, obs: Iterable[Observation], cfg: ConfirmationConfig
+) -> bool:
+    """obs: the summarized ones, one per instant."""
+    return sum(o.det.confirming for o in obs) >= required_confident(summary, cfg)

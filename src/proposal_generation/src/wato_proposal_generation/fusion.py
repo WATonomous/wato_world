@@ -12,9 +12,10 @@ matched is fused on its own, class-less if it has no class, so every object
 either source found has a fused row.
 
 A fusion_detector box (detector.py) then joins the object it shares the most
-points with, by the same rule, one to one. It is recorded as supporting
-provenance; the object's geometry, class, score and point count remain those
-of the motion/lifted sources. An unmatched detector box can supply a new
+points with, by the same rule, one to one. The object's geometry, class, score
+and point count remain those of the motion/lifted sources; the model's own box,
+score and velocity are carried beside them (Proposal.detector), as evidence
+nothing in fusion or tracking weighs. An unmatched detector box can supply a new
 object when fusion_detector.add_unmatched is set.
 """
 
@@ -40,6 +41,18 @@ from wato_proposal_generation.deformable import class_box, class_means
 from wato_proposal_generation.frame_points import FramePoints
 
 
+def shares_points(a: np.ndarray, b: np.ndarray, cfg: FusionConfig) -> bool:
+    """Whether two member masks hold enough of the same points to be one
+    object's."""
+    smaller = min(int(a.sum()), int(b.sum()))
+    shared = int((a & b).sum())
+    return (
+        smaller > 0
+        and shared >= cfg.min_shared_points
+        and shared / smaller >= cfg.min_shared_fraction
+    )
+
+
 def _pairs(
     a: list[np.ndarray],
     b: list[np.ndarray],
@@ -50,18 +63,10 @@ def _pairs(
     one, most shared points first, among the pairs ``admissible`` allows."""
     candidates = []
     for i, ma in enumerate(a):
-        n_a = int(ma.sum())
         for j, mb in enumerate(b):
-            n_b = int(mb.sum())
-            if n_a == 0 or n_b == 0:
-                continue
-            shared = int((ma & mb).sum())
-            fraction = shared / min(n_a, n_b)
-            if (
-                shared >= cfg.min_shared_points
-                and fraction >= cfg.min_shared_fraction
-                and (admissible is None or admissible(i, j))
-            ):
+            if shares_points(ma, mb, cfg) and (admissible is None or admissible(i, j)):
+                shared = int((ma & mb).sum())
+                fraction = shared / min(int(ma.sum()), int(mb.sum()))
                 candidates.append((shared, fraction, i, j))
     pairs = []
     used_a: set[int] = set()
@@ -131,6 +136,7 @@ def _alone(p: Proposal, fused_id: str) -> Proposal:
         lift_confidence=None,
         lift_seed_point_count=None,
         lidar_verified=None,
+        mask_agrees=None,
     )
 
 
@@ -216,6 +222,7 @@ def fuse(
                 p,
                 member_proposal_ids=p.member_proposal_ids
                 + (detector[joined[k]].proposal.proposal_id,),
+                detector=detector[joined[k]].proposal.detector,
             )
     if add_unmatched_detector:
         taken = set(joined.values())

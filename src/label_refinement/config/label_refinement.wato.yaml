@@ -29,6 +29,12 @@ label_refinement:
     heading_speed_z: 3.0         # ...and this many standard errors of it (jitter isn't motion)
     smooth_window_s: 1.0
 
+  estimate:                      # in place of `moving`: one estimate per track, from every measurement
+    enabled: false
+    classes: [car, truck, bus]
+    outlines: true               # measure the masks' outlines too: whose error a disagreement is
+    workers: null                # processes; null: half the cores
+
   slf:                           # a box shape fit per track to its masks and points
     enabled: true
     classes: [car, truck, bus, bicycle, motorcycle]  # not pedestrian: deformable boxes size them (config.py)

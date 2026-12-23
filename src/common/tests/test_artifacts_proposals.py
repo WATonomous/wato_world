@@ -5,19 +5,38 @@ from __future__ import annotations
 
 import dataclasses
 
+import pyarrow as pa
 import pytest
 
 from wato_common.artifact_store import proposals_path
 from wato_common.artifacts import ArtifactFormatError, proposals as pr
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import (
     PROPOSAL_SCHEMA,
+    DetectorColumns,
     ProposalRow,
     encode_int_list,
     encode_str_list,
 )
 
 BAG, CHUNK = "b", "0000"
+
+DET = DetectorBox(
+    source="fusion_detector",
+    id="det-000012-0",
+    cx=1.1,
+    cy=2.1,
+    cz=0.6,
+    w=1.9,
+    l=4.7,
+    h=1.6,
+    heading=-3.0,
+    vx=-5.0,
+    vy=0.4,
+    cls="car",
+    score=0.31,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +97,7 @@ def _chunk() -> list[pr.Proposal]:
             lift_confidence=0.8,
             lift_seed_point_count=80,
             lidar_verified=True,
+            mask_agrees=False,
         ),
         _proposal(
             proposal_id="fused-0",
@@ -102,17 +122,39 @@ def test_record_tracks_the_row_schema():
     """A column added to ProposalRow must be added to Proposal and to
     PROPOSAL_SCHEMA too."""
     record = {f.name for f in dataclasses.fields(pr.Proposal)}
-    assert record == set(ProposalRow.model_fields) - {"bag_id", "chunk_id"}
+    columns = set(ProposalRow.model_fields) - set(DetectorColumns.model_fields)
+    assert record == columns - {"bag_id", "chunk_id"} | {"detector"}
     assert set(PROPOSAL_SCHEMA.names) == set(ProposalRow.model_fields)
 
 
-@pytest.mark.parametrize("column", ["lift_seed_point_count", "lidar_verified"])
-def test_legacy_proposals_without_an_optional_column_remain_readable(column):
+@pytest.mark.parametrize(
+    "columns",
+    [["lift_seed_point_count"], ["mask_agrees"], ["lidar_verified", "mask_agrees"]],
+)
+def test_legacy_proposals_without_an_optional_column_remain_readable(columns):
     pr.write(BAG, CHUNK, _chunk())
     uri = proposals_path(BAG, CHUNK)
-    old_schema = PROPOSAL_SCHEMA.remove(PROPOSAL_SCHEMA.get_field_index(column))
+    old_schema = PROPOSAL_SCHEMA
+    for c in columns:
+        old_schema = old_schema.remove(old_schema.get_field_index(c))
     write_table(read_rows(uri), old_schema, uri)
-    assert all(getattr(p, column) is None for p in pr.read(BAG, CHUNK))
+    assert all(getattr(p, c) is None for p in pr.read(BAG, CHUNK) for c in columns)
+
+
+@pytest.mark.parametrize("proposal_id", ["mos-4", "lifted-0"])
+def test_mask_agrees_needs_a_verified_segment(proposal_id):
+    proposals = [
+        dataclasses.replace(
+            p,
+            mask_agrees=True,
+            lidar_verified=False if p.provenance == "lifted" else None,
+        )
+        if p.proposal_id == proposal_id
+        else p
+        for p in _chunk()
+    ]
+    with pytest.raises(ValueError, match="verified lifted row carries mask_agrees"):
+        pr.write(BAG, CHUNK, proposals)
 
 
 @pytest.mark.parametrize("proposal_id", ["mos-4", "fused-0"])
@@ -211,4 +253,83 @@ def test_invariants_are_enforced_on_write_and_read(broken, match):
         bad_rows.append(row)
     write_table(bad_rows, PROPOSAL_SCHEMA, uri)
     with pytest.raises(ArtifactFormatError, match=match):
+        pr.read(BAG, CHUNK)
+
+
+def _chunk_with_detector() -> list[pr.Proposal]:
+    """_chunk() with a detector box joined to its fused row."""
+    rows = _chunk()
+    source = _proposal(
+        proposal_id=DET.id,
+        provenance=DET.source,
+        score=DET.score,
+        detector=DET,
+        supporting_cam_ids=(),
+        supporting_masklet_ids=(),
+        motion_score=None,
+        n_sources=None,
+        frac_persistent=None,
+        track_life=None,
+    )
+    return [
+        dataclasses.replace(
+            p, member_proposal_ids=(*p.member_proposal_ids, DET.id), detector=DET
+        )
+        if p.provenance == pr.FUSED
+        else p
+        for p in rows
+    ] + [source]
+
+
+def test_a_detector_box_round_trips_beside_the_fused_rows_own():
+    rows = _chunk_with_detector()
+    pr.write(BAG, CHUNK, rows)
+    assert pr.read(BAG, CHUNK) == rows
+    assert pr.records_detector(BAG, CHUNK)
+    (fused,) = pr.fused(pr.read(BAG, CHUNK))
+    assert fused.detector == DET and fused.cx != DET.cx
+
+
+def test_proposals_written_before_detector_boxes_read_without_them():
+    rows = _chunk_with_detector()
+    pr.write(BAG, CHUNK, rows)
+    uri = proposals_path(BAG, CHUNK)
+    old = pa.schema(
+        [f for f in PROPOSAL_SCHEMA if f.name not in DetectorColumns.model_fields]
+    )
+    write_table(read_rows(uri), old, uri)
+    assert not pr.records_detector(BAG, CHUNK)
+    assert pr.read(BAG, CHUNK) == [dataclasses.replace(p, detector=None) for p in rows]
+
+
+@pytest.mark.parametrize(
+    "change, match",
+    [
+        (dict(id="det-000099-0"), "is no 'fusion_detector' row"),
+        (dict(source="lidar_detector"), "is no 'lidar_detector' row"),
+    ],
+)
+def test_a_detector_box_names_its_source_row(change, match):
+    rows = [
+        dataclasses.replace(p, detector=dataclasses.replace(DET, **change))
+        if p.provenance == pr.FUSED
+        else p
+        for p in _chunk_with_detector()
+    ]
+    with pytest.raises(ValueError, match=match):
+        pr.write(BAG, CHUNK, rows)
+
+
+def test_a_row_carries_only_its_own_members_detector_box():
+    rows = _chunk_with_detector()
+    with pytest.raises(ValueError, match="is not its member"):
+        pr.write(BAG, CHUNK, [dataclasses.replace(rows[0], detector=DET), *rows[1:]])
+
+
+def test_half_a_detector_box_is_a_format_error():
+    pr.write(BAG, CHUNK, _chunk_with_detector())
+    uri = proposals_path(BAG, CHUNK)
+    rows = [r | {"det_vx": None} for r in read_rows(uri)]
+    write_table(rows, PROPOSAL_SCHEMA, uri)
+    with pytest.raises(ArtifactFormatError, match="without .'det_vx'."):
         pr.read(BAG, CHUNK)

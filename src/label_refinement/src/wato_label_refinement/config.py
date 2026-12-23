@@ -122,6 +122,27 @@ class MovingConfig(BaseModel):
     smooth_window_s: float = 1.0
 
 
+class EstimateConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Replaces the steps of MovingConfig, for tracks of `classes` that
+    # have a detector box and weren't boxed from a parked pool, by one estimate per track
+    # (estimate.py): the size and path that best explain the detector's
+    # boxes, the returns, the masks' outlines and the ground together. The steps of MovingConfig
+    # still run, for its start and its front. There is no weight to set: the
+    # noise is measured on the recording's own tracks (noise.py). Needs a
+    # tracks.parquet that carries detector boxes. Off by default:
+    # docs/label_refinement_measurements.md, "Whole-track estimate".
+    enabled: bool = False
+    classes: list[str] = Field(default_factory=lambda: ["car", "truck", "bus"])
+    # Measure the outlines of the tracks' masks too (outlines.py). They say
+    # whether the detector or the returns is wrong where the two disagree;
+    # off, each is given half.
+    outlines: bool = True
+    # Processes; null: half the cores. The result doesn't depend on it.
+    workers: Optional[int] = Field(default=None, ge=1)
+
+
 class SlfConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -246,6 +267,7 @@ class ComponentConfig(BaseModel):
     frames: FramesConfig = Field(default_factory=FramesConfig)
     parked: ParkedConfig = Field(default_factory=ParkedConfig)
     moving: MovingConfig = Field(default_factory=MovingConfig)
+    estimate: EstimateConfig = Field(default_factory=EstimateConfig)
     slf: SlfConfig = Field(default_factory=SlfConfig)
     # Opt-in (max_ratio null: off). OpenBox's too-large gate
     # (wato_common.geometry.objects.ClassSizeGate) on each frame's box,

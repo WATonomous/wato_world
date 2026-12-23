@@ -2,7 +2,8 @@
 
 Per-track refinement of tracking's tracks: one box per parked vehicle from its
 points over every frame, one size, a corner anchor and a smoothed path per
-moving track (Phase 3, training-free), then SLF: a box shape fit to a
+moving track (Phase 3, training-free; or, opt-in, one estimate from every
+measurement), then SLF: a box shape fit to a
 vehicle's or two-wheeler's camera masks and LiDAR points, which replaces the
 size where it explains the masks better. SLF runs in PyTorch on the GPU (a CPU path for
 tests and GPU-less hosts); a learned refiner (LabelFormer) and a car mesh
@@ -93,6 +94,51 @@ with no confident frame (confirmation off) uses every frame.
     ([measurements](../../docs/label_refinement_measurements.md), "Box
     bottoms"). Measured is not always right: where the recording's poses step
     vertically, ground measured before the step is off for a box after it.
+
+### Whole-track estimate (`estimate.enabled`, off)
+
+The steps above decide a size, then place each frame's box, then smooth. With
+`estimate.enabled`, a car, truck or bus not boxed from a parked pool gets one
+estimate instead (`estimate.py`): the size and path that best explain, all at
+once, everything that measured it.
+
+- **Measurements.** The detector's box beside each frame's row
+  (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
+  the ground where some was measured under it, and the outlines of its masks.
+  Each says where some of the box's faces are. Only confident frames' boxes and
+  returns measure; the path carries the box through the others, and across
+  gaps of any length.
+- **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
+  starts and ends across an image, at the image's own time: two planes the box
+  must touch. A mask cut by the image, against another mask or in two pieces
+  isn't one. A car's corners are round, so the box is compared with its corners
+  rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
+  class with under 300 usable images has no radius, and its outlines aren't
+  used.
+- **Path.** Constant velocity with a white-noise acceleration, velocity along
+  the heading, one size with a weak pull to the class's mean. It starts from
+  the steps above, which also give the front.
+- **Errors that stay.** A detector box 0.3 m too long is so again 50 ms later,
+  so 100 frames are not 100 looks: each source's error on each face fades over
+  a measured time, and an outlying box is discounted (Student's t).
+- **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
+  and nothing to set: a face's from how far the detector and the returns
+  disagree about it, and the motion's by expectation-maximization. The
+  outlines, a third opinion, say whose error the disagreement is (on the July 7
+  drive the returns' for 90-95% of it); without enough of them it is split
+  evenly. A scale too few frames measure keeps the July 7 drive's
+  (`noise.START`).
+- **Who gets it.** A track with at least one detector box; without one there
+  is no second source to weigh the returns against, and the steps above stay.
+  Frames without returns, or without a detector box, are fine. Pedestrians and
+  two-wheelers are left out by `estimate.classes`: pedestrians came out no
+  better, and there are too few two-wheelers to measure.
+
+It needs a `tracks.parquet` that carries detector boxes and stops on an older
+one. It is off because it isn't better everywhere: IoU ≥ 0.5 improves, IoU ≥
+0.7 gets worse, mostly past 30 m
+([measurements](../../docs/label_refinement_measurements.md), "Whole-track
+estimate").
 
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.
@@ -202,7 +248,7 @@ Writes bag-level `refined_labels.parquet` through
 `wato_common.artifacts.refined_labels`: one `RefinedTrackRow` per
 tracks.parquet row, with `owned` carried from it; the two rows of an instant
 both chunks saw get the same box. `size_source` is `aggregate` (parked, from
-its points), `percentile` or `slf`.
+its points), `percentile`, `estimate` or `slf`.
 
 Configuration: `config/label_refinement.yaml` and `.wato.yaml` (the canonical
 LiDAR only; a test fails on any other drift); every field is documented in

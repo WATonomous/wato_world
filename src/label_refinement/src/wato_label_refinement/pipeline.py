@@ -16,7 +16,10 @@
    observed box.
 4. Each track refined (refine.py): a parked vehicle from its gathered points
    (refined as a mover when there are too few), any other track from its
-   boxes, each frame against its own chunk's ground grid and poses. Then SLF
+   boxes, each frame against its own chunk's ground grid and poses. With
+   estimate.enabled, vehicle tracks without a parked box are then estimated
+   whole from the detector's boxes, the returns, the outlines of their masks
+   (outlines.py) and the ground (estimate.py), with the noise the bag's own tracks show (noise.py). Then SLF
    (slf.py) fits the track's size to its views and points; where the fit
    passes its gates, the evaluated sizes and positions are written directly.
 Then every tracks.parquet row gets its instant's refined box in
@@ -28,12 +31,17 @@ from __future__ import annotations
 
 import logging
 import math
+import multiprocessing
+import os
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
-from typing import Optional
+from functools import partial
+from typing import Callable, Optional
 
 import numpy as np
+from scipy.spatial import ConvexHull, QhullError
 
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
@@ -55,21 +63,42 @@ from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.refined_labels import (
     AGGREGATE,
+    ESTIMATE,
     PERCENTILE,
     SLF,
     RefinedBox,
 )
 from wato_common.artifacts.tracks import PARKED, TrackFrame, TrackSummary
 from wato_common.pose_lookup import PoseLookup
+from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
 from wato_common.schemas import Box3D
-from wato_common.tracking import points_in_box, wrap_heading_half_pi
-from wato_label_refinement import refine, views
+from wato_common.tracking import bev_corners, points_in_box, wrap_heading_half_pi
+from wato_label_refinement import estimate, noise, outlines, refine, views
 from wato_label_refinement.config import ComponentConfig
 
 log = logging.getLogger(__name__)
 
 # Margin when counting a box's points: ~3σ of the scanners' range noise.
 _COUNT_MARGIN_M = 0.1
+
+
+@dataclass(frozen=True)
+class Returns:
+    """The returns on one frame's observed box."""
+
+    hull: np.ndarray  # (M, 2) their BEV hull (all of them when few)
+    top: float  # their highest z
+    n: int
+
+    @classmethod
+    def of(cls, xyz: np.ndarray) -> "Returns":
+        xy = xyz[:, :2]
+        if len(xy) > 3:
+            try:
+                xy = xy[ConvexHull(xy).vertices]
+            except QhullError:  # on one line
+                pass
+        return cls(xy, float(xyz[:, 2].max()), len(xyz))
 
 
 def _box(f: TrackFrame) -> Box3D:
@@ -108,15 +137,19 @@ def gather(
     point_margin_m: float = 0.0,
     untrusted: Optional[set[tuple[str, int]]] = None,
     parked_points: str = "lifted",
+    measured: Optional[set[str]] = None,
 ) -> tuple[
-    dict[tuple[str, int], int], dict[str, np.ndarray], dict[tuple[str, int], np.ndarray]
+    dict[tuple[str, int], int],
+    dict[str, np.ndarray],
+    dict[tuple[str, int], np.ndarray],
+    dict[tuple[str, int], Returns],
 ]:
     """For the chunk's frames: (points per (track, sweep_id) box, each
     `parked` track's points inside each of its frames' boxes but the
     `untrusted` (track, sweep_id) ones, grown by box_margin_m, one per
     voxel_m cell, and for each
     (track, sweep_id) in keep_points the returns on its observed box grown by
-    point_margin_m). parked_points (config parked.points) "lifted" pools
+    point_margin_m, and each `measured` track's Returns per frame with any). parked_points (config parked.points) "lifted" pools
     only the returns the frame's lifted instance claims, "region" every
     non-ground return."""
     sweeps = ProcessedSweeps.load(bag_id, chunk_id)
@@ -137,6 +170,7 @@ def gather(
     counts: dict[tuple[str, int], int] = {}
     parts: dict[str, list[np.ndarray]] = defaultdict(list)
     kept: dict[tuple[str, int], np.ndarray] = {}
+    returns: dict[tuple[str, int], Returns] = {}
     for sid, tfs in at_sweep.items():
         frame = frame_of.get(sid)
         if frame is None:
@@ -166,9 +200,10 @@ def gather(
                     )
         xyz = np.concatenate(pts)
         for f in tfs:
-            counts[(f.track_id, sid)] = int(
-                points_in_box(xyz, _box(f), _COUNT_MARGIN_M).sum()
-            )
+            on = points_in_box(xyz, _box(f), _COUNT_MARGIN_M)
+            counts[(f.track_id, sid)] = int(on.sum())
+            if measured and f.track_id in measured and on.any():
+                returns[(f.track_id, sid)] = Returns.of(xyz[on])
         for f in pooling:
             if lifted:
                 own = [
@@ -189,7 +224,7 @@ def gather(
         tid: refine.one_per_voxel(np.concatenate(p), voxel_m)
         for tid, p in parts.items()
     }
-    return counts, accumulated, kept
+    return counts, accumulated, kept, returns
 
 
 @dataclass(frozen=True)
@@ -199,7 +234,7 @@ class Phase3:
     boxes: list[Box3D]
     directed: list[bool]
     residual_smoothness: Optional[float]
-    source: str  # AGGREGATE or PERCENTILE
+    source: str  # AGGREGATE, PERCENTILE or ESTIMATE
     velocity: np.ndarray  # (N, 2) m/s, zero for a parked box
     ego_xy: np.ndarray  # (N, 2)
 
@@ -251,6 +286,171 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
         cls=summary.cls,
         trusted=trusted,
     )
+
+
+def measurements(
+    frames: list[TrackFrame],
+    cls: str,
+    p3: Phase3,
+    returns: dict[tuple[str, str, int], Returns],
+    grounds: dict[str, Optional[GroundGrid]],
+    trusted: np.ndarray,
+    seen: list[tuple[int, outlines.Outline]],
+) -> tuple[estimate.Track, np.ndarray]:
+    """(the track's measurements, the origin they are relative to). seen: its
+    outlines, by frame. An untrusted frame's box and returns measure nothing:
+    the path carries the box through it. Its outline does: a mask is the
+    object's whatever the returns behind it hit."""
+    n = len(frames)
+    t = np.array([f.reference_timestamp_ns for f in frames], np.int64)
+    origin = np.array([p3.boxes[0].cx, p3.boxes[0].cy, p3.boxes[0].cz])
+    det = np.full((n, 7), np.nan)
+    top, own_z, ground_z = (np.full(n, np.nan) for _ in range(3))
+    n_returns = np.zeros(n)
+    hulls: list[Optional[np.ndarray]] = [None] * n
+    for i, f in enumerate(frames):
+        d = f.detector
+        if trusted[i] and d is not None:
+            det[i] = (
+                *(np.array([d.cx, d.cy, d.cz - d.h / 2]) - origin),
+                d.heading,
+                d.l,
+                d.w,
+                d.h,
+            )
+        r = returns.get((f.track_id, f.chunk_id, f.sweep_id))
+        # Fewer than three returns span no footprint.
+        if trusted[i] and r is not None and r.n >= 3:
+            hulls[i] = r.hull - origin[:2]
+            top[i], n_returns[i] = r.top - origin[2], r.n
+            # A detector-only row's box is the detector's, already counted.
+            if d is None or (f.cx, f.cy, f.l) != (d.cx, d.cy, d.l):
+                own_z[i] = f.cz - f.h / 2 - origin[2]
+        ground, b = grounds[f.chunk_id], p3.boxes[i]
+        if ground is not None and ground.measured_under(bev_corners(b)):
+            ground_z[i] = ground.height_at(np.array([[b.cx, b.cy]]))[0] - origin[2]
+    trk = estimate.Track(
+        t=(t - t[0]) * 1e-9,
+        ego=p3.ego_xy - origin[:2],
+        det=det,
+        hulls=hulls,
+        n_returns=n_returns,
+        top=top,
+        own_z=own_z,
+        ground_z=ground_z,
+        size_mean=np.array(CLASS_MEAN_SIZE_M[cls]),
+        slips=cls == "pedestrian",
+        cls=cls,
+        outlines=(
+            estimate.Outlines(
+                frame=np.array([k for k, _ in seen]),
+                camera=np.unique([o.cam_id for _, o in seen], return_inverse=True)[1],
+                dt=np.array([o.dt for _, o in seen]),
+                origin=np.array([o.origin for _, o in seen]) - origin,
+                normals=np.array([o.normals for _, o in seen]),
+            )
+            if seen
+            else estimate.Outlines.none()
+        ),
+    )
+    return trk, origin
+
+
+def estimate_tracks(
+    lines: dict[str, list[TrackFrame]],
+    cls_of: dict[str, str],
+    p3: dict[str, Phase3],
+    returns: dict[tuple[str, str, int], Returns],
+    grounds: dict[str, Optional[GroundGrid]],
+    trusted: dict[str, np.ndarray],
+    found: Callable[[dict[str, list[TrackFrame]], Callable], dict],
+    workers: int,
+) -> dict[str, Phase3]:
+    """Each track's boxes as estimate.py's one estimate from all of its
+    measurements, starting from the Phase 3 boxes p3, with the noise these
+    tracks show (noise.py). found: outlines.find of some tracks, given a map. A track without a detector box keeps p3's: the
+    returns alone are what p3 is made from, nothing says how far off they are,
+    and estimating from them came out worse
+    (docs/label_refinement_measurements.md, "Whole-track estimate")."""
+    lines = {
+        t: fs
+        for t, fs in lines.items()
+        if any(ok and f.detector is not None for f, ok in zip(fs, trusted[t]))
+    }
+    if not lines:
+        return {}
+    t0 = time.monotonic()
+    # Each worker solves small systems: a BLAS thread per core in every one of
+    # them is ~60x slower than one. Read when a worker loads numpy.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    with ProcessPoolExecutor(
+        max(1, workers), multiprocessing.get_context("spawn")
+    ) as pool:
+        seen = found(lines, partial(pool.map, chunksize=8))
+        log.info(
+            "%d outlines of %d tracks, %.0f s",
+            sum(map(len, seen.values())),
+            len(seen),
+            time.monotonic() - t0,
+        )
+        return _estimate(lines, cls_of, p3, returns, grounds, trusted, seen, pool.map)
+
+
+def _estimate(lines, cls_of, p3, returns, grounds, trusted, seen, map_):
+    t0 = time.monotonic()
+    tids, problems, origins = [], [], []
+    for tid, fs in lines.items():
+        trk, origin = measurements(
+            fs, cls_of[tid], p3[tid], returns, grounds, trusted[tid], seen.get(tid, [])
+        )
+        bs = p3[tid].boxes
+        start = np.array([(b.cx, b.cy, b.heading, b.cz - b.h / 2) for b in bs])
+        start[:, [0, 1, 3]] -= origin
+        tids.append(tid)
+        origins.append(origin)
+        problems.append((trk, start, np.array([bs[0].l, bs[0].w, bs[0].h])))
+    measured, sols = noise.measure(problems, map_=map_)
+    stuck = sum(not s.converged for s in sols)
+    log.info(
+        "whole-track estimates: %d tracks, %d without convergence, %.0f s; "
+        "noise scales %s, returns' on seen faces %.3f, on unseen by returns %s, "
+        "memory [s] %s, corner radii [m] %s",
+        len(sols),
+        stuck,
+        time.monotonic() - t0,
+        {k: round(v, 3) for k, v in measured.sigma.items()},
+        measured.returns_seen,
+        {k: (round(a, 2), round(b, 2)) for k, (a, b) in measured.reach.items()},
+        {k: round(v, 2) for k, v in measured.memory_s.items()},
+        {k: round(v, 2) for k, v in measured.corner_m.items()},
+    )
+    out = {}
+    for tid, origin, sol in zip(tids, origins, sols):
+        length, width, height = (float(x) for x in sol.size)
+        old = p3[tid]
+        out[tid] = replace(
+            old,
+            boxes=[
+                Box3D(
+                    cx=float(y[0] + origin[0]),
+                    cy=float(y[1] + origin[1]),
+                    cz=float(y[3] + origin[2]) + height / 2,
+                    w=width,
+                    l=length,
+                    h=height,
+                    heading=(
+                        math.atan2(math.sin(y[2]), math.cos(y[2]))
+                        if directed
+                        else wrap_heading_half_pi(float(y[2]))
+                    ),
+                )
+                for y, directed in zip(sol.state, old.directed)
+            ],
+            source=ESTIMATE,
+            velocity=sol.state[:, 4:6].copy(),
+            residual_smoothness=None,
+        )
+    return out
 
 
 def trusted_frames(
@@ -430,7 +630,7 @@ def _write_chunk_manifest(
     bag_id: str,
     chunk_id: str,
     config_path: Optional[str],
-    with_slf: bool,
+    with_views: bool,
     with_lifted: bool = False,
 ) -> None:
     """Best-effort: never fails a run that succeeded. with_lifted: parked
@@ -445,14 +645,14 @@ def _write_chunk_manifest(
         if with_lifted
         else {}
     )
-    slf_inputs = (
+    view_inputs = (
         {
             "frame_index": frame_index_path(bag_id, chunk_id),
             "manifest_perception_2d": (
                 f"{root}/{common_manifest.component_manifest_name('perception_2d')}"
             ),
         }
-        if with_slf
+        if with_views
         else {}
     )
     try:
@@ -466,7 +666,7 @@ def _write_chunk_manifest(
                 "manifest_lidar_preprocessing": (
                     f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
                 ),
-                **slf_inputs,
+                **view_inputs,
                 **lifted_inputs,
             },
             outputs={"refined_labels": refined_labels_path(bag_id)},
@@ -514,6 +714,19 @@ def run(
         if not ok
     }
 
+    estimated: set[str] = set()
+    if cfg.estimate.enabled:
+        if not tracks.records_detector(bag_id):
+            raise ValueError(
+                f"bag {bag_id!r}: estimate.enabled needs the detector boxes "
+                "tracks.parquet carries since they are kept through fusion; "
+                "re-run tracking, or set estimate.enabled: false"
+            )
+        estimated = {t for t in line if summary_of[t].cls in cfg.estimate.classes}
+    outlined = cfg.estimate.outlines and any(
+        f.supporting_masklet_ids for t in estimated for f in line[t]
+    )
+
     # SLF's views, chosen before the points are read: their frames keep theirs.
     slf_tracks = [
         tid
@@ -523,9 +736,10 @@ def run(
     chunks: dict[str, views.Chunk] = {}
     calib = None
     selected: dict[str, list[views.View]] = {}
-    if slf_tracks:
+    if slf_tracks or outlined:
         calib = Calibration.load(bag_id)
         chunks = {cid: views.Chunk.load(bag_id, cid, frames) for cid in chunk_ids}
+    if slf_tracks:
         for tid in slf_tracks:
             sel = views.select(
                 [
@@ -546,8 +760,9 @@ def run(
     counts: dict[tuple[str, str, int], int] = {}
     parts: dict[str, list[np.ndarray]] = defaultdict(list)
     kept: dict[tuple[str, str, int], np.ndarray] = {}
+    returns: dict[tuple[str, str, int], Returns] = {}
     for cid in chunk_ids:
-        c, acc, pts = gather(
+        c, acc, pts, seen = gather(
             bag_id,
             cid,
             [f for fs in line.values() for f in fs if f.chunk_id == cid],
@@ -559,7 +774,9 @@ def run(
             cfg.slf.point_margin_m,
             {(tid, sid) for tid, ch, sid in untrusted if ch == cid},
             cfg.parked.points,
+            estimated,
         )
+        returns.update({(tid, cid, sid): r for (tid, sid), r in seen.items()})
         counts.update({(tid, cid, sid): n for (tid, sid), n in c.items()})
         kept.update({(tid, cid, sid): p for (tid, sid), p in pts.items()})
         for tid, p in acc.items():
@@ -591,6 +808,27 @@ def run(
         )
         for tid, fs in line.items()
     }
+
+    # A parked track's one box from its pooled points stays: it has every
+    # frame's returns at once, which is more than each frame's faces.
+    p3.update(
+        estimate_tracks(
+            {
+                t: fs
+                for t, fs in line.items()
+                if t in estimated and p3[t].source != AGGREGATE
+            },
+            {t: summary_of[t].cls for t in estimated},
+            p3,
+            returns,
+            grounds,
+            trusted,
+            lambda some, map_: (
+                outlines.find(bag_id, some, chunks, calib, map_) if outlined else {}
+            ),
+            cfg.estimate.workers or max(1, (os.cpu_count() or 2) // 2),
+        )
+    )
 
     # SLF, slf.batch_tracks tracks per fit.
     t0 = time.monotonic()
@@ -646,7 +884,7 @@ def run(
             bag_id,
             cid,
             config_path,
-            bool(selected),
+            bool(selected) or outlined,
             with_lifted=bool(parked) and cfg.parked.points == "lifted",
         )
     log.info(

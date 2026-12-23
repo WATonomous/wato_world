@@ -17,6 +17,7 @@ import os
 from dataclasses import replace
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
 from wato_common.artifact_store import (
@@ -24,6 +25,7 @@ from wato_common.artifact_store import (
     lidar_proc_index_path,
     local_path,
     poses_path,
+    tracks_path,
 )
 from wato_common.artifacts import (
     ground,
@@ -33,6 +35,7 @@ from wato_common.artifacts import (
     refined_labels,
     tracks,
 )
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_common.geometry.objects import ClassSizeGate
 from wato_common.io.parquet_io import write_table
@@ -46,6 +49,7 @@ from wato_common.tracking import fit_bev_box, points_in_box
 from wato_label_refinement import refine
 from wato_label_refinement.config import (
     ComponentConfig,
+    EstimateConfig,
     MovingConfig,
     ParkedConfig,
     SlfConfig,
@@ -800,8 +804,8 @@ def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, neighbour=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, region, _ = gather(*args, parked_points="region")
-    _, own, _ = gather(*args)
+    _, region, _, _ = gather(*args, parked_points="region")
+    _, own, _, _ = gather(*args)
     # Every frame's box grown by the margin reaches the neighbour, 0.2 m away
     # (chained to the car at the 0.5 m cluster radius); its lift doesn't.
     assert (region["0000-0"][:, 1] > 6.0).any()
@@ -818,10 +822,10 @@ def test_untrusted_frames_add_no_points_to_the_parked_pool():
     frames, _ = tracks.read(BAG)
     parked = [f for f in frames if f.track_id == "0000-0"]
     cfg = ComponentConfig(slf=SlfConfig(enabled=False), size_gate=ClassSizeGate())
-    _, pool, _ = gather(
+    _, pool, _, _ = gather(
         BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05
     )
-    _, one, _ = gather(
+    _, one, _, _ = gather(
         BAG,
         CHUNK,
         frames,
@@ -909,3 +913,78 @@ def test_frames_without_lidar_evidence_are_untrusted():
     # A track with no confident frame (confirmation off) uses every frame.
     none = [replace(f, confident=False) for f in parked]
     assert trusted_frames(PHASE3, none, "car").all()
+
+
+ESTIMATED = PHASE3.model_copy(
+    update={"estimate": EstimateConfig(enabled=True, outlines=False, workers=1)}
+)
+
+
+def _with_detector(f, k):
+    """The mover's frame with the detector's whole-car box beside it."""
+    return replace(
+        f,
+        detector=DetectorBox(
+            source="fusion_detector",
+            id=f"d{k}",
+            cx=-10.0 + k,
+            cy=-6.0,
+            cz=0.8,
+            w=1.8,
+            l=4.4,
+            h=1.6,
+            heading=0.0,
+            vx=10.0,
+            vy=0.0,
+            cls="car",
+            score=0.9,
+        ),
+    )
+
+
+def _mover_and_parked(frames):
+    return [
+        _with_detector(f, k) if f.track_id == "0000-1" else f
+        for k, f in (
+            (round((f.reference_timestamp_ns - _t(0)) / 1e8), f) for f in frames
+        )
+    ]
+
+
+def test_the_estimate_replaces_the_movers_boxes_only():
+    frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
+    _write_tracks(_mover_and_parked(frames))
+    run(PHASE3, bag_id=BAG)
+    before = {(b.track_id, b.sweep_id): b for b in refined_labels.read(BAG)}
+    run(ESTIMATED, bag_id=BAG, force=True)
+    after = {(b.track_id, b.sweep_id): b for b in refined_labels.read(BAG)}
+    assert after.keys() == before.keys()
+    for (tid, k), b in after.items():
+        if tid == "0000-0":  # parked, from its pooled points
+            assert b == before[(tid, k)]
+            continue
+        assert b.size_source == "estimate" and b.heading_directed
+        assert b.heading == pytest.approx(0.0, abs=0.1)
+        assert b.cx == pytest.approx(-10.0 + k, abs=0.4)
+        # The returns saw 0.3 m of its width; the detector all of it.
+        assert b.w > before[(tid, k)].w + 0.5
+
+
+def test_a_track_without_a_detector_box_is_not_estimated():
+    _stage()
+    run(PHASE3, bag_id=BAG)
+    before = refined_labels.read(BAG)
+    run(ESTIMATED, bag_id=BAG, force=True)
+    assert refined_labels.read(BAG) == before
+
+
+def test_the_estimate_needs_tracks_that_carry_detector_boxes():
+    _stage()
+    path = local_path(tracks_path(BAG))
+    table = pq.read_table(path)
+    pq.write_table(
+        table.select([c for c in table.column_names if not c.startswith("det_")]), path
+    )
+    run(PHASE3, bag_id=BAG)  # the default doesn't read them
+    with pytest.raises(ValueError, match="re-run tracking"):
+        run(ESTIMATED, bag_id=BAG, force=True)

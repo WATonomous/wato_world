@@ -10,13 +10,38 @@ and instance ids, as upstream writes them).
 
 from __future__ import annotations
 
+import dataclasses
+
+import numpy as np
+import pyarrow as pa
 import pytest
 
-from wato_common.artifact_store import chunks_index_path
-from wato_common.artifacts import proposals, tracks
+from wato_common.artifact_store import (
+    chunk_root,
+    chunks_index_path,
+    ensure_local_dir,
+    lidar_proc_index_path,
+    local_path,
+    proposals_path,
+    track_confirmation_path,
+)
+from wato_common.artifacts import (
+    ArtifactFormatError,
+    detections_3d,
+    proposals,
+    tracks,
+)
+from wato_common.artifacts.detector_box import DetectorBox
+from wato_common.artifacts.lidar_sweeps import WorldSweep, write_world
 from wato_common.artifacts.proposals import Proposal
-from wato_common.io.parquet_io import write_table
-from wato_common.schemas import CHUNK_SCHEMA
+from wato_common.io.parquet_io import read_rows, write_table
+from wato_common.schemas import (
+    CHUNK_SCHEMA,
+    PROCESSED_SWEEPS_SCHEMA,
+    PROPOSAL_SCHEMA,
+    DetectorColumns,
+    ProcessedSweepMeta,
+)
 from wato_tracking import detections, summary
 from wato_tracking.config import ComponentConfig, MotionConfig, StrongConfig
 from wato_tracking.pipeline import run
@@ -282,6 +307,11 @@ def _object_rows(chunk_id, objects, frames=range(N)):
                         cls=o["cls"],
                         lift_confidence=0.9,
                         lidar_verified=None if verified is None else k in verified,
+                        mask_agrees=(
+                            k not in o.get("disagrees", ())
+                            if verified and k in verified
+                            else None
+                        ),
                     )
                 )
             rows.append(
@@ -316,9 +346,6 @@ def _driving(name="M", verified=frozenset(range(N)), mos=False):
 
 
 def _judged() -> dict[str, dict]:
-    from wato_common.artifact_store import track_confirmation_path
-    from wato_common.io.parquet_io import read_rows
-
     rows = read_rows(track_confirmation_path(BAG))
     return {(r["cls"], r["motion_state"]): r for r in rows}
 
@@ -350,6 +377,20 @@ def test_a_parked_vehicle_needs_three_confident_instants(n_verified, kept):
     assert sorted(f.sweep_id for f in frames if f.confident) == (
         list(range(n_verified)) if kept else []
     )
+
+
+@pytest.mark.parametrize("n_agree, kept", [(2, False), (3, True)])
+def test_a_frame_boxed_on_what_the_mask_does_not_show_confirms_nothing(n_agree, kept):
+    """A hedge in front of a car is a distinct segment in every frame."""
+    _object_rows("0000", [_parked() | dict(disagrees=range(n_agree, N))])
+    _index((1_000, 1_600, 1_000, 1_600))
+    run(_confirming(), bag_id=BAG)
+    row = _judged()[("car", "parked")]
+    assert (row["n_confident"], row["n_confirming"]) == (N, n_agree)
+    assert row["n_mask_disagrees"] == N - n_agree
+    # Once confirmed, every verified frame still gives geometry.
+    frames, _ = tracks.read(BAG)
+    assert [f.confident for f in frames] == ([True] * N if kept else [])
 
 
 @pytest.mark.parametrize("n_verified, kept", [(6, False), (7, True)])
@@ -420,10 +461,206 @@ def test_without_confirmation_tracks_are_unchanged_and_still_judged():
 def test_the_confirmation_table_is_a_listed_output():
     import json as _json
 
-    from wato_common.artifact_store import chunk_root, local_path
-
     _stage()
     run(ComponentConfig(), bag_id=BAG)
     with open(local_path(f"{chunk_root(BAG, '0000')}/manifest_tracking.json")) as fh:
         manifest = _json.load(fh)
     assert "track_confirmation" in manifest["outputs"]
+
+
+def _det_box(sweep, cx, cy):
+    return DetectorBox(
+        source="fusion_detector",
+        id=f"det-{sweep:06d}-0",
+        cx=cx,
+        cy=cy,
+        cz=0.8,
+        w=1.9,
+        l=4.7,
+        h=1.7,
+        heading=3.1,
+        vx=10.0,
+        vy=0.0,
+        cls="car",
+        score=0.4,
+    )
+
+
+def _join_detector(carry: bool):
+    """The staged chunk with a detector box joined to the mover in every
+    frame, carried on its rows or only named by them."""
+    rows, boxes = [], []
+    for p in proposals.read(BAG, "0000"):
+        if p.proposal_id == f"fused-{p.sweep_id:06d}-1":
+            b = _det_box(p.sweep_id, p.cx + 0.2, p.cy)
+            boxes.append(b)
+            rows.append(
+                _p(
+                    b.id,
+                    p.sweep_id,
+                    b.cx,
+                    b.cy,
+                    b.source,
+                    detector=b if carry else None,
+                )
+            )
+            p = dataclasses.replace(
+                p,
+                member_proposal_ids=(*p.member_proposal_ids, b.id),
+                detector=b if carry else None,
+            )
+        rows.append(p)
+    proposals.write(BAG, "0000", rows)
+    return boxes
+
+
+def test_the_detector_box_reaches_the_track_and_changes_nothing_else():
+    _stage()
+    run(ComponentConfig(), bag_id=BAG)
+    without = tracks.read(BAG)
+    boxes = _join_detector(carry=True)
+    run(ComponentConfig(), bag_id=BAG, force=True)
+    frames, summaries = tracks.read(BAG)
+    assert ([dataclasses.replace(f, detector=None) for f in frames], summaries) == (
+        without
+    )
+    carried = [f.detector for f in frames if f.detector is not None]
+    assert sorted(carried, key=lambda b: b.id) == boxes
+
+
+def _as_written_before(boxes, cx_shift=0.0):
+    """Drop the det_* columns, and write the detections the rows name."""
+    uri = proposals_path(BAG, "0000")
+    old = pa.schema(
+        [f for f in PROPOSAL_SCHEMA if f.name not in DetectorColumns.model_fields]
+    )
+    write_table(read_rows(uri), old, uri)
+    model = dict(x=0.0, y=9.0, z=0.8, w=1.9, l=4.7, h=1.7, rot=0.0, vx=0.0, vy=0.0)
+    dets = [
+        detections_3d.Detection3D(
+            detection_id=b.id,
+            sweep_id=k,
+            frame_id=k,
+            reference_timestamp_ns=_t(k),
+            class_id=0,
+            **{
+                f: getattr(b, f)
+                for f in ("cy", "cz", "w", "l", "h", "heading", "vx", "vy")
+            },
+            cx=b.cx + cx_shift,
+            cls=b.cls,
+            score=b.score,
+            **{f"model_{f}": v for f, v in model.items()},
+        )
+        for k, b in enumerate(boxes)
+    ]
+    frames = [
+        detections_3d.DetectorFrame(
+            sweep_id=k,
+            frame_id=k,
+            reference_timestamp_ns=_t(k),
+            status=detections_3d.OK,
+            input_sweep_ids=(k,),
+            world_T_model=np.eye(4),
+        )
+        for k in range(len(boxes))
+    ]
+    detections_3d.write(BAG, "0000", frames, dets)
+
+
+def test_proposals_from_before_the_detector_box_was_carried_recover_it():
+    _stage()
+    boxes = _join_detector(carry=False)
+    _as_written_before(boxes)
+    run(ComponentConfig(), bag_id=BAG)
+    carried = [f.detector for f in tracks.read(BAG)[0] if f.detector is not None]
+    assert sorted(carried, key=lambda b: b.id) == boxes
+
+
+def test_old_proposals_whose_detections_changed_since_name_the_rerun():
+    _stage()
+    _as_written_before(_join_detector(carry=False), cx_shift=0.5)
+    with pytest.raises(ArtifactFormatError, match="re-run proposal_generation"):
+        run(ComponentConfig(), bag_id=BAG)
+
+
+def _stage_sweeps(objects):
+    """A world sweep per staged frame, 60 beams aimed at each object from a
+    sensor at the origin: ending on it, or 10 m behind it where `open`."""
+    origin = np.array([0.0, 0.0, 1.8])
+    rng = np.random.default_rng(0)
+    metas = []
+    ensure_local_dir(local_path(f"{chunk_root(BAG, '0000')}/lidar_proc"))
+    for k in range(N):
+        ends = []
+        for o in objects:
+            at = np.array([*o["xy"](k), 0.8]) + rng.uniform(-0.6, 0.6, (60, 3))
+            way = at - origin
+            far = 1 + 10.0 / np.linalg.norm(way, axis=1, keepdims=True)
+            through = rng.random((60, 1)) < (0.7 if o["open"] else 0.1)
+            ends.append(origin + way * np.where(through, far, 1.0))
+        xyz = np.concatenate(ends)
+        sweep = WorldSweep(
+            x=xyz[:, 0],
+            y=xyz[:, 1],
+            z=xyz[:, 2],
+            intensity=np.ones(len(xyz), np.float32),
+            origin=origin,
+        )
+        metas.append(
+            ProcessedSweepMeta(
+                bag_id=BAG,
+                chunk_id="0000",
+                sweep_id=k,
+                lidar_id="top",
+                reference_timestamp_ns=_t(k),
+                n_points_total=len(xyz),
+                n_points_static=len(xyz),
+                n_points_dynamic=0,
+                world_path=write_world(BAG, "0000", k, sweep),
+                dynamic_mask_path="",
+                has_intensity=True,
+                deskewed=True,
+                frame_id=k,
+            ).model_dump()
+        )
+    write_table(metas, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(BAG, "0000"))
+
+
+def test_existence_judges_a_vehicle_on_its_whole_life():
+    # Beside six parked cars, six hedges a lift boxed as cars, whose boxes the
+    # beams pass through. Two have three verified frames, enough for the count.
+    def parked(name, angle, verified, open_):
+        xy = (20 * np.cos(angle), 20 * np.sin(angle))
+        return dict(name=name, cls="car", xy=lambda k: xy, verified=verified) | {
+            "open": open_
+        }
+
+    around = np.arange(12) * np.pi / 6
+    objects = [parked(f"C{i}", around[i], set(range(1, N)), False) for i in range(6)]
+    objects += [
+        parked(f"H{i}", around[6 + i], {2, 5, 8} if i < 2 else {5}, True)
+        for i in range(6)
+    ]
+    _object_rows("0000", objects)
+    _index((1_000, 1_600, 1_000, 1_600))
+    _stage_sweeps(objects)
+
+    cfg = ComponentConfig()
+    run(cfg, bag_id=BAG)
+    assert len(tracks.read(BAG)[1]) == 8
+
+    cfg.existence.enabled, cfg.existence.workers = True, 1
+    run(cfg, bag_id=BAG, force=True)  # 12 tracks: too few to measure from
+    assert len(tracks.read(BAG)[1]) == 8
+
+    cfg.existence.min_tracks = 12
+    run(cfg, bag_id=BAG, force=True)
+    frames, summaries = tracks.read(BAG)
+    assert len(summaries) == 6
+    assert all(f.cy >= -0.1 for f in frames)  # the cars' half
+    odds = [
+        (r["decision"], r["existence_log_odds"] > 0)
+        for r in read_rows(track_confirmation_path(BAG))
+    ]
+    assert sorted(odds) == [("kept", True)] * 6 + [("unconfirmed", False)] * 6
