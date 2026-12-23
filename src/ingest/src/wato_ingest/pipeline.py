@@ -9,13 +9,15 @@ from __future__ import annotations
 import logging
 import os
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from tqdm import tqdm
 
 from wato_common.artifact_store import chunks_index_path, local_path, manifest_path
+from wato_common.artifacts import gt_boxes
 from wato_common.artifacts.calibration import Calibration
 from wato_common.io.parquet_io import read_rows
+from wato_ingest.annotate import store as label_store
 from wato_ingest.artifacts import frame_index, manifest, quality
 from wato_ingest.config import IngestConfig
 from wato_ingest.decoders import cameras, lidar, poses
@@ -51,13 +53,15 @@ def bag_ingested(bag_id: str, only_chunk: str | None = None) -> bool:
 def _check_existing_sensors(
     bag_id: str, cfg: IngestConfig, only_chunk: str | None
 ) -> None:
-    """A sensor selection change must not silently reuse completed chunks."""
+    """A sensor or pose topic change must not silently reuse completed chunks:
+    chunks posed by different topics are in different world frames."""
     index = local_path(chunks_index_path(bag_id))
     if not os.path.exists(index):
         return
     expected = {
         "found_camera_images": {c.image for c in cfg.topics.cameras.values()},
         "found_lidars": set(cfg.topics.lidars.values()),
+        "found_pose": {cfg.topics.pose},
     }
     for row in read_rows(chunks_index_path(bag_id)):
         cid = row["chunk_id"]
@@ -73,8 +77,31 @@ def _check_existing_sensors(
         ):
             raise ValueError(
                 f"bag {bag_id} chunk {cid}: existing sensor selection differs "
-                "from the requested cameras/LiDARs. Use a new --bag-id, or "
+                "from the requested cameras/LiDARs/pose. Use a new --bag-id, or "
                 "rerun the pipeline with --force ingest to regenerate downstream artifacts."
+            )
+
+
+def _check_labels_frame(bag_id: str, cfg: IngestConfig) -> None:
+    """Labels are world coordinates, so re-ingesting under another pose topic
+    would leave them in a frame that no longer exists, with nothing to show it."""
+    if not (gt_boxes.exists(bag_id) or label_store.all_store_paths(bag_id)):
+        return
+    index = local_path(chunks_index_path(bag_id))
+    if not os.path.exists(index):
+        return
+    for row in read_rows(chunks_index_path(bag_id)):
+        path = local_path(manifest_path(bag_id, row["chunk_id"]))
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            found = json.load(fh).get("topic_check", {}).get("found_pose", [])
+        if found and found != [cfg.topics.pose]:
+            raise ValueError(
+                f"bag {bag_id} has labels drawn on poses from {found[0]}, and "
+                f"topics.pose is {cfg.topics.pose}: re-ingesting would misplace "
+                "them. Ingest into a new --bag-id, then convert the labels with "
+                "src/ingest/scripts/convert_labels.py."
             )
 
 
@@ -108,6 +135,7 @@ def run_bag(
     with the bag's), and otherwise a chunk with a manifest is not decoded
     again. Returns the chunks ingested by this call.
     """
+    _check_labels_frame(bags.derive_bag_id(bag_path, bag_id), cfg)
     if not force:
         _check_existing_sensors(bags.derive_bag_id(bag_path, bag_id), cfg, only_chunk)
     if not force and bag_ingested(bags.derive_bag_id(bag_path, bag_id), only_chunk):
@@ -170,7 +198,7 @@ def run_bag(
         # Poses first: a pose stream that fails the density / frame
         # requirements aborts the bag before the expensive image + LiDAR decode.
         bar.set_description(f"ingest {c.chunk_id} poses")
-        poses.extract(
+        pose_result = poses.extract(
             bag_path,
             bag_id,
             c.chunk_id,
@@ -221,6 +249,13 @@ def run_bag(
                     "found_lidars": topic_check.found_lidar_topics,
                     "found_pose": topic_check.found_pose_topics,
                     "found_tf_static": topic_check.found_tf_static_topics,
+                },
+                "pose_check": {
+                    "compared_with": topic_check.found_pose_corrected,
+                    # None: not compared, so steps in the pose go unseen.
+                    "corrections": None
+                    if pose_result.corrections is None
+                    else [asdict(s) for s in pose_result.corrections],
                 },
                 "frame_index_summary": {
                     "rows": frame_index_result.rows_written,

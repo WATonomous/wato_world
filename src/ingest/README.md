@@ -22,7 +22,7 @@ replaces calibration from the bag. A chunk is done when its `manifest.json`
 exists (the last file its ingest writes): a bag whose every chunk is done is
 skipped before anything is written, so a re-run can't replace an authored
 calibration with the bag's; otherwise only the missing chunks are decoded.
-Completed chunks must match the requested camera image and LiDAR topics;
+Completed chunks must match the requested camera image, LiDAR and pose topics;
 changed or unrecorded selections raise before anything is reused. `--force`
 re-ingests; sensor changes require regenerating every downstream stage
 (`watod pipeline --force ingest`). Individual steps can be rerun with
@@ -33,7 +33,7 @@ re-ingests; sensor changes require regenerating every downstream stage
 | Profile | `topics.pose` | `ego_frame` | Use for |
 |---|---|---|---|
 | `ingest.yaml` | `/odom` | `base_link` | nuScenes (default) |
-| `ingest.wato.yaml` | `/world_modeling/liso/odometry` | `base_footprint` | Eight top pano cameras and only `lidar_cc`; lower cameras and corner LiDARs are excluded. |
+| `ingest.wato.yaml` | `/world_modeling/liso/odometry_incremental` | `base_footprint` | Eight top pano cameras and only `lidar_cc`; lower cameras and corner LiDARs are excluded. |
 | `ingest.wato_6cam.yaml` | same | same | WATO recordings without `camera_pano_ee` / `camera_pano_ww` (May 30 ring-road tests 2–3, `ring_road_corrected`). Must otherwise match `ingest.wato.yaml`; a test checks it. |
 | `ingest.wato_no_lidar_nw.yaml` | same | same | Compatibility alias of `ingest.wato.yaml`; both select only `lidar_cc`. |
 
@@ -254,13 +254,45 @@ Two structural checks in `decoders/poses.py`:
 Poses are never extrapolated, so time before the first sample (SLAM not yet
 converged) has no pose.
 
+**Steps.** A SLAM back end that corrects its map (GNSS, loop closure) moves the
+pose without the car moving, and everything on either side of the step is then
+in two different worlds: the static map, the ground grid, tracks and labels.
+`max_speed_mps` can't find these. A 1.4 m step between two scans 50 ms apart
+is under 30 m/s; on the July 7 recording it caught 10 of 19. So:
+
+- `topics.pose` names the stream the corrections don't move (REP 105's *odom*
+  frame).
+- `topics.pose_corrected` names the same poses with the corrections. It is
+  never used as a pose. Ingest compares the two streams' motion between every
+  two shared stamps, and each disagreement is one correction, recorded in the
+  chunk's `manifest.json` (`pose_check`).
+- A bag with only the corrected stream is **refused**, with what to do about
+  it. A bag or profile with nothing to compare (nuScenes) is ingested, with a
+  warning that its poses were not checked and `pose_check.corrections: null`.
+- `max_speed_mps` stays: it is all an unchecked stream has, and it catches a
+  source that resets.
+
+The price is drift: nothing pulls the odom frame back, so a place revisited
+minutes later doesn't line up with itself. Anything that pools over the bag
+(the static map, IWU, the ground grid, one box per parked car) is only as good
+as the drift between the passes it pools. World coordinates are not map
+coordinates: don't overlay them on an HD map or compare them across bags.
+
+**Changing `topics.pose` changes the world frame**, so chunks posed by
+different topics are never mixed, and a bag that has labels can't be re-ingested
+in place under another pose topic, `--force` or not. Ingest it under a new
+`--bag-id` and convert the labels ("Ground truth" below).
+
 **Which topic.** Passing the checks is necessary, not sufficient — they can't
 see a mis-stamped or attitude-biased stream. Measurements:
 [docs/ingest_measurements.md](../../docs/ingest_measurements.md).
 
-- `liso/odometry` (eidos front end, one pose per matched `lidar_cc` scan,
-  stamped at the scan) is what `ingest.wato.yaml` reads. It is only as dense as
-  the recorded scans: `recording_20261004_185825_1` dropped scans and aborts.
+- `liso/odometry_incremental` (eidos front end, one pose per matched
+  `lidar_cc` scan, stamped at the scan) is what `ingest.wato.yaml` reads. It is
+  only as dense as the recorded scans: `recording_20261004_185825_1` dropped
+  scans and aborts.
+- `liso/odometry` is the same poses in the map frame, with every iSAM2
+  correction applied as a step (0.57-4.72 m on July 7): `pose_corrected`.
 - `slam/odometry` is the back end's newest-keyframe pose: one per 5 m on eidos
   `main` (aborts); on `ring_road_corrected` it is LISO poses stamped 244–450 ms
   late, which no constant shift corrects.
@@ -433,6 +465,26 @@ python3 -m wato_ingest annotate --bag <bag_id> --chunk 0005 --canonical-lidar li
 Without a login there is one local user who may do everything, as before.
 The team's deployment (WATcloud's cluster behind Teleport: manifests, data
 upload, label backups, releasing an app change) is `deploy/annotator/`.
+
+### Converting labels to another ingest's poses
+
+Labels are world coordinates of the poses they were drawn on. After ingesting
+the same bag again under another pose topic and a new `--bag-id`:
+
+```bash
+# in the ingest_dev container
+python /ws/src/ingest/scripts/convert_labels.py <old_bag_id> <new_bag_id> \
+    [--store <labels.json>]     # an annotator store backed up elsewhere
+```
+
+Each box goes to the same place relative to the car at its own instant
+(`wato_ingest.label_frames`), in copies under the new bag: `gt_boxes`,
+`gt_instants` and the annotator's stores. The old bag is only read, and a new
+bag that already has labels is refused. A box drawn in a frame at a step (its
+sweep was deskewed through the step, so its points were smeared), or
+interpolated between reviewed boxes on either side of one, can't be carried
+across: it is marked `unsure`, which scoring ignores, and listed in
+`labelling/converted_labels.json` to be redrawn.
 
 ### Importers
 

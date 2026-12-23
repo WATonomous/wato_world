@@ -8,6 +8,7 @@ import json
 import pytest
 
 from wato_common.artifact_store import chunks_index_path, local_path, manifest_path
+from wato_common.artifacts import gt_boxes
 from wato_common.io.parquet_io import write_table
 from wato_common.schemas import CHUNK_SCHEMA
 from wato_ingest.config import load_config
@@ -40,7 +41,7 @@ def _index(*chunk_ids):
     )
 
 
-def _manifest(chunk_id, extra_lidar=None):
+def _manifest(chunk_id, extra_lidar=None, pose=None):
     path = local_path(manifest_path(BAG, chunk_id))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
@@ -55,6 +56,7 @@ def _manifest(chunk_id, extra_lidar=None):
                         c.image for c in cfg.topics.cameras.values()
                     ],
                     "found_lidars": lidars,
+                    "found_pose": [pose or cfg.topics.pose],
                 }
             },
             fh,
@@ -94,4 +96,30 @@ def test_completed_chunks_with_other_sensors_cannot_be_silently_reused(partial):
             bag_path="/nonexistent/some_bag.mcap",
             cfg=load_config(CONFIG),
             config_path=CONFIG,
+        )
+
+
+def test_a_pose_topic_change_is_not_silently_reused():
+    _index("0000")
+    _manifest("0000", pose="/another/odometry")
+    with pytest.raises(ValueError, match="differs"):
+        run_bag(
+            bag_path="/no/such.mcap",
+            cfg=load_config(CONFIG),
+            config_path=CONFIG,
+            bag_id=BAG,
+        )
+
+
+def test_a_labelled_bag_refuses_another_pose_topic_even_forced():
+    _index("0000")
+    _manifest("0000", pose="/another/odometry")
+    gt_boxes.write(BAG, [], [gt_boxes.GtInstant("annotator", 5)])
+    with pytest.raises(ValueError, match="convert_labels"):
+        run_bag(
+            bag_path="/no/such.mcap",
+            cfg=load_config(CONFIG),
+            config_path=CONFIG,
+            bag_id=BAG,
+            force=True,
         )
