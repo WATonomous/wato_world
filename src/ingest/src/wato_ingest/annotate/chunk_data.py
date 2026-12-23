@@ -10,6 +10,7 @@ SSH tunnel: points packed to 8 bytes each, camera thumbnails scaled down.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -17,14 +18,21 @@ import os
 import threading
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Optional
 
 import numpy as np
 from PIL import Image
 
+from wato_common import provenance
 from wato_common.artifact_store import (
+    calibration_path,
     chunks_index_path,
+    detections_3d_path,
+    frame_index_path,
+    lidar_proc_index_path,
     local_path,
+    poses_path,
+    proposals_path,
     refined_labels_path,
 )
 from wato_common.artifacts import detections_3d, proposals, refined_labels
@@ -79,6 +87,34 @@ def pack_points(
     )
 
 
+class ChunkChangedError(RuntimeError):
+    """A served file changed on disk after the server started, so what the
+    server holds in memory (poses, camera pairing) is of another ingest."""
+
+
+def _stat(path: str) -> Optional[tuple[int, int]]:
+    """A file's (size, mtime in ns); None when it isn't there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def data_version(
+    what: Iterable[object], stats: dict[str, Optional[tuple[int, int]]]
+) -> str:
+    """A name for the data the page is sent: it changes whenever what it
+    identifies, or any file's path, size or modification time, does. Browsers
+    keep frames and images for a day by address, and the address holds this,
+    so another clip, or this one re-ingested, is never read from the last
+    one's cache."""
+    h = hashlib.sha256(repr(tuple(what)).encode())
+    for path in sorted(stats):
+        h.update(repr((path, stats[path])).encode())
+    return h.hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class FrameInfo:
     frame: Frame
@@ -117,8 +153,57 @@ class ChunkData:
         self.calib = Calibration.load(bag_id)
         self._detections = self._load_detections()
         self._proposals = self._load_proposals()
+        # The files each request reads, as they were when the rest was loaded.
+        self._live = {p: _stat(p) for p in self._live_files()}
+        self.version = self._version()
         self._thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()
         self._thumbs_lock = threading.Lock()  # request threads share the cache
+
+    # --------------------------------------------------------------- version
+    def _live_files(self) -> set[str]:
+        out = set()
+        for i, fi in enumerate(self.frames):
+            for sid in fi.frame.sweep_ids:
+                out.update(self._sweep_files(sid))
+            out.update(
+                cf.image_path
+                for cf in self.frame_index.for_sweep(fi.frame.reference_sweep_id)
+            )
+        return out
+
+    def _sweep_files(self, sweep_id: int) -> list[str]:
+        row = self.sweeps.get(sweep_id)
+        uris = (row.world_path, row.dynamic_mask_path)
+        return [local_path(uri) for uri in uris if uri]
+
+    def _version(self) -> str:
+        bag, chunk = self.bag_id, self.chunk_id
+        tables = [
+            calibration_path(bag),
+            poses_path(bag, chunk),
+            frame_index_path(bag, chunk),
+            lidar_proc_index_path(bag, chunk),
+            detections_3d_path(bag, chunk),
+            proposals_path(bag, chunk),
+        ]
+        stats = {p: _stat(p) for p in map(local_path, tables)}
+        # This file packs what is sent, so a release that changes it is new
+        # data too.
+        code = (
+            provenance.environment()["git_commit"],
+            provenance.file_sha256(os.path.abspath(__file__)),
+        )
+        return data_version(
+            (bag, chunk, self.canonical_lidar, *code), {**stats, **self._live}
+        )
+
+    def _check_unchanged(self, paths: Iterable[str]) -> None:
+        for p in paths:
+            if _stat(p) != self._live[p]:
+                raise ChunkChangedError(
+                    f"{p} changed since the annotator started: restart it, then "
+                    "reload the page"
+                )
 
     # ------------------------------------------------------------------ meta
     def _rel(self, m: np.ndarray) -> list[float]:
@@ -170,6 +255,7 @@ class ChunkData:
         return dict(
             bag_id=self.bag_id,
             chunk_id=self.chunk_id,
+            version=self.version,
             canonical_lidar=self.canonical_lidar,
             origin=list(self.origin),
             frames=frames,
@@ -220,6 +306,7 @@ class ChunkData:
         any axis are left out (no LiDAR here reaches that far)."""
         xyz, inten, flags = [], [], []
         for sid in self.frames[i].frame.sweep_ids:
+            self._check_unchanged(self._sweep_files(sid))
             try:
                 w, dyn = self.sweeps.world_and_dynamic_mask(sid)
             except (FileNotFoundError, ValueError):
@@ -258,7 +345,7 @@ class ChunkData:
                     else self._rel(cf.world_T_ego),
                     # Relative, like every path the page uses: it may be
                     # served under a prefix.
-                    url=f"api/image/{i}/{cf.cam_id}",
+                    url=f"api/image/{self.version}/{i}/{cf.cam_id}",
                 )
             )
         return sorted(out, key=lambda d: d["cam_id"])
@@ -266,6 +353,7 @@ class ChunkData:
     def image_path(self, i: int, cam_id: str) -> Optional[str]:
         for cf in self.frame_index.for_sweep(self.frames[i].frame.reference_sweep_id):
             if cf.cam_id == cam_id:
+                self._check_unchanged([cf.image_path])
                 return cf.image_path
         return None
 

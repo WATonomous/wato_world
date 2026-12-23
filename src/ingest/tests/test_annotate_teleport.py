@@ -166,7 +166,7 @@ def test_the_server_answers_401_without_a_valid_token(tl, tmp_path, monkeypatch)
 
     def call(path, token=None, body=None):
         req = urllib.request.Request(
-            base + path,
+            f"{base}{path}?clip={app.clip}",
             data=None if body is None else json.dumps(body).encode(),
             headers={login.TELEPORT_HEADER: token} if token else {},
         )

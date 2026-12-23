@@ -390,6 +390,13 @@ each), camera thumbnails are 320 px JPEGs scaled by the server, and the full
 image of the camera on show loads once you stay on a frame. The next three
 frames are fetched ahead, and loads for frames you have moved past are
 cancelled, so holding `.` doesn't queue images ahead of where you stop.
+Browsers keep frames and images for a day. Their addresses hold a version of
+the served data (each file's path, size and time, and the code that packs
+it), so another chunk, or the same one re-ingested, at the same URL is fetched
+afresh. A page still open on what was served before is told to reload and can
+change nothing: its frame and object ids mean something else in the new
+chunk's labels. A file replaced while the server runs is refused until the
+server restarts.
 
 Only frames the chunk owns (`wato_common.chunk_spans`) can be edited; the
 shared span's other half is labelled in the neighbouring chunk, so labelling
