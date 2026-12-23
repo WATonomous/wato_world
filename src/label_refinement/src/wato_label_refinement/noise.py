@@ -65,16 +65,17 @@ OUTLINE = ("width", "bearing")
 # By expectation-maximization: the rest.
 EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE))
 # Where the search starts, and the scale of whatever a recording's tracks are
-# too few to measure: a WATO drive's own (docs/label_refinement_measurements.md,
-# "Whole-track estimate"), measured the same way.
+# too few to measure: chunks 0004 and 0006 of a WATO drive's own
+# (docs/label_refinement_measurements.md, "Whole-track estimate"), measured the
+# same way. Its labelled chunk 0005 is left out.
 START = Noise(
     sigma=dict(
-        seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-        width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+        seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
+        width=0.14, bearing=0.10, acc=0.39, slip=0.026, turn=0.034, climb=0.074, size=0.097,
     ),
-    memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
-    reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
-    returns_seen=0.08,
+    memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
+    reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),
+    returns_seen=0.11,
     corner_m={},
 )  # fmt: skip
 # Too few differences to pool a variance from; the start's scale stays.

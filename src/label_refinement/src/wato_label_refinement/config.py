@@ -125,14 +125,17 @@ class MovingConfig(BaseModel):
 class EstimateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Replaces the steps of MovingConfig, for tracks of `classes` that
-    # have a detector box and weren't boxed from a parked pool, by one estimate per track
-    # (estimate.py): the size and path that best explain the detector's
-    # boxes, the returns, the masks' outlines and the ground together. The steps of MovingConfig
-    # still run, for its start and its front. There is no weight to set: the
-    # noise is measured on the recording's own tracks (noise.py). Needs a
-    # tracks.parquet that carries detector boxes. Off by default:
-    # docs/label_refinement_measurements.md, "Whole-track estimate".
+    # Replaces the steps of ParkedConfig and MovingConfig, for tracks of
+    # `classes` that have a detector box, by one estimate per track
+    # (estimate.py): the size and path, or a parked track's one pose, that best
+    # explain the detector's boxes, the returns, the masks' outlines and the
+    # ground together. Those steps still run: they box the tracks without a
+    # detector box and give a mover its start and its front. There is no weight
+    # to set: the noise is measured on the recording's own tracks (noise.py).
+    # Needs a tracks.parquet that carries detector boxes. On in the WATO
+    # profile; off here, since the nuScenes profile runs no detector to weigh
+    # the returns against (docs/label_refinement_measurements.md,
+    # "Whole-track estimate").
     enabled: bool = False
     classes: list[str] = Field(default_factory=lambda: ["car", "truck", "bus"])
     # Measure the outlines of the tracks' masks too (outlines.py). They say
