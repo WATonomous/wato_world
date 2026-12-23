@@ -148,7 +148,9 @@ once, everything that measured it.
 It needs a `tracks.parquet` that carries detector boxes and stops on an older
 one. On the labelled WATO chunk slow and parked cars gain 31 points at IoU 0.5
 and fast ones neither gain nor lose. At IoU 0.7 fast cars score lower against
-the hand labels, whose cars are 0.3 m shorter than the real models
+the hand labels. Many of those are shorter than the real cars, and against the
+real sizes the change is undecided, but a pickup did get worse: the detector's
+car box for it is too short
 ([measurements](../../docs/label_refinement_measurements.md), "Slow and parked
 cars"). It is off in the nuScenes profile, which runs no detector.
 

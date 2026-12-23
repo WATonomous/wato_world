@@ -744,36 +744,55 @@ detected or tracked, before or after.
 | 0005-53, parked | 59 | 56 | 54 | behind a hedge, 0.58 → 0.30 m off centre, its height unmeasured |
 | 0005-85, parked | 30 | 97 | 97 | at 0.7, 7 → 0: labelled 6.26 m long, the model is 4.81 m |
 
-**The loss at 0.7 is the labels' length.** 26 of the 43 cars are models that
-can be recognised in the images (picked, and the unsure ones left out, before
-any was scored), so their real sizes are published. Median error, then mean
-absolute error over the cars:
+**The loss at 0.7 is partly the labels' length, and partly real.** 28 of the 43
+cars are models that can be recognised in the images, so their real sizes are
+published. Mean absolute and median error over those cars, and how well the
+lengths follow the real ones:
 
-| length against the real model | median | mean absolute |
-|---|---|---|
-| hand labels | −0.27 m | 0.33 m |
-| returns, the longest tenth of close frames | −0.38 m | 0.36 m |
-| today's steps | −0.34 m | 0.38 m |
-| detector | −0.12 m | 0.17 m |
-| estimate | −0.12 m | 0.16 m |
+| length against the real model | mean absolute | median | correlation |
+|---|---|---|---|
+| hand labels | 0.34 m | −0.27 m | 0.63 |
+| today's steps | 0.39 m | −0.38 m | 0.64 |
+| estimate | 0.17 m | −0.13 m | 0.78 |
+| one fixed length for every car | 0.17-0.18 m | | |
+| the detector's median over the track | 0.17 m | −0.13 m | 0.83 |
 
-Width errors, mean absolute: labels 0.15 m, today's steps 0.12 m, estimate
-0.05 m. The labels were drawn on returns that stop short, as today's boxes are,
-so the two agree with each other and not with the cars. With each label given
-its model's size, over the 3,919 boxes of those cars:
+The mean error alone doesn't show that the boxes measure each car, since one
+fixed length does as well; the correlation does. The estimate's lengths are no
+better than the detector's own, which is where they come from. Width errors, mean absolute: labels 0.16 m,
+today's steps 0.12 m, estimate 0.05 m.
+
+Most labels were drawn on returns that stop short, as today's boxes are, so the
+two agree with each other and not with the car. With each label given its
+model's size, over the 4,335 boxes of those cars:
 
 | | near corner kept as drawn | centre kept as drawn |
 |---|---|---|
-| all, IoU ≥ 0.7 | 59.1 → 64.2, +5.2 [+0.4, +10.3] | 65.0 → 63.5, −1.5 [−10.8, +7.6] |
-| under 0.5 m/s, ≥ 0.7 | +11.3 [+6.5, +13.8] | +15.5 [+3.3, +22.0] |
-| 0.5-2 m/s, ≥ 0.7 | +14.7 [+0.3, +35.3] | +15.7 [+3.8, +33.0] |
-| over 2 m/s, ≥ 0.7 | +3.5 [−2.4, +9.5] | −5.2 [−14.6, +5.1] |
-| over 2 m/s, ≥ 0.5 | −0.1 [−2.8, +2.9] | +0.5 [−1.9, +3.0] |
+| all, IoU ≥ 0.7 | 59.6 → 61.7, +2.1 [−4.2, +8.1] | 65.9 → 63.3, −2.6 [−11.5, +5.7] |
+| under 0.5 m/s, ≥ 0.7 | +11.3 [+6.7, +13.7] | +15.5 [+3.3, +22.0] |
+| 0.5-2 m/s, ≥ 0.7 | +8.4 [−7.0, +27.3] | +12.9 [+2.9, +27.8] |
+| over 2 m/s, ≥ 0.7 | +0.4 [−6.7, +7.2] | −6.2 [−14.8, +2.9] |
+| over 2 m/s, ≥ 0.5 | −0.3 [−2.8, +2.3] | +0.9 [−1.5, +3.2] |
 
-The near corner is the better guess, since that is where the returns are. By
-either, fast cars are undecided and no longer worse. The detector's own error
-is a pull to the usual length: a 3.95 m hatchback comes out 4.30 m and a 4.87 m
-sedan 4.50 m, and the estimate follows it most of the way.
+So 0.7 is undecided, for all cars together and for the fast ones. The near
+corner is the better guess, since that is where the returns are. On cars over
+2 m/s the estimate's near end stays where the label has it (−0.05 m, today's
+steps −0.09 m) and the extra length goes to the far end (+0.18 m, was
++0.02 m). Without any label, returns stick out more than 0.15 m past the
+visible end in 37 % of frames, against 47 % before.
+
+**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab, is 5.39 m
+long and its label is right (5.37 m). Its box got worse, 5.00 → 4.79 m, and it
+fell from 47 % to 3 % at IoU 0.7: 141 of the net 528 boxes lost there. The
+detector finds it both as a car (4.99 m, median score 0.36) and as a truck
+(5.37 m, score up to 0.65). The estimate reads the car box because the track is
+a car, while nuScenes, which trained the detector, counts pickups as trucks.
+The size prior plays no part: without it the length is still 4.79 m. This is a
+known limit.
+
+The detector pulls the other cars to the usual length too: a 3.95 m hatchback
+comes out 4.30 m and a 4.87 m sedan 4.50 m, and the estimate follows it most of
+the way.
 
 **Synthetic scene**, exact truth, error along the car / of its length. The
 detector's boxes are exact, or (three draws) carry a real detector's errors:
