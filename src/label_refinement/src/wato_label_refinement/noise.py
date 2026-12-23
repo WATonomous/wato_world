@@ -6,22 +6,34 @@ recording's own tracks:
 
 **Measurements: how two sources disagree.** Where the detector and the returns
 both place a face of the same box in the same frame, the difference d of the
-two is the difference of their errors, so mean(d^2) = var_1 + var_2. One
-difference can't say whose error it is, so each is given half: neither source
-is presumed the better one. What the difference does show, and a likelihood
-over the tracks doesn't, is error that stays: a source that is 0.5 m short in
-every frame of a track is perfectly consistent with itself, and expectation-
-maximization on the full model ends up trusting it alone.
+two is the difference of their errors, so mean(d^2) = var_1 + var_2. What the
+difference shows, and a likelihood over the tracks doesn't, is error that
+stays: a source that is 0.5 m short in every frame of a track is perfectly
+consistent with itself, and expectation-maximization on the full model ends up
+trusting it alone.
+
+**Whose error it is: a third opinion.** One difference can't say. The camera's
+outlines (outlines.py) can: three sources with independent errors have three
+differences, and
+
+    mean((x_1 - x_3) (x_1 - x_2)) = var_1
+
+for each of them (Grubbs 1948; the "three-cornered hat" of clock comparison).
+In an image, all three say how wide the object is across the view: the mask,
+the detector's box and the returns. `shares` solves for each source's variance
+on each kind of face from every such image. Each scale is then the square root
+of its source's share of the difference. What the camera can't see (top,
+bottom), or a recording with too few outlines, is split evenly: neither source
+is presumed the better one.
+
+The class's corner radius is measured with them: a rounded box shows it by how
+much more of the detector's box sticks out of the outline seen from a corner
+than from the side.
 
 On a face the sensor isn't in front of, the returns stop short by an amount
 that falls as there are more of them: the difference's scale is fit as a power
-of their number, the detector is given half of what is left at the most
+of their number, the detector is given its share of what is left at the most
 returns, and the returns the whole difference.
-
-Neither rule can see a bias the two sources don't share but can't be told
-apart by: boxes the detector makes too long look the same as returns that stop
-short. A third measurement (the camera's silhouette) would be needed
-(docs/label_refinement_measurements.md, "Whole-track estimate").
 
 **Motion and size: expectation-maximization** with the measurement scales held
 (Shumway & Stoffer 1982): a track's acceleration, slip, turn and climb, its
@@ -38,25 +50,32 @@ the same differences' correlation from one frame to the next along each track.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, fields
 from typing import Callable, Sequence
 
 import numpy as np
+from scipy.optimize import nnls
 
 from wato_label_refinement import estimate
 from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution, Track
 
 BY_DIFFERENCE = ("seen", "top", "bottom")
 UNSEEN = ("end", "side")
+OUTLINE = ("width", "bearing")
+# By expectation-maximization: the rest.
+EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE))
 # Where the search starts, and the scale of whatever a recording's tracks are
 # too few to measure: a WATO drive's own (docs/label_refinement_measurements.md,
 # "Whole-track estimate"), measured the same way.
 START = Noise(
     sigma=dict(
         seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-        acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+        width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
     ),
-    memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6),
+    memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
     reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
+    returns_seen=0.08,
+    corner_m={},
 )  # fmt: skip
 # Too few differences to pool a variance from; the start's scale stays.
 _MIN_COUNT = 30
@@ -121,6 +140,135 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     return out
 
 
+@dataclass(frozen=True)
+class Widths:
+    """One track's images in which all three sources say how wide it is
+    across the view, relative to its outline (m)."""
+
+    t: np.ndarray  # (V,)
+    camera: np.ndarray  # (V,)
+    detector: np.ndarray  # (V,) the detector's box, corners square
+    returns: np.ndarray  # (V,)
+    middle: np.ndarray  # (V, 2) the detector's and the returns' middles
+    # (V, 2) of the box's length and width, the parts across the view, both
+    # edges; their excess over 2 is what a corner radius takes off.
+    along: np.ndarray
+    # (V, 3) squared, by the face's group: seen, end, side.
+    faces: np.ndarray
+
+    @property
+    def rounding(self) -> np.ndarray:
+        return self.along.sum(1) - 2
+
+
+def widths(trk: Track, xyh: np.ndarray, size: np.ndarray, velocity) -> Widths:
+    o = trk.outlines
+    keep = np.array(
+        [
+            trk.hulls[k] is not None and bool(np.isfinite(trk.det[k, 0]))
+            for k in o.frame
+        ],
+        bool,
+    )
+    o = estimate.Outlines(*(getattr(o, f.name)[keep] for f in fields(o)))
+    k = o.frame
+    det = trk.det[k]
+    v = velocity[k]
+    past = np.empty((len(k), 2))
+    a, b = np.empty((len(k), 2)), np.empty((len(k), 2))
+    for i in range(len(k)):
+        one = estimate.Outlines(*(getattr(o, f.name)[i : i + 1] for f in fields(o)))
+        h, a[i], b[i] = one.past(
+            det[i : i + 1, :3], v[i : i + 1], det[i, 3:4], det[i, 4:], 0.0
+        )
+        past[i] = h[0]
+    returns = np.empty((len(k), 2))
+    for i, f in enumerate(k):
+        at = trk.hulls[f] + v[i] * o.dt[i] - o.origin[i, :2]
+        # The outline's planes are near vertical: the returns' height is the
+        # box's middle.
+        z = det[i, 2] + det[i, 6] / 2 - o.origin[i, 2]
+        returns[i] = (at @ o.normals[i, :, :2].T).max(0) + z * o.normals[i, :, 2]
+    seen = estimate.facing(trk, xyh, size)[k]
+    flip = np.cos(det[:, 3] - xyh[k, 2]) < 0
+    faces = np.zeros((len(k), 3))
+    for e in range(2):  # an edge touches one end and one side
+        for f, (sign, along) in enumerate(estimate.FACES):
+            q = np.where(flip, -1, 1) * (a if along else b)[:, e]
+            on = np.where(sign * q > 0, q**2, 0.0)
+            faces[:, 0] += on * seen[:, f]
+            faces[:, 1 if along else 2] += on * ~seen[:, f]
+    return Widths(
+        trk.t[k],
+        o.camera,
+        past.sum(1),
+        returns.sum(1),
+        np.column_stack([past @ (-0.5, 0.5), returns @ (-0.5, 0.5)]),
+        np.column_stack([np.abs(a).sum(1), np.abs(b).sum(1)]),
+        faces,
+    )
+
+
+def _robust_line(A: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """y ~ A x under Student's t errors."""
+    w = np.ones(len(y))
+    for _ in range(50):
+        root = np.sqrt(w)
+        x = np.linalg.lstsq(A * root[:, None], y * root, rcond=None)[0]
+        r = y - A @ x
+        w = (NU + 1) / (NU + r**2 / max(float(np.mean(w * r**2)), 1e-9))
+    return x
+
+
+def corner(found: Sequence[Widths]) -> float:
+    """The corner radius: the detector's boxes stick out of the outlines by
+    their own bias on length and width, and by the radius as seen from a
+    corner."""
+    along = np.concatenate([w.along for w in found])
+    A = np.column_stack([along, along.sum(1) - 2])
+    return max(
+        float(_robust_line(A, np.concatenate([w.detector for w in found]))[2]), 0.0
+    )
+
+
+@dataclass(frozen=True)
+class Shares:
+    detector: dict[str, float]  # of the detector-returns variance, by face group
+    width: float  # the outline's, of the outline-detector variance
+    bearing: float
+
+
+def shares(found: Sequence[tuple[Widths, float]]) -> Shares:
+    """Each source's part in what they disagree by (module docstring), from
+    images and their class's corner radius."""
+    d = np.concatenate([w.detector - r * w.rounding for w, r in found])
+    q = np.concatenate([w.returns for w, _ in found])
+    m = np.concatenate([w.middle for w, _ in found])
+    faces = np.concatenate([w.faces for w, _ in found])
+
+    def held(x):
+        return np.clip(x, -3 * _t_scale(x), 3 * _t_scale(x))
+
+    d, q, m = held(d), held(q), np.column_stack([held(m[:, 0]), held(m[:, 1])])
+    # Squares of clipped differences: no single image rules the fit.
+    var_d, _ = nnls(faces, d * (d - q))
+    var_q, _ = nnls(faces, q * (q - d))
+
+    def part(mine: float, other: float) -> float:
+        # Neither source is ever perfect, whatever a small sample says.
+        return float(np.clip(mine / max(mine + other, 1e-9), 0.02, 0.98))
+
+    both = float(np.mean(d * q)), float(np.mean(m[:, 0] * m[:, 1]))
+    return Shares(
+        {
+            g: part(var_d[i], var_q[i]) if var_d[i] + var_q[i] > 0 else 0.5
+            for i, g in enumerate(("seen", "end", "side"))
+        },
+        part(both[0], float(np.mean(d * (d - q)))),
+        part(both[1], float(np.mean(m[:, 0] * (m[:, 0] - m[:, 1])))),
+    )
+
+
 def _clip(series, scale: float):
     """Series with the outliers a Student's t would discount held at 3 scales."""
     return [(x[0], np.clip(x[1], -3 * scale, 3 * scale)) for x in series]
@@ -138,6 +286,33 @@ def _power(d: np.ndarray, n: np.ndarray) -> tuple[float, float]:
     return float(a), min(float(b), 0.0)
 
 
+def _third_opinion(tracks):
+    """({class: corner radius}, Shares, (width, bearing) series of the
+    detector's difference from the outlines), or ({}, None, None) where the
+    recording has too few images all three sources are in."""
+    by_class: dict[str, list[Widths]] = {}
+    for trk, y, size in tracks:
+        if len(trk.outlines.frame) and len(trk.t) > 1:
+            w = widths(trk, y[:, :3], size, np.gradient(y[:, :2], trk.t, axis=0))
+            if len(w.t):
+                by_class.setdefault(trk.cls, []).append(w)
+    corners = {
+        c: corner(ws)
+        for c, ws in by_class.items()
+        if sum(len(w.t) for w in ws) >= 10 * _MIN_COUNT
+    }
+    found = [(w, corners[c]) for c in corners for w in by_class[c]]
+    if not found:
+        return {}, None, None
+    series: tuple[list, list] = ([], [])
+    for w, r in found:
+        for camera in np.unique(w.camera):
+            m = w.camera == camera
+            series[0].append((w.t[m], (w.detector - r * w.rounding)[m]))
+            series[1].append((w.t[m], w.middle[m, 0]))
+    return corners, shares(found), series
+
+
 def measure(
     tracks: Sequence[tuple[Track, np.ndarray, np.ndarray]],
     start: Noise = START,
@@ -150,12 +325,25 @@ def measure(
     start gives the scales of whatever these tracks can't: a group no track
     measures twice, or motion no track shows."""
     sigma, memory = dict(start.sigma), dict(start.memory_s)
+    corners, share, views = _third_opinion(tracks)
+    returns_seen = start.returns_seen
     found = [disagreements(t, y[:, :3], s) for t, y, s in tracks]
     for g in BY_DIFFERENCE:
         series = [x for d in found for x in d[g]]
         if sum(len(x[1]) for x in series) >= _MIN_COUNT:
             scale = _t_scale(np.concatenate([x[1] for x in series]))
-            sigma[g] = scale / float(np.sqrt(2.0))
+            part = share.detector[g] if share and g == "seen" else 0.5
+            sigma[g] = scale * float(np.sqrt(part))
+            if g == "seen":
+                returns_seen = scale * float(np.sqrt(1 - part))
+            memory[g] = _memory(_clip(series, scale))
+    if share:
+        for g, part, series in (
+            ("width", share.width, views[0]),
+            ("bearing", share.bearing, views[1]),
+        ):
+            scale = _t_scale(np.concatenate([x[1] for x in series]))
+            sigma[g] = scale * float(np.sqrt(part))
             memory[g] = _memory(_clip(series, scale))
     reach = dict(start.reach)
     for g in UNSEEN:
@@ -165,11 +353,12 @@ def measure(
         n = np.concatenate([x[2] for x in series])
         a, b = _power(np.concatenate([x[1] for x in series]), n)
         full = float(np.exp(a) * np.percentile(n, 95) ** b)
-        sigma[g], reach[g] = full / float(np.sqrt(2.0)), (a, b)
+        part = share.detector[g] if share else 0.5
+        sigma[g], reach[g] = full * float(np.sqrt(part)), (a, b)
         memory[g] = _memory(
             _clip([(t, d / (np.exp(a) * m**b)) for t, d, m in series], 1.0)
         )
-    noise = Noise(sigma, memory, reach)
+    noise = Noise(sigma, memory, reach, returns_seen, corners)
     sols: list[Solution] = []
     for _ in range(rounds):
         parts = list(map_(_expect, [(t, y, s, noise) for t, y, s in tracks]))
@@ -181,13 +370,13 @@ def measure(
         for k, g in enumerate(GROUPS):
             stats = [p[1][k] for p in parts if k in p[1]]
             count = sum(n for _, n, _ in stats)
-            if g in (*BY_DIFFERENCE, *UNSEEN) or count < _MIN_COUNT:
+            if g not in EXPECTED or count < _MIN_COUNT:
                 continue
             sigma[g] = max(float(np.sqrt(sum(s for s, _, _ in stats) / count)), 1e-3)
             if g in MEASURED:
                 memory[g] = _memory(_clip([x for _, _, x in stats], sigma[g]))
         change = max(abs(np.log(sigma[g] / noise.sigma[g])) for g in GROUPS)
-        noise = Noise(sigma, memory, reach)
+        noise = Noise(sigma, memory, reach, returns_seen, corners)
         if change < tolerance:
             break
     return noise, sols
@@ -198,10 +387,13 @@ def _expect(args) -> tuple[Solution, dict]:
     innovations, count, (times, errors))."""
     trk, start, size, noise = args
     sol = estimate.solve(trk, start, size, noise)
-    raw, res, var, robust = estimate.spread(trk, sol, noise)
+    raw, res, var, robust = estimate.spread(trk, sol, noise, EXPECTED)
     out = {}
-    for k in np.unique(res.group):
+    for g in EXPECTED:
+        k = GROUPS.index(g)
         m = res.group == k
+        if not m.any():
+            continue
         out[int(k)] = (
             float((robust[m] * res.r[m] ** 2 + var[m]).sum()),
             int(m.sum()),

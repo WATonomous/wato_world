@@ -128,13 +128,17 @@ class EstimateConfig(BaseModel):
     # Replaces the steps of MovingConfig, for tracks of `classes` that
     # have a detector box and weren't boxed from a parked pool, by one estimate per track
     # (estimate.py): the size and path that best explain the detector's
-    # boxes, the returns and the ground together. The steps of MovingConfig
+    # boxes, the returns, the masks' outlines and the ground together. The steps of MovingConfig
     # still run, for its start and its front. There is no weight to set: the
     # noise is measured on the recording's own tracks (noise.py). Needs a
     # tracks.parquet that carries detector boxes. Off by default:
     # docs/label_refinement_measurements.md, "Whole-track estimate".
     enabled: bool = False
     classes: list[str] = Field(default_factory=lambda: ["car", "truck", "bus"])
+    # Measure the outlines of the tracks' masks too (outlines.py). They say
+    # whether the detector or the returns is wrong where the two disagree;
+    # off, each is given half.
+    outlines: bool = True
     # Processes; null: half the cores. The result doesn't depend on it.
     workers: Optional[int] = Field(default=None, ge=1)
 

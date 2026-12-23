@@ -103,10 +103,18 @@ estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
 - **Measurements.** The detector's box beside each frame's row
-  (`TrackFrame.detector`), the returns on the frame's box, its own bottom, and
-  the ground where some was measured under it. Each says where some of the
-  box's faces are. Only confident frames measure; the path carries the box
-  through the others, and across gaps of any length.
+  (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
+  the ground where some was measured under it, and the outlines of its masks.
+  Each says where some of the box's faces are. Only confident frames' boxes and
+  returns measure; the path carries the box through the others, and across
+  gaps of any length.
+- **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
+  starts and ends across an image, at the image's own time: two planes the box
+  must touch. A mask cut by the image, against another mask or in two pieces
+  isn't one. A car's corners are round, so the box is compared with its corners
+  rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
+  class with under 300 usable images has no radius, and its outlines aren't
+  used.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
   the steps above, which also give the front.
@@ -115,8 +123,10 @@ once, everything that measured it.
   a measured time, and an outlying box is discounted (Student's t).
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
-  disagree about it, split evenly, and the motion's by expectation-
-  maximization. A scale too few frames measure keeps the July 7 drive's
+  disagree about it, and the motion's by expectation-maximization. The
+  outlines, a third opinion, say whose error the disagreement is (on the July 7
+  drive the returns' for 90-95% of it); without enough of them it is split
+  evenly. A scale too few frames measure keeps the July 7 drive's
   (`noise.START`).
 - **Who gets it.** A track with at least one detector box; without one there
   is no second source to weigh the returns against, and the steps above stay.

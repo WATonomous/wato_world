@@ -653,12 +653,58 @@ moves IoU 0.5 within 70.5-75.5 and 0.7 within 30.9-37.0 (74.3 and 35.2 as
 measured). Neither end reaches today's 40.2 at 0.7: no value of the noise is
 the missing piece.
 
-**What is missing** is a third source. The detector and the returns disagree
+**What was missing** is a third source. The detector and the returns disagree
 about the far side of a car, and their difference can't say which is biased.
 On nuScenes 1100 the back of one car, seen for 389 frames with 638 returns a
 frame, spans 1.7 m of length where the detector says 4.7. An even split blames
-the detector for half of that. The camera's silhouettes see both ends, and
-would settle it.
+the detector for half of that.
+
+### Outlines: the returns are wrong, not the detector
+
+`outlines.py` adds where each mask starts and ends across the image. Chunk
+0005, step-free poses, images whose mask shows both edges and which have a
+detector box and returns: 1,522 of 37 cars. Beyond the outline, per face, by a
+robust fit with 95% intervals over cars:
+
+| | length, each end | width, each side |
+|---|---|---|
+| detector | +0.01 m [−0.05, +0.09] | −0.01 m [−0.05, +0.02] |
+| returns | −0.23 m [−0.32, −0.16] | −0.07 m [−0.11, −0.02] |
+| returns, under 30 of them | −0.45 m [−0.60, −0.35] | −0.13 m [−0.17, −0.07] |
+
+- **The detector's boxes are not too long.** They stick out of the outline by
+  0.24 m head-on and 0.25 m side-on but by 0.64 m from a corner: the car's
+  corners are round and the box's aren't. A corner radius explains it, 0.84 m
+  here and 0.75 m on nuScenes 1100, measured separately.
+- **Of what the two disagree by, the detector's part is 5-10 %**, not half, by
+  the three-cornered hat (`noise.shares`). On the shipped even split it was
+  given 50 %.
+
+Scored on chunk 0005 as above, cars, step-free poses, SLF off:
+
+| | today's steps | estimate, even split | estimate, outlines |
+|---|---|---|---|
+| IoU ≥ 0.5 | 73.6 % | 76.8 % | 77.1 %, +3.5 [−0.2, +8.0] |
+| IoU ≥ 0.7 | 40.6 % | 34.3 % | 33.9 %, −6.7 [−14.4, +1.8] |
+| median width error, all classes | 0.168 m | 0.201 m | 0.141 m |
+| 2D IoU against SAM 3's boxes | 0.704 | 0.715 | 0.713 |
+| nuScenes 0061, 0.5 / 0.7 | 43.4 / 11.5 | 44.4 / 6.5 | 44.4 / 6.5 (171 outlines, too few to use) |
+| nuScenes 1100, 0.5 / 0.7 | 19.2 / 3.0 | 18.8 / 4.7 | 17.9 / 4.7 |
+
+Better sizes, and still no better at 0.7, so **the estimate stays off**. It is
+0.22 m longer than the labels at the median and its centre 0.16 m further from
+the car, which is what a label drawn on returns that stop short looks like:
+
+- The largest losses are on labels of a size few cars have: one 3.65 m long
+  (detector 4.40 m), one 1.52 m wide (1.8 m).
+- Against the outlines, the labels' own widths are off by 0.16 m at the median,
+  today's steps' by 0.14 m and the estimate's by 0.06 m; but the estimate was
+  fit to them, so that is a hint and not a score.
+- Most of what either misses at 0.7 is height, not length: with the labels' heights,
+  today's steps score 65 % and the estimate 69 %. The masks put the estimate's
+  heights (0.06 m past the mask) nearer than the labels' (0.12 m).
+
+These labels can't decide 0.7. Labels drawn from nothing can.
 
 ## WATO
 

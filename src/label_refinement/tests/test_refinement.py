@@ -916,7 +916,7 @@ def test_frames_without_lidar_evidence_are_untrusted():
 
 
 ESTIMATED = PHASE3.model_copy(
-    update={"estimate": EstimateConfig(enabled=True, workers=1)}
+    update={"estimate": EstimateConfig(enabled=True, outlines=False, workers=1)}
 )
 
 

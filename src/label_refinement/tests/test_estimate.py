@@ -182,6 +182,8 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
             noise.START.sigma,
             {g: memory_s for g in estimate.MEASURED},
             noise.START.reach,
+            noise.START.returns_seen,
+            {},
         )
         r = raw.innovations(trk.t, n)
         return float((r.r[r.group == estimate.GROUPS.index("seen")] ** 2).sum())
