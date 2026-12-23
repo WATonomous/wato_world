@@ -80,6 +80,7 @@ fastapi==0.141.1
 filelock==3.32.3
 fonttools==4.65.0
 fsspec==2026.7.0
+ftfy==6.1.1
 gradio==6.27.0
 gradio-client==2.7.0
 gradio-imageslider==0.0.20
@@ -129,6 +130,7 @@ polars-runtime-32==2.0.0
 portalocker==4.3.0
 psutil==7.2.2
 pyarrow==25.0.1
+pycocotools==2.0.11
 pydantic==2.13.5
 pydantic-core==2.46.5
 pydub==0.25.1
@@ -166,4 +168,5 @@ ultralytics-platform==0.1.83
 ultralytics-thop==2.2.2
 urllib3==2.8.0
 uvicorn==0.52.4
+wcwidth==0.9.5
 xformers==0.0.31

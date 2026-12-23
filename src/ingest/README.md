@@ -162,10 +162,15 @@ returns and images it came from:
   coloured by class), `/wato_world/tracks` (tracking's boxes as proposed,
   coloured per track id, so a fragmented object changes colour) and
   `/wato_world/refined_labels` (label_refinement's boxes, coloured by class,
-  with an arrow where the heading has a front). One message per frame and
+  with an arrow where the heading has a front) and
+  `/wato_world/gt_boxes/<source>` (imported ground truth, e.g. the
+  annotator's after `export-labels`: coloured by class, ignore regions grey,
+  an arrow at the front; each box at the frame with its timestamp, so only
+  labels on the pipeline's frames are drawn). One message per frame and
   layer: a DELETEALL per namespace, then a translucent CUBE (`boxes`) and a
   label (`labels`: class, score, what backs the box; the track id and motion
-  state for tracks and refined labels) per box. A layer with no box in a frame
+  state for tracks and refined labels; instance, class, motion state,
+  visibility and `unsure` for ground truth) per box. A layer with no box in a frame
   still gets a message, which clears the previous frame's.
 - **Camera layers** (opt-in), `sensor_msgs/CompressedImage` JPEGs, one per
   camera image ingest decoded, `<cam>` the cam_id in lower case:

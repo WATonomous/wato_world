@@ -87,6 +87,16 @@ RAW_CHECKPOINTS: dict[str, RawCheckpoint] = {
         revision="070ac3c51435984d992ba92eb3f234daf4e4500d",
         note="yolo_detector.py — ultralytics.YOLO(ckpt_path)",
     ),
+    # SAM 3 image detector backend (detection.backend: sam3). Gated on
+    # HuggingFace: request access, then fetch with --hf-token. SAM License.
+    "sam3": RawCheckpoint(
+        repo_id="facebook/sam3",
+        filename="sam3.pt",
+        revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        note="sam3_detector.py — build_sam3_image_model(checkpoint_path); "
+        "the code is the `sam3` package at docker/perception_2d.Dockerfile's "
+        "SAM3_COMMIT",
+    ),
 }
 
 # torch.hub models. The ref is appended as `repo:ref`, which also decides the
