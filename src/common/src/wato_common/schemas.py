@@ -979,7 +979,9 @@ class TrackRow(DetectorColumns):
     chunk_id: str
     sweep_id: int  # the frame's reference sweep (ProposalRow.sweep_id)
     reference_timestamp_ns: int
-    proposal_id: str  # the fused ProposalRow
+    # The fused ProposalRow, or the fusion_detector one that filled a frame the
+    # track missed.
+    proposal_id: str
     cx: float
     cy: float
     cz: float

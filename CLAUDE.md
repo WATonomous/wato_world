@@ -328,7 +328,13 @@ doesn't load; the trim-bag end-to-end test skips).
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
   vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
   and then keeps its whole life; `track_confirmation.parquet` lists every
-  judged track's evidence and decision. Each `tracks.parquet` row carries
+  judged track's evidence and decision. Frames a track missed are filled from
+  the detector boxes no fused row holds, at any score (`gaps`, on by default):
+  those rows name a `fusion_detector` proposal, are never confident, and start
+  no track. `existence` (off by default) judges vehicle tracks on all of their
+  evidence instead of the count; when changing either, read
+  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
+  existence"). Each `tracks.parquet` row carries
   that verdict (`confident`), and label_refinement takes a track's geometry
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front

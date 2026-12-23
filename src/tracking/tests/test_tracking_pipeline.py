@@ -16,7 +16,15 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from wato_common.artifact_store import chunks_index_path, proposals_path
+from wato_common.artifact_store import (
+    chunk_root,
+    chunks_index_path,
+    ensure_local_dir,
+    lidar_proc_index_path,
+    local_path,
+    proposals_path,
+    track_confirmation_path,
+)
 from wato_common.artifacts import (
     ArtifactFormatError,
     detections_3d,
@@ -24,9 +32,16 @@ from wato_common.artifacts import (
     tracks,
 )
 from wato_common.artifacts.detector_box import DetectorBox
+from wato_common.artifacts.lidar_sweeps import WorldSweep, write_world
 from wato_common.artifacts.proposals import Proposal
 from wato_common.io.parquet_io import read_rows, write_table
-from wato_common.schemas import CHUNK_SCHEMA, PROPOSAL_SCHEMA, DetectorColumns
+from wato_common.schemas import (
+    CHUNK_SCHEMA,
+    PROCESSED_SWEEPS_SCHEMA,
+    PROPOSAL_SCHEMA,
+    DetectorColumns,
+    ProcessedSweepMeta,
+)
 from wato_tracking import detections, summary
 from wato_tracking.config import ComponentConfig, MotionConfig, StrongConfig
 from wato_tracking.pipeline import run
@@ -326,9 +341,6 @@ def _driving(name="M", verified=frozenset(range(N)), mos=False):
 
 
 def _judged() -> dict[str, dict]:
-    from wato_common.artifact_store import track_confirmation_path
-    from wato_common.io.parquet_io import read_rows
-
     rows = read_rows(track_confirmation_path(BAG))
     return {(r["cls"], r["motion_state"]): r for r in rows}
 
@@ -429,8 +441,6 @@ def test_without_confirmation_tracks_are_unchanged_and_still_judged():
 
 def test_the_confirmation_table_is_a_listed_output():
     import json as _json
-
-    from wato_common.artifact_store import chunk_root, local_path
 
     _stage()
     run(ComponentConfig(), bag_id=BAG)
@@ -553,3 +563,85 @@ def test_old_proposals_whose_detections_changed_since_name_the_rerun():
     _as_written_before(_join_detector(carry=False), cx_shift=0.5)
     with pytest.raises(ArtifactFormatError, match="re-run proposal_generation"):
         run(ComponentConfig(), bag_id=BAG)
+
+
+def _stage_sweeps(objects):
+    """A world sweep per staged frame, 60 beams aimed at each object from a
+    sensor at the origin: ending on it, or 10 m behind it where `open`."""
+    origin = np.array([0.0, 0.0, 1.8])
+    rng = np.random.default_rng(0)
+    metas = []
+    ensure_local_dir(local_path(f"{chunk_root(BAG, '0000')}/lidar_proc"))
+    for k in range(N):
+        ends = []
+        for o in objects:
+            at = np.array([*o["xy"](k), 0.8]) + rng.uniform(-0.6, 0.6, (60, 3))
+            way = at - origin
+            far = 1 + 10.0 / np.linalg.norm(way, axis=1, keepdims=True)
+            through = rng.random((60, 1)) < (0.7 if o["open"] else 0.1)
+            ends.append(origin + way * np.where(through, far, 1.0))
+        xyz = np.concatenate(ends)
+        sweep = WorldSweep(
+            x=xyz[:, 0],
+            y=xyz[:, 1],
+            z=xyz[:, 2],
+            intensity=np.ones(len(xyz), np.float32),
+            origin=origin,
+        )
+        metas.append(
+            ProcessedSweepMeta(
+                bag_id=BAG,
+                chunk_id="0000",
+                sweep_id=k,
+                lidar_id="top",
+                reference_timestamp_ns=_t(k),
+                n_points_total=len(xyz),
+                n_points_static=len(xyz),
+                n_points_dynamic=0,
+                world_path=write_world(BAG, "0000", k, sweep),
+                dynamic_mask_path="",
+                has_intensity=True,
+                deskewed=True,
+                frame_id=k,
+            ).model_dump()
+        )
+    write_table(metas, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(BAG, "0000"))
+
+
+def test_existence_judges_a_vehicle_on_its_whole_life():
+    # Beside six parked cars, six hedges a lift boxed as cars, whose boxes the
+    # beams pass through. Two have three verified frames, enough for the count.
+    def parked(name, angle, verified, open_):
+        xy = (20 * np.cos(angle), 20 * np.sin(angle))
+        return dict(name=name, cls="car", xy=lambda k: xy, verified=verified) | {
+            "open": open_
+        }
+
+    around = np.arange(12) * np.pi / 6
+    objects = [parked(f"C{i}", around[i], set(range(1, N)), False) for i in range(6)]
+    objects += [
+        parked(f"H{i}", around[6 + i], {2, 5, 8} if i < 2 else {5}, True)
+        for i in range(6)
+    ]
+    _object_rows("0000", objects)
+    _index((1_000, 1_600, 1_000, 1_600))
+    _stage_sweeps(objects)
+
+    cfg = ComponentConfig()
+    run(cfg, bag_id=BAG)
+    assert len(tracks.read(BAG)[1]) == 8
+
+    cfg.existence.enabled, cfg.existence.workers = True, 1
+    run(cfg, bag_id=BAG, force=True)  # 12 tracks: too few to measure from
+    assert len(tracks.read(BAG)[1]) == 8
+
+    cfg.existence.min_tracks = 12
+    run(cfg, bag_id=BAG, force=True)
+    frames, summaries = tracks.read(BAG)
+    assert len(summaries) == 6
+    assert all(f.cy >= -0.1 for f in frames)  # the cars' half
+    odds = [
+        (r["decision"], r["existence_log_odds"] > 0)
+        for r in read_rows(track_confirmation_path(BAG))
+    ]
+    assert sorted(odds) == [("kept", True)] * 6 + [("unconfirmed", False)] * 6

@@ -588,3 +588,59 @@ The case the gate was written for, a pedestrian's track taking a parked
 truck's box, is therefore possible again. The labelled chunk has no
 pedestrians, so it doesn't measure that side. Turn the gate back on once each
 track's class is stable before association.
+
+## Whole-track existence (2026-12-22)
+
+proposal_generation lets in a detector box nothing else matched only at score
+≥ 0.6. Lowering that cutoff lets the rest start tracks of their own: ID
+switches 23 → 95 on the labelled WATO chunk. Two changes instead ask the
+question of a track: `gaps` fills the frames a track missed from those boxes,
+and `existence` judges a vehicle track on everything seen over its life, in
+place of confirmation's count of good frames.
+
+Labelled WATO chunk (2026-07-07 bag, chunk 0005, 43 cars; chunks 0004–0006 on
+step-free poses; refined labels, SLF off, 2 m matching). Differences are
+paired over objects, 95% intervals:
+
+| | recall | IoU ≥ 0.5 | IoU ≥ 0.7 | unmatched boxes | IDSW | AssA |
+|---|---:|---:|---:|---:|---:|---:|
+| before | 86.5 | 72.4 | 39.9 | 999 | 16 | 0.830 |
+| `gaps` | 89.1 | 74.0 | 40.2 | 1,060 | 16 | 0.847 |
+| `gaps` + `existence` | 85.6 | 72.3 | 39.9 | 481 | 0 | 0.859 |
+| `gaps` − before | +2.6 [+1.3, +4.4] | +1.6 [+0.6, +3.1] | +0.3 [0.0, +0.7] | | | |
+| `existence` − `gaps` | −3.5 [−7.6, −0.6] | −1.7 [−4.5, 0.0] | −0.3 [−1.0, 0.0] | | | |
+
+nuScenes, recall / IoU ≥ 0.5 / unmatched (BEVFusion was trained on these
+scenes, which flatters its boxes):
+
+| | 0061 | 1100 |
+|---|---:|---:|
+| before | 69.5 / 43.4 / 104 | 60.3 / 19.2 / 71 |
+| `gaps` | 73.5 / 44.8 / 112 | 62.0 / 19.7 / 76 |
+
+Its tracks there (`eval_tracks.py`, every class), before → `gaps`:
+
+| | recall | precision | IDF1 | AssA | IDSW | of them vehicles | pedestrians |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0061 | 0.36 → 0.42 | 0.81 → 0.82 | 0.45 → 0.50 | 0.51 → 0.52 | 21 → 30 | 6 → 7 | 12 → 20 |
+| 1100 | 0.65 → 0.71 | 0.88 → 0.89 | 0.72 → 0.77 | 0.78 → 0.80 | 9 → 10 | 1 → 1 | 5 → 6 |
+
+- **`gaps` is on.** It adds recall on all three scenes, and no ID switch on
+  the WATO chunk. On 0061 pedestrian switches rise, mostly in one crowd whose
+  tracks already changed places: the frame where they did had no box, and now
+  has one to count. Offering leftover boxes to tracks that have a box too, so
+  none goes to a neighbour, didn't change that (30, and 12 on 1100). `gaps`
+  also gives the false tracks that remain a few more boxes. Fit to the cars'
+  2D boxes in the images is unchanged (mean IoU 0.711), which is expected: the
+  filled frames are seldom ones that check can use.
+- **`existence` is off.** It halves the unmatched boxes. Looked at in the
+  images, about 550 of the boxes it drops are on hedges, signs, poles, a tree
+  and a rock. But about 150 are on real cars nobody labelled, and it loses 7
+  or 8 labelled cars, all half hidden behind others: the detector never saw
+  them and few beams reached them, which is also what a hedge looks like.
+  Judging separately by the share of the beams at a box that something nearer
+  stopped changed nothing (one box of 5,594).
+- **nuScenes can't measure `existence`**: 86 and 29 vehicle tracks are under
+  `min_tracks`, so confirmation decided there.
+- Letting low-scored boxes also start tracks, judged by `existence`, was
+  prototyped: about 0.1 points of recall, not worth the tracks.

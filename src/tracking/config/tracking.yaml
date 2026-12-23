@@ -68,6 +68,19 @@ tracking:
     min_confident_other: 1            # PED
     vehicle_classes: [car, truck, bus]
 
+  gaps:                              # frames a track missed, from low-scored detector boxes (gaps.py)
+    enabled: true
+    min_points: 5                    # as proposal_generation's fusion_detector.unmatched_min_points
+
+  # Judge vehicle tracks on all of their evidence, for and against, in place of
+  # confirmation's count (existence.py). Off: on the labelled WATO chunk it
+  # halves the false boxes but also drops real cars half hidden behind others
+  # (docs/tracking_measurements.md, "Whole-track existence").
+  existence:
+    enabled: false
+    min_tracks: 200                  # fewer vehicle tracks: confirmation decides
+    workers: null                    # processes reading sweeps; null: half the cores
+
   stitch:                            # link chunk k's tracks to chunk k+1's
     max_centre_dist_m: 1.0           # centres this close at a shared instant agree
     min_agreement: 0.5               # share of the shorter track's span instants
