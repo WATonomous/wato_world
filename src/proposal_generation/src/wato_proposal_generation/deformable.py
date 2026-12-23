@@ -114,16 +114,18 @@ def extend_to_class_mean(
     then the bottom on the ground, and the height the class's mean or up to the
     fit's top, whichever is higher (OpenBox: the mean).
 
-    Only on ground seen under the box. A cell elsewhere holds the nearest
-    seen cell's height, 25 m away on WATO, and OpenBox looks no further than
-    half the class's footprint. Without it (OpenBox: no point around the box)
-    the bottom stays."""
-    top = box.cz + box.h / 2.0
+    Where no ground was seen under the box, its cell holds the nearest seen
+    cell's height, right beside a kerb and wrong 25 m away. There the box is
+    the mean's height around the fit, as near that ground as it can be.
+    With no ground grid (OpenBox: no point around the box) the bottom stays."""
+    lowest, top = box.cz - box.h / 2.0, box.cz + box.h / 2.0
     box = replace(box, l=max(box.l, mean[0]), w=max(box.w, mean[1]))
-    if ground is not None and ground.measured_under(bev_corners(box)):
-        bottom = float(ground.height_at(np.array([[box.cx, box.cy]]))[0])
+    if ground is None:
+        bottom = lowest
     else:
-        bottom = box.cz - box.h / 2.0
+        bottom = float(ground.height_at(np.array([[box.cx, box.cy]]))[0])
+        if not ground.measured_under(bev_corners(box)):
+            bottom = min(lowest, max(bottom, top - mean[2]))
     height = max(top - bottom, mean[2])
     return replace(box, cz=bottom + height / 2.0, h=height)
 

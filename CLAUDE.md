@@ -222,9 +222,8 @@ doesn't load; the trim-bag end-to-end test skips).
   zone (12.1 m) of each sweep's sensor, other cells filled from the nearest:
   further out Patchwork++ labels truck sides and walls ground. Of that, only
   returns on the connected surface each sweep sees most of stay
-  (`_on_the_road`): Patchwork++
-  labels a car's bonnet and roof ground too. The per-sweep
-  `ground_mask` still includes them. A filled cell's height can come from tens
+  (`_on_the_road`): Patchwork++ labels a car's bonnet and roof ground too.
+  The per-sweep `ground_mask` still includes them. A filled cell's height can come from tens
   of metres away: label_refinement reads the grid `with_measured` and seats a
   box on it only where a ground return lies under the box, else keeps the
   track's own bottoms; proposal_generation still reads the filled grid.
@@ -282,8 +281,8 @@ doesn't load; the trim-bag end-to-end test skips).
   package OpenBox calls), then open3d's statistical outlier removal (ported
   to scipy), since bleed past a narrow mask is a large share of it; once
   gated, every box under those classes is extended to at least the class
-  mean, on the ground where a return lies under it, and up to its own
-  top. The gate still costs some
+  mean, on the ground and up to its own top (where no ground was seen
+  under it: the mean's height around its returns). The gate still costs some
   nuScenes pedestrian recall
   (`docs/proposal_generation_measurements.md`, "Size gate").
   Lifted support has opt-in full non-ground scan-cluster matching

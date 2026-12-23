@@ -128,10 +128,19 @@ def test_a_riders_head_stays_in_the_box(ground):
     assert np.isclose(b.cz - b.h / 2, 0.3 if ground is None else 0.0)
 
 
-def test_ground_copied_from_elsewhere_moves_no_bottom():
-    """The nearest seen ground is at the foot of the bank this person is on."""
-    b = extend_to_class_mean(SEEN, PED, _Flat(-3.0, measured=False))
-    assert b == extend_to_class_mean(SEEN, PED, None)
+@pytest.mark.parametrize(
+    "ground, bottom",
+    [
+        (0.05, 0.05),  # beside the person: right, and used
+        (-3.0, 1.5 - PED[2]),  # at the foot of the bank they are on
+        (1.2, 0.4),  # on top of a bank beside them: no higher than they were seen
+    ],
+)
+def test_ground_copied_from_elsewhere_stretches_no_box(ground, bottom):
+    """SEEN spans 0.4 to 1.5 m. The box stays a person high and around it."""
+    b = extend_to_class_mean(SEEN, PED, _Flat(ground, measured=False))
+    assert np.isclose(b.cz - b.h / 2, bottom)
+    assert np.isclose(b.h, PED[2])
 
 
 def test_without_a_ground_grid_the_bottom_stays_and_the_height_grows():
