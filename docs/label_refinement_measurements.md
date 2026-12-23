@@ -574,7 +574,8 @@ would fit the rule to one recording's pose fault.
 
 `estimate.enabled`: one estimate per vehicle track from the detector's boxes,
 the returns and the ground, in place of the size, anchor and smoothing steps.
-Off by default: it is better at IoU 0.5 and worse at 0.7.
+This section and the next are the version that left parked tracks out and was
+off; "Slow and parked cars" is what runs now.
 
 proposal_generation to label_refinement on chunks 0004-0006 of the 2026-07-07
 drive, scored on chunk 0005 as in "Box bottoms", SLF off. Step-free poses are
@@ -696,7 +697,7 @@ Scored on chunk 0005 as above, cars, step-free poses, SLF off:
 | nuScenes 0061, 0.5 / 0.7 | 43.4 / 11.5 | 44.4 / 6.5 | 44.4 / 6.5 (171 outlines, too few to use) |
 | nuScenes 1100, 0.5 / 0.7 | 19.2 / 3.0 | 18.8 / 4.7 | 17.9 / 4.7 |
 
-Better sizes, and still no better at 0.7, so **the estimate stays off**. It is
+Better sizes, and still no better at 0.7, so the estimate stayed off then. It was
 0.22 m longer than the labels at the median and its centre 0.16 m further from
 the car, which is what a label drawn on returns that stop short looks like:
 
@@ -710,6 +711,108 @@ the car, which is what a label drawn on returns that stop short looks like:
   heights (0.06 m past the mask) nearer than the labels' (0.12 m).
 
 These labels can't decide 0.7. Labels drawn from nothing can.
+
+### Slow and parked cars (2026-12-23)
+
+The estimate now covers parked tracks too, as one pose for every frame, and is
+on in the WATO profile. Same run and chunk as above (2026-07-07, chunk 0005,
+step-free poses, SLF off), all 5,804 labelled vehicle boxes. The noise was
+measured on what chunks 0004 and 0006 own, so no frame of 0005 set a weight.
+Label bottoms are on the measured road; as drawn, the changes at IoU 0.5 are
+the same within a point, and at 0.7 smaller (all −5.1 [−12.7, +3.7], fast −8.0
+[−17.0, +2.1]).
+
+| | boxes | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---|---|---|
+| all | 5,804 | 78.1 → 82.8, +4.7 [+0.3, +10.2] | 48.3 → 39.2, −9.1 [−16.8, −1.3] |
+| under 0.5 m/s | 713 | 45.4 → 76.4, +31.0 [+8.0, +47.2] | 17.3 → 27.1, +9.8 [+1.4, +15.0] |
+| 0.5-2 m/s | 491 | 65.0 → 78.2, +13.2 [+4.7, +22.9] | 44.8 → 33.6, −11.2 [−31.7, +4.6] |
+| over 2 m/s | 4,600 | 84.5 → 84.3, −0.3 [−2.5, +1.9] | 53.5 → 41.7, −11.8 [−19.5, −3.3] |
+
+Per car under 1.5 m/s, share at IoU ≥ 0.5. Two more slow cars are never
+detected or tracked, before or after.
+
+| car | boxes | before | after | why |
+|---|---|---|---|---|
+| 0005-15, waiting | 248 | 33 | 80 | heading 14° off → 3° |
+| 0005-1, waiting | 123 | 3 | 72 | heading 21° → 4° |
+| 0005-25, stopping | 177 | 68 | 79 | heading 7° → 4° |
+| 0005-80, stopping | 77 | 79 | 79 | |
+| 0005-49, parked | 56 | 0 | 41 | a quarter turn off → 1°; found in 46 % of frames |
+| 0005-43, parked | 56 | 0 | 43 | a quarter turn off → 3°; found in 48 % |
+| 0005-44, parked | 64 | 84 | 88 | |
+| 0005-53, parked | 59 | 56 | 54 | behind a hedge, 0.58 → 0.30 m off centre, its height unmeasured |
+| 0005-85, parked | 30 | 97 | 97 | at 0.7, 7 → 0: labelled 6.26 m long, the model is 4.81 m |
+
+**The loss at 0.7 is partly the labels' length, and partly real.** 28 of the 43
+cars are models that can be recognised in the images, so their real sizes are
+published. Mean absolute and median error over those cars, and how well the
+lengths follow the real ones:
+
+| length against the real model | mean absolute | median | correlation |
+|---|---|---|---|
+| hand labels | 0.34 m | −0.27 m | 0.63 |
+| today's steps | 0.39 m | −0.38 m | 0.64 |
+| estimate | 0.17 m | −0.13 m | 0.78 |
+| one fixed length for every car | 0.17-0.18 m | | |
+| the detector's median over the track | 0.17 m | −0.13 m | 0.83 |
+
+The mean error alone doesn't show that the boxes measure each car, since one
+fixed length does as well; the correlation does. The estimate's lengths are no
+better than the detector's own, which is where they come from. Width errors, mean absolute: labels 0.16 m,
+today's steps 0.12 m, estimate 0.05 m.
+
+Most labels were drawn on returns that stop short, as today's boxes are, so the
+two agree with each other and not with the car. With each label given its
+model's size, over the 4,335 boxes of those cars:
+
+| | near corner kept as drawn | centre kept as drawn |
+|---|---|---|
+| all, IoU ≥ 0.7 | 59.6 → 61.7, +2.1 [−4.2, +8.1] | 65.9 → 63.3, −2.6 [−11.5, +5.7] |
+| under 0.5 m/s, ≥ 0.7 | +11.3 [+6.7, +13.7] | +15.5 [+3.3, +22.0] |
+| 0.5-2 m/s, ≥ 0.7 | +8.4 [−7.0, +27.3] | +12.9 [+2.9, +27.8] |
+| over 2 m/s, ≥ 0.7 | +0.4 [−6.7, +7.2] | −6.2 [−14.8, +2.9] |
+| over 2 m/s, ≥ 0.5 | −0.3 [−2.8, +2.3] | +0.9 [−1.5, +3.2] |
+
+So 0.7 is undecided, for all cars together and for the fast ones. The near
+corner is the better guess, since that is where the returns are. On cars over
+2 m/s the estimate's near end stays where the label has it (−0.05 m, today's
+steps −0.09 m) and the extra length goes to the far end (+0.18 m, was
++0.02 m). Without any label, returns stick out more than 0.15 m past the
+visible end in 37 % of frames, against 47 % before.
+
+**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab, is 5.39 m
+long and its label is right (5.37 m). Its box got worse, 5.00 → 4.79 m, and it
+fell from 47 % to 3 % at IoU 0.7: 141 of the net 528 boxes lost there. The
+detector finds it both as a car (4.99 m, median score 0.36) and as a truck
+(5.37 m, score up to 0.65). The estimate reads the car box because the track is
+a car, while nuScenes, which trained the detector, counts pickups as trucks.
+The size prior plays no part: without it the length is still 4.79 m. This is a
+known limit.
+
+The detector pulls the other cars to the usual length too: a 3.95 m hatchback
+comes out 4.30 m and a 4.87 m sedan 4.50 m, and the estimate follows it most of
+the way.
+
+**Synthetic scene**, exact truth, error along the car / of its length. The
+detector's boxes are exact, or (three draws) carry a real detector's errors:
+
+| | today's steps | exact detector | with detector errors |
+|---|---|---|---|
+| `lead`, followed from behind at 9 m/s | −1.96 / −2.74 m | 0.00 / −0.01 | ≤ 0.08 / +0.03, −0.04, +0.21 |
+| `parked`, a cyclist riding past it | −0.87 / +1.87 m | 0.00 / 0.00 | ≤ 0.01 / +0.03, +0.01, −0.06 |
+
+`parked`'s bottom is 0.09-0.14 m high, where the ground grid holds a car's
+returns as road.
+
+**nuScenes**, detector on, which was trained on both scenes: 0061 IoU ≥ 0.5
+43.4 → 45.5 [−0.6, +5.8], ≥ 0.7 11.5 → 18.3 [−0.8, +17.8]; 1100 19.2 → 57.3
+[−2.1, +65.1] and 3.0 → 14.1 [+1.1, +27.3], nearly all of it
+three cars labelled in 38 frames each.
+
+Tried and kept: counting a frame's own bottom only where ground was measured
+under it. Without that rule 0005-53 stood on a cell from elsewhere, 0.5 m low,
+and fell to 12 %; no other group moved.
 
 ## WATO
 

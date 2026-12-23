@@ -40,6 +40,7 @@ from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_common.geometry.objects import ClassSizeGate
 from wato_common.io.parquet_io import write_table
+from wato_common import made_from, manifest
 from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import (
     POSES_SCHEMA,
@@ -162,7 +163,9 @@ def _stage_chunk(
                 n_points_static=len(xyz),
                 n_points_dynamic=0,
                 world_path=uri,
-                dynamic_mask_path="",
+                dynamic_mask_path=lidar_sweeps.write_dynamic_mask(
+                    BAG, chunk, sid, np.zeros(len(xyz), bool)
+                ),
                 has_intensity=False,
                 deskewed=True,
             ).model_dump()
@@ -817,6 +820,32 @@ def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
     assert refine.refine_parked(region["0000-0"], None, ParkedConfig()).w > 1.95
 
 
+def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
+    from wato_label_refinement.pipeline import gather
+
+    _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
+    frames, _ = tracks.read(BAG)
+    args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
+    _, before, _, seen = gather(*args, measured={"0000-0"})
+    n = {k: r.n for k, r in seen.items()}
+    # Of P's 60 returns a frame, the mover's mask takes the first 10 as well,
+    # and the next 10 move.
+    own = np.arange(60)
+    for sid in range(N):
+        _stage_claims(CHUNK, sid, {"m0": own, "m1": own[:10]})
+        moves = np.zeros(120, bool)
+        moves[10:20] = True
+        lidar_sweeps.write_dynamic_mask(BAG, CHUNK, sid, moves)
+    for points in ("lifted", "region"):
+        _, after, _, seen = gather(
+            *args, parked_points=points, measured={"0000-0", "0000-1"}
+        )
+        assert len(after["0000-0"]) < 0.75 * len(before["0000-0"])
+        assert all(seen["0000-0", k].n == n["0000-0", k] - 20 for k in range(N))
+        # They are only as much the mover's: its own returns are untouched.
+        assert all(seen["0000-1", k].n == 60 for k in range(N))
+
+
 def test_untrusted_frames_add_no_points_to_the_parked_pool():
     from wato_label_refinement.pipeline import gather, trusted_frames
 
@@ -983,12 +1012,56 @@ def test_the_estimate_replaces_the_movers_boxes_only():
         assert b.w > before[(tid, k)].w + 0.5
 
 
+def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
+    frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
+    parked = DetectorBox(
+        source="fusion_detector", id="p", cx=10.05, cy=4.95, cz=0.8, w=1.85, l=4.45,
+        h=1.6, heading=math.pi, vx=0.0, vy=0.0, cls="car", score=0.9,
+    )  # fmt: skip
+    _write_tracks(
+        [
+            replace(f, detector=parked) if f.track_id == "0000-0" else f
+            for f in _mover_and_parked(frames)
+        ]
+    )
+    run(ESTIMATED, bag_id=BAG)
+    boxes = [b for b in refined_labels.read(BAG) if b.track_id == "0000-0"]
+    b = boxes[0]
+    assert len({(x.cx, x.cy, x.cz, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
+    assert b.size_source == "estimate" and not b.heading_directed
+    assert (b.cx, b.cy) == pytest.approx((10.0, 5.0), abs=0.15)
+    assert (b.l, b.w) == pytest.approx((4.4, 1.8), abs=0.2)
+    assert b.heading == pytest.approx(0.0, abs=0.05)
+
+
 def test_a_track_without_a_detector_box_is_not_estimated():
     _stage()
     run(PHASE3, bag_id=BAG)
     before = refined_labels.read(BAG)
     run(ESTIMATED, bag_id=BAG, force=True)
     assert refined_labels.read(BAG) == before
+
+
+@pytest.mark.parametrize("points", ["lifted", "region"])
+def test_an_estimate_made_before_a_lifting_rerun_is_not_reused(points):
+    """It leaves out what other objects claim, whichever returns a parked
+    track's own box is fit to."""
+
+    def rerun_lifting():
+        made = {made_from.OUTPUTS: made_from.Recipe({})}
+        path = f"{chunk_root(BAG, CHUNK)}/manifest_semantic_lifting.json"
+        record = made_from.record("semantic_lifting", BAG, CHUNK, made)
+        manifest.save(local_path(path), record)
+
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    cfg.parked.points = points
+    rerun_lifting()
+    run(cfg, bag_id=BAG)
+    run(cfg, bag_id=BAG)
+    rerun_lifting()
+    with pytest.raises(OutdatedOutputsError, match="semantic_lifting"):
+        run(cfg, bag_id=BAG)
 
 
 def test_the_estimate_needs_tracks_that_carry_detector_boxes():
