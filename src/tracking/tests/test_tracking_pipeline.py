@@ -11,11 +11,13 @@ and instance ids, as upstream writes them).
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import numpy as np
 import pyarrow as pa
 import pytest
 
+from wato_common import manifest
 from wato_common.artifact_store import (
     chunk_root,
     chunks_index_path,
@@ -35,6 +37,7 @@ from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.lidar_sweeps import WorldSweep, write_world
 from wato_common.artifacts.proposals import Proposal
 from wato_common.io.parquet_io import read_rows, write_table
+from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import (
     CHUNK_SCHEMA,
     PROCESSED_SWEEPS_SCHEMA,
@@ -468,6 +471,23 @@ def test_the_confirmation_table_is_a_listed_output():
     assert "track_confirmation" in manifest["outputs"]
 
 
+def test_tracks_made_from_other_settings_or_proposals_are_not_reused():
+    _stage()
+    run(ComponentConfig(), bag_id=BAG)
+    cfg = ComponentConfig()
+    cfg.association.max_centre_dist_m = 3.0
+    with pytest.raises(OutdatedOutputsError, match="max_centre_dist_m was 2.0"):
+        run(cfg, bag_id=BAG)
+    manifest.write(
+        component="proposal_generation",
+        bag_id=BAG,
+        chunk_id="0000",
+        filename=manifest.component_manifest_name("proposal_generation"),
+    )
+    with pytest.raises(OutdatedOutputsError, match="proposal_generation has changed"):
+        run(ComponentConfig(), bag_id=BAG)
+
+
 def _det_box(sweep, cx, cy):
     return DetectorBox(
         source="fusion_detector",
@@ -664,3 +684,15 @@ def test_existence_judges_a_vehicle_on_its_whole_life():
         for r in read_rows(track_confirmation_path(BAG))
     ]
     assert sorted(odds) == [("kept", True)] * 6 + [("unconfirmed", False)] * 6
+
+
+def test_a_record_that_cannot_be_saved_fails_the_run():
+    """The outputs are written; without the record nothing says what made them."""
+    _stage()
+    blocked = local_path(f"{chunk_root(BAG, "0000")}/manifest_tracking.json.tmp")
+    os.makedirs(blocked)
+    with pytest.raises(RuntimeError, match="manifest_tracking.json.*IsADirectoryError"):
+        run(ComponentConfig(), bag_id=BAG)
+    os.rmdir(blocked)
+    with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(ComponentConfig(), bag_id=BAG)

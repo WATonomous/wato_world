@@ -22,8 +22,11 @@ replaces calibration from the bag. A chunk is done when its `manifest.json`
 exists (the last file its ingest writes): a bag whose every chunk is done is
 skipped before anything is written, so a re-run can't replace an authored
 calibration with the bag's; otherwise only the missing chunks are decoded.
-Completed chunks must match the requested camera image, LiDAR and pose topics;
-changed or unrecorded selections raise before anything is reused. `--force`
+Completed chunks must match the requested camera image, LiDAR and pose topics,
+the other settings (`quality_thresholds` aside: its tags are for a person), the
+recording's size and an authored `--calibration`; anything changed or
+unrecorded raises before anything is reused ("Reusing outputs" in the root
+README). `--force`
 re-ingests; sensor changes require regenerating every downstream stage
 (`watod pipeline --force ingest`). Individual steps can be rerun with
 `python -m wato_ingest <cmd>`: `inspect-bag`, `register`,

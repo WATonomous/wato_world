@@ -34,15 +34,31 @@ def main() -> None:
     default=False,
     help="re-run even if a chunk's detections exist.",
 )
+@click.option(
+    "--accept-existing",
+    is_flag=True,
+    default=False,
+    help="compute nothing: record finished outputs that predate the record of "
+    "what made them as made with this config (wato_common.made_from).",
+)
 def run_cmd(
-    bag_id: str, chunk_id: Optional[str], config_path: str, force: bool
+    bag_id: str,
+    chunk_id: Optional[str],
+    config_path: str,
+    force: bool,
+    accept_existing: bool,
 ) -> None:
     """Run BEVFusion on every frame of the bag's chunks."""
     cfg = load_config(config_path)
     from wato_detection_3d.pipeline import run as run_pipeline
 
     run_pipeline(
-        cfg, bag_id=bag_id, chunk_id=chunk_id, force=force, config_path=config_path
+        cfg,
+        bag_id=bag_id,
+        chunk_id=chunk_id,
+        force=force,
+        config_path=config_path,
+        accept_existing=accept_existing,
     )
 
 

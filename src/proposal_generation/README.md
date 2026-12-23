@@ -239,7 +239,9 @@ independent-mask metadata or candidate files raises a rerun instruction.
     [--workers N] --config /ws/src/proposal_generation/config/proposal_generation.wato.yaml
 ```
 
-Chunks whose `proposals.parquet` exists are skipped unless `--force`.
+Chunks whose `proposals.parquet` exists are skipped unless `--force`, and stop
+the run when made with other settings or inputs ("Reusing outputs" in the root
+README).
 `--workers N` processes N chunks at once (chunks are independent); a chunk
 that fails doesn't stop the others, and the run then exits non-zero naming
 it. Each frame's bank splits the cores among the chunks running at that

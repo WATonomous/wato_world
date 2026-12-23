@@ -10,7 +10,6 @@ chunk_seconds: 30.0          # nominal window length
 chunk_overlap_seconds: 2.0   # nominal windows overlap by this, and each chunk is
                              # decoded this much further on both sides, so
                              # neighbours share 3x it (6 s) for tracking to stitch
-reference_clock: lidar       # unused: frame_index pairs every LiDAR sweep with each camera
 
 # ---------------------------------------------------------------------------
 # Time alignment — used by artifacts/frame_index.py.

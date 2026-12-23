@@ -43,7 +43,11 @@ everything it read: D when both global maps are newer than every chunk's
 `static_map.npz` / `ground.npz`, E when `global_iwu.npz` is newer than the
 global static map and every chunk's `lidar_proc_index.parquet`, F per chunk
 (below); `--force` re-runs them. The `reduce` and `iwu` subcommands always
-run.
+run. A finished chunk made with other settings or ingest outputs stops the run
+("Reusing outputs" in the root README); Steps D-F's settings are recorded apart
+from A-C's, and their message names the `reduce`, `iwu` and `proposals`
+commands. A chunk that fails, in either pass or in Step F, doesn't stop the
+others, and the run then exits non-zero naming it.
 
 ### Two dynamic artifacts — which one to read
 

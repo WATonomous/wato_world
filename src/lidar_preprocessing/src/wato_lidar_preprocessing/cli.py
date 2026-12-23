@@ -116,6 +116,13 @@ def main(log_level: str) -> None:
         "is done."
     ),
 )
+@click.option(
+    "--accept-existing",
+    is_flag=True,
+    default=False,
+    help="compute nothing: record finished outputs that predate the record of "
+    "what made them as made with this config (wato_common.made_from).",
+)
 def run_cmd(
     bag_id: str,
     chunk_id: str | None,
@@ -125,6 +132,7 @@ def run_cmd(
     auto_reduce: bool,
     two_pass: bool,
     proposals: bool,
+    accept_existing: bool,
 ) -> None:
     """Run deskew → classify → ground → [reduce → iwu → proposals]."""
     bag_id = _resolve_bag_id(bag_id)
@@ -137,7 +145,10 @@ def run_cmd(
         workers=workers,
         two_pass=two_pass,
         config_path=config_path,
+        accept_existing=accept_existing,
     )
+    if accept_existing:
+        return
     # Two-pass already built one global_static_map.npz to seed pass 2; we
     # re-reduce here so the final on-disk map reflects pass-2 outputs.
     if auto_reduce and chunk_id is None:

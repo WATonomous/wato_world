@@ -23,6 +23,7 @@ read_frame returns None for both.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from enum import IntEnum
@@ -30,8 +31,12 @@ from typing import Optional
 
 import numpy as np
 
-from wato_common.artifact_store import depth_2d_path, local_path
+from wato_common.artifact_store import chunk_root, depth_2d_path, local_path
 from wato_common.artifacts import ArtifactFormatError
+from wato_common.manifest import component_manifest_name
+
+#: perception_2d's manifest key: {cam_id: depth maps written}.
+MAPS_WRITTEN = "depth_maps_written"
 
 
 class FitStatus(IntEnum):
@@ -88,6 +93,28 @@ def write_frame(
 
 def exists(bag_id: str, chunk_id: str, cam_id: str, camera_seq: int) -> bool:
     return os.path.exists(_path(bag_id, chunk_id, cam_id, camera_seq))
+
+
+def count(bag_id: str, chunk_id: str, cam_id: str) -> int:
+    """How many of the camera's images have a depth map on disk."""
+    folder = os.path.dirname(_path(bag_id, chunk_id, cam_id, 0))
+    if not os.path.isdir(folder):
+        return 0
+    return sum(name.endswith(".npz") for name in os.listdir(folder))
+
+
+def maps_written(bag_id: str, chunk_id: str) -> Optional[dict[str, int]]:
+    """How many maps the depth pass wrote per camera, from perception_2d's
+    manifest (``MAPS_WRITTEN``); None when it doesn't say. Without it a map
+    lost since looks like a frame whose fit failed."""
+    path = os.path.join(
+        local_path(chunk_root(bag_id, chunk_id)),
+        component_manifest_name("perception_2d"),
+    )
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh).get(MAPS_WRITTEN)
 
 
 def read_frame(

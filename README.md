@@ -179,6 +179,29 @@ and is pip-installed editable inside the container.
   artifact (git commit, lockfile, model revisions, config, input hashes) is in
   the chunk's manifest (`wato_common.manifest`; CLAUDE.md "Provenance").
 
+### Reusing outputs
+
+A stage skips a chunk whose outputs exist only when it would make them from the
+same settings and inputs. Otherwise it stops, names what changed and gives the
+command that remakes them (`wato_common.made_from`).
+
+- **Compared**: the parsed config, each input file's content, and which run made
+  each upstream output. A comment, a setting that can't change the output
+  (workers, device) and one inside a switched-off block don't count, and
+  neither does an upstream stage rewriting its own manifest.
+- **Not compared**: code. After a code change, `--force` the stage.
+- **Outputs from before this was recorded** say nothing about how they were
+  made, so the run stops at them too. If they were made with this profile, keep
+  them by recording so once:
+
+  ```bash
+  watod pipeline --bag <bag> --profile <profile> --accept-existing
+  ```
+
+  It computes nothing. It refuses outputs whose old manifest contradicts it (an
+  input file that has changed since, or another detector), and warns where a
+  config file has been edited since.
+
 ## Configuration
 
 - `watod-config.sh` — committed defaults (active components, GPU flag, registry).

@@ -160,7 +160,7 @@ def sam3_importable() -> bool:
 def installed_sam3_commit() -> Optional[str]:
     """The git commit the ``sam3`` package was installed from (pip's
     direct_url.json; docker/perception_2d.Dockerfile's SAM3_COMMIT), None
-    when it wasn't installed from git or isn't installed."""
+    when it wasn't installed from git, isn't installed or can't be read."""
     import importlib.metadata
     import json
 
@@ -170,4 +170,7 @@ def installed_sam3_commit() -> Optional[str]:
         return None
     if not text:
         return None
-    return json.loads(text).get("vcs_info", {}).get("commit_id")
+    try:
+        return json.loads(text).get("vcs_info", {}).get("commit_id")
+    except ValueError:
+        return None
