@@ -54,7 +54,8 @@ better at IoU 0.5, worse at 0.7) one estimate per vehicle track from the
 detector's boxes, the returns, the masks' outlines and the ground, with noise
 measured from how they disagree; then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
-kept only within OpenBox's size gate (no learned shape space bounds it);
+off by default until its acceptance test ranks labelled boxes above the
+current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
 pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
 NotImplementedError. Each implemented component's README is its
 reference.

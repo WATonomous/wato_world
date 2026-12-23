@@ -14,8 +14,9 @@ tables showed.
 ## Before and after
 
 Tracks from the current defaults (proposal_generation's fragment filter
-included). Phase 3 is the training-free refinement (`slf.enabled: false`);
-SLF is the shipped default.
+included). Phase 3 is the training-free refinement (`slf.enabled: false`), the
+shipped default since "SLF off by default" (at the end); the SLF rows are with
+it on.
 
 | scene-0061 | recall | precision | IoU | centre | Δl | Δw | Δh | Δz |
 |---|---|---|---|---|---|---|---|---|
@@ -753,3 +754,40 @@ The shift differs by camera, sign included, which points at each camera's
 extrinsic (or its image timestamps) rather than at SLF; it costs semantic
 lifting too. Until it is fixed, WATO's SLF car boxes are suspect; the WATO
 labels will say by how much.
+
+## SLF off by default (2026-12-23)
+
+A fit replaces Phase 3's box when it lowers the silhouette residual (1 − IoU
+of the box's outline and the mask, mean over the views) by 0.15. That asks
+which of two boxes explains the masks better, so a true box should pass it.
+On the labelled WATO chunk (28 s, 43 cars), SLF's own residual of:
+
+| boxes | median residual |
+|---|---|
+| Phase 3's | 0.358 |
+| hand-labelled | 0.382 |
+| hand-labelled, bottoms moved to the measured road | 0.398 |
+
+1 of the 42 labelled tracks SLF can view would pass the gain. A rounded box is
+not a car's outline (a mask is 0.88 of its box's width at the median), a
+mover's returns are about 27 ms older than its box's time, and some cameras
+are turned 0.25–1° from the LiDAR. Together these leave a floor well above the
+differences the gate is asked to judge.
+
+With SLF on and off, everything else the same (three WATO chunks with the
+detector's evidence, gap filling and mask ownership of #48 to #52; car, truck
+and bus on nuScenes; 95 % intervals over objects):
+
+| | fits kept | time, off → on | IoU ≥ 0.5, on → off | IoU ≥ 0.7, on → off |
+|---|---|---|---|---|
+| WATO, labels as drawn | 4 of 106 | 18 → 81 s | 74.2 → 74.3 (+0.1 [0, +0.3]) | 39.0 → 39.0 |
+| WATO, bottoms on the road | | | 78.1 → 78.1 (0 [0, +0.1]) | 48.3 → 48.3 (0 [0, +0.1]) |
+| nuScenes 0061 | 8 of 43 | 9 → 30 s | 43.7 → 43.4 (−0.4 [−1.3, 0]) | 11.5 → 11.5 |
+| nuScenes 1100 | 1 of 17 | 7 → 21 s | 19.2 → 19.2 | 3.0 → 3.0 |
+
+So SLF costs 14–21 s of GPU per chunk and changes no score by a decidable
+amount. It is off until **labelled boxes score clearly better than the current
+ones on whatever accepts a fit**: over objects, the 95 % interval of (current −
+labelled) residual above zero, with label heights checked against the road.
+Comparing the mask with a car's outline instead of a rounded box, at the time
+the returns were taken, is the place to start.

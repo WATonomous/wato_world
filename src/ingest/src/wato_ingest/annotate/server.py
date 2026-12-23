@@ -2,7 +2,8 @@
 
   GET  /                          the app (static/index.html)
   GET  /static/<file>             its scripts and styles
-  GET  /api/meta                  frames, cameras, classes, origin
+  GET  /api/meta                  frames, cameras, classes, origin, the served
+                                  data's version and the labels' clip
   GET  /api/labels                the label store, positions relative to origin
   POST /api/session               who you are, your role, a block of object ids
   POST /api/ids                   another block of object ids
@@ -12,12 +13,22 @@
   POST /api/claim {oids}          take unclaimed objects (store.set_owner)
   POST /api/release {oids}        give yours back
   POST /api/assign {oids, owner}  an admin gives objects to owner (null: nobody)
-  GET  /api/frame/<i>             the frame's camera images and their poses,
+  GET  /api/frame/<version>/<i>   the frame's camera images and their poses,
                                   detector boxes and fused proposals, and
                                   packed points (ChunkData.frame_bundle)
-  GET  /api/image/<i>/<cam_id>    one image file; ?w=<px> a scaled-down JPEG
+  GET  /api/image/<version>/<i>/<cam_id>
+                                  one image file; ?w=<px> a scaled-down JPEG
   POST /api/export                every chunk store → gt_boxes (export.py);
                                   only without a login
+
+The server is stopped and started on another chunk at the same address, so
+nothing a browser holds may be taken for the new chunk's. Browsers keep frames
+and images for a day, by address, and the address holds the data's version
+(ChunkData.version). Every request that reads or changes labels or hands out
+ids carries ?clip=<meta's clip>, which names that version and the label store:
+a page still open on another chunk, or on this one before a re-ingest or before
+its store was started again, gets 409 and changes nothing. Its frame and object
+ids mean something else here.
 
 JSON and points are gzipped for a browser that accepts it: the page is
 usually used through an SSH tunnel or from off the machine, where bytes are
@@ -47,7 +58,7 @@ from urllib.parse import parse_qs, urlparse
 
 from wato_ingest.annotate import export as label_export
 from wato_ingest.annotate import store as label_store
-from wato_ingest.annotate.chunk_data import ChunkData
+from wato_ingest.annotate.chunk_data import ChunkChangedError, ChunkData
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +70,12 @@ GZIP_MIN_BYTES = 1024
 ID_BLOCK = 32
 # Changes kept for /api/changes; a browser further behind reloads the store.
 KEEP_CHANGES = 5000
-_FRAME_ROUTE = re.compile(r"^/api/frame/(\d+)$")
-_IMAGE_ROUTE = re.compile(r"^/api/image/(\d+)/([A-Za-z0-9_.\-]+)$")
+_FRAME_ROUTE = re.compile(r"^/api/frame/([0-9a-f]+)/(\d+)$")
+_IMAGE_ROUTE = re.compile(r"^/api/image/([0-9a-f]+)/(\d+)/([A-Za-z0-9_.\-]+)$")
+
+
+class OtherClipError(RuntimeError):
+    """A request from a page that was opened on other data than is served."""
 
 
 class Annotator:
@@ -117,6 +132,23 @@ class Annotator:
                 f"{self.path}: the chunk's frames changed since its labels were "
                 "made (re-ingested or rerun lidar_preprocessing?); move the store "
                 "aside to start again"
+            )
+
+    @property
+    def clip(self) -> str:
+        """Names the data served and the label store its labels go to."""
+        return f"{self.data.version}-{self.store.get('created_ns')}"
+
+    def meta(self) -> dict:
+        return dict(self.data.meta(), clip=self.clip)
+
+    def check_clip(self, given: Optional[str], served: str) -> None:
+        if given != served:
+            raise OtherClipError(
+                f"The annotator now serves {self.data.bag_id} chunk "
+                f"{self.data.chunk_id}; this page was opened on another clip, or "
+                "on this one before its data or labels were replaced. Reload the "
+                "page. Edits it has not saved cannot go into these labels."
             )
 
     def actor(self, headers) -> Optional[label_store.Actor]:
@@ -234,7 +266,11 @@ def _handler(app: Annotator):
         def _error(self, status: int, msg: str) -> None:
             self._json({"error": msg}, status)
 
-        def _frame(self, i: str) -> Optional[int]:
+        def _check_clip(self, query: str) -> None:
+            app.check_clip(parse_qs(query).get("clip", [None])[0], app.clip)
+
+        def _frame(self, version: str, i: str) -> Optional[int]:
+            app.check_clip(version, app.data.version)
             k = int(i)
             if not 0 <= k < len(app.data.frames):
                 self._error(404, f"no frame {k}")
@@ -273,14 +309,16 @@ def _handler(app: Annotator):
                 elif path.startswith("/static/"):
                     self._static(path[len("/static/") :])
                 elif path == "/api/meta":
-                    self._json(app.data.meta())
+                    self._json(app.meta())
                 elif path == "/api/labels":
+                    self._check_clip(url.query)
                     self._json(app.labels())
                 elif path == "/api/changes":
+                    self._check_clip(url.query)
                     since = parse_qs(url.query).get("since", ["0"])[0]
                     self._json(app.changes(int(since)))
                 elif m := _FRAME_ROUTE.match(path):
-                    k = self._frame(m.group(1))
+                    k = self._frame(m.group(1), m.group(2))
                     if k is None:
                         return
                     self._send(
@@ -291,12 +329,12 @@ def _handler(app: Annotator):
                         compress=True,
                     )
                 elif m := _IMAGE_ROUTE.match(path):
-                    k = self._frame(m.group(1))
+                    k = self._frame(m.group(1), m.group(2))
                     if k is None:
                         return
-                    img = app.data.image_path(k, m.group(2))
+                    img = app.data.image_path(k, m.group(3))
                     if img is None or not os.path.isfile(img):
-                        self._error(404, f"no image {m.group(2)} in frame {k}")
+                        self._error(404, f"no image {m.group(3)} in frame {k}")
                         return
                     width = parse_qs(url.query).get("w")
                     if width:
@@ -308,6 +346,8 @@ def _handler(app: Annotator):
                         self._send(200, ctype, fh.read(), cache=True)
                 else:
                     self._error(404, f"no route {path}")
+            except (OtherClipError, ChunkChangedError) as exc:
+                self._error(409, str(exc))
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as exc:  # noqa: BLE001 — report to the page, keep serving
@@ -315,7 +355,8 @@ def _handler(app: Annotator):
                 self._error(500, repr(exc))
 
         def do_POST(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            url = urlparse(self.path)
+            path = url.path
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -324,6 +365,7 @@ def _handler(app: Annotator):
                     return
                 if not isinstance(body, dict):
                     raise label_store.StoreError("the body must be a JSON object")
+                self._check_clip(url.query)
                 if path == "/api/session":
                     self._json(app.session(actor))
                 elif path == "/api/ids":
@@ -364,6 +406,8 @@ def _handler(app: Annotator):
                 self._error(400, str(exc))
             except json.JSONDecodeError as exc:
                 self._error(400, f"malformed JSON: {exc}")
+            except (OtherClipError, ChunkChangedError) as exc:
+                self._error(409, str(exc))
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as exc:  # noqa: BLE001
