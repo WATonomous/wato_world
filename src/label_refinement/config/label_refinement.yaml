@@ -31,6 +31,7 @@ label_refinement:
   estimate:                      # in place of `moving`: one estimate per track, from every measurement
     enabled: false
     classes: [car, truck, bus]
+    outlines: true               # measure the masks' outlines too: whose error a disagreement is
     workers: null                # processes; null: half the cores
 
   slf:                           # a box shape fit per track to its masks and points

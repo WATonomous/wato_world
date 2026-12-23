@@ -20,6 +20,12 @@ whose error scale (Noise) they share:
   top, bottom    a source's top / bottom face; the ground measured under the
                  box is one more bottom
   yaw            the detector's heading, modulo pi
+  width          how far the box is from filling the object's outline in an
+                 image (outlines.py): from its left edge to its right, in
+                 metres at the object
+  bearing        how far the box's middle is from the outline's, across the
+                 view. Apart from width, since a camera's rotation error
+                 shifts an outline and doesn't widen it
   acc            constant velocity, its change a white-noise acceleration
                  (Bar-Shalom), so a gap of any length costs what it should
   slip           velocity across the heading: wheels don't go sideways. It
@@ -34,6 +40,10 @@ face is a first-order Gauss-Markov process along the track (its scale, and the
 time it is remembered over), and the residuals are its innovations, the
 measurement differencing of Bryson & Henrikson (1968): a source's level counts
 about once per correlation time, its changes from frame to frame fully.
+A car's corners are round and a box's aren't: seen from a corner, a box as long
+and as wide as the car sticks out of its outline. Outlines are therefore
+compared with the box with its corners rounded by its class's Noise.corner_m.
+
 Innovations are Student's t with NU degrees of freedom: a box that jumps onto
 a hedge or the next car is an outlier, not a pull.
 
@@ -45,8 +55,8 @@ tracks.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
 
 import numpy as np
 from scipy import sparse
@@ -57,7 +67,7 @@ _X, _Y, _PSI, _Z, _VX, _VY = range(6)
 _K = 6
 _DETECTOR, _RETURNS, _GROUND = range(3)
 
-MEASURED = ("seen", "end", "side", "top", "bottom", "yaw")
+MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
 MODEL = ("acc", "slip", "turn", "climb", "size")
 GROUPS = MEASURED + MODEL
 
@@ -72,11 +82,56 @@ class Noise:
     memory_s: dict[str, float]
     # "end" and "side": (a, b), n returns' extent there is off by exp(a) n^b.
     reach: dict[str, tuple[float, float]]
+    # The returns' scale on a seen face; sigma["seen"] is the detector's.
+    returns_seen: float
+    # The corner radius the outlines of each class show; a class without one
+    # has too few outlines to tell, and they aren't used.
+    corner_m: dict[str, float]
 
     def returns_scale(self, group: str, n: np.ndarray) -> np.ndarray:
-        """n returns' scale on an unseen face, never under the detector's."""
+        """n returns' scale on a face; an unseen one's never under the
+        detector's."""
+        if group == "seen":
+            return np.full(np.shape(n), self.returns_seen)
         a, b = self.reach[group]
         return np.maximum(np.exp(a) * np.maximum(n, 1.0) ** b, self.sigma[group])
+
+
+@dataclass(frozen=True)
+class Outlines:
+    """A track's outlines (outlines.Outline), V of them in frame order."""
+
+    frame: np.ndarray  # (V,) int
+    camera: np.ndarray  # (V,) int, which camera
+    dt: np.ndarray  # (V,)
+    origin: np.ndarray  # (V, 3)
+    normals: np.ndarray  # (V, 2, 3)
+
+    @classmethod
+    def none(cls) -> "Outlines":
+        z = np.zeros(0)
+        return cls(
+            z.astype(int), z.astype(int), z, np.zeros((0, 3)), np.zeros((0, 2, 3))
+        )
+
+    def past(self, xyz, velocity, psi, size, corner_m):
+        """How far a rounded box at each outline's frame sticks out past each
+        edge, (V, 2), and what along and across it each edge's normal is, (V,
+        2) each. xyz (V, 3) its bottom's middle, psi (V,) its heading."""
+        nx, ny, nz = np.moveaxis(self.normals, 2, 0)
+        c, s = np.cos(psi)[:, None], np.sin(psi)[:, None]
+        a, b = nx * c + ny * s, ny * c - nx * s
+        at = xyz - self.origin
+        at[:, :2] += velocity * self.dt[:, None]
+        flat = np.hypot(nx, ny)
+        h = (
+            np.einsum("vek,vk->ve", self.normals, at)
+            + np.abs(a) * (size[0] / 2 - corner_m)
+            + np.abs(b) * (size[1] / 2 - corner_m)
+            + flat * corner_m
+            + np.maximum(nz, 0) * size[2]
+        )
+        return h, a, b
 
 
 @dataclass(frozen=True)
@@ -94,6 +149,8 @@ class Track:
     ground_z: np.ndarray  # (N,) ground height, where measured under the box
     size_mean: np.ndarray  # (3,) the class's l, w, h
     slips: bool  # its velocity may cross its heading (a person's)
+    cls: str = ""
+    outlines: Outlines = field(default_factory=Outlines.none)
 
 
 @dataclass(frozen=True)
@@ -233,7 +290,13 @@ def residuals(
                     hidden, trk.n_returns[k]
                 )
             for q, (g, m) in enumerate((("seen", seen[k, f]), (hidden, ~seen[k, f]))):
-                by = per[m] if q else 1.0
+                by = (
+                    per[m]
+                    if q
+                    else noise.sigma["seen"] / noise.returns_seen
+                    if source == _RETURNS
+                    else 1.0
+                )
                 out.add(
                     g,
                     k[m],
@@ -287,6 +350,39 @@ def residuals(
     for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
         k = np.flatnonzero(np.isfinite(z))
         bottom(source, k, z[k])
+
+    corner = noise.corner_m.get(trk.cls)
+    o = trk.outlines
+    if corner is not None and len(o.frame):
+        k = o.frame
+        h, a, b = o.past(
+            Y[k][:, [_X, _Y, _Z]], Y[k][:, _VX : _VY + 1], Y[k, _PSI], s, corner
+        )
+        nx, ny, nz = np.moveaxis(o.normals, 2, 0)
+        turn = np.sign(a) * b * (s[0] / 2 - corner) - np.sign(b) * a * (
+            s[1] / 2 - corner
+        )
+        slope = {
+            (0, _X): nx,
+            (0, _Y): ny,
+            (0, _Z): nz,
+            (0, _PSI): turn,
+            (0, _VX): nx * o.dt[:, None],
+            (0, _VY): ny * o.dt[:, None],
+            0: np.abs(a) * s[0] / 2,
+            1: np.abs(b) * s[1] / 2,
+            2: np.maximum(nz, 0) * s[2],
+        }
+        for camera in np.unique(o.camera):
+            m = o.camera == camera
+            for g, w in (("width", (1.0, 1.0)), ("bearing", (-0.5, 0.5))):
+                out.add(
+                    g,
+                    k[m],
+                    h[m] @ w,
+                    {col: v[m] @ w for col, v in slope.items()},
+                    64 + int(camera),
+                )
 
     if not trk.slips:
         k = np.arange(n)
@@ -391,18 +487,20 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     return Solution(Y, np.exp(ls), seen, converged)
 
 
-def spread(trk: Track, sol: Solution, noise: Noise):
+def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROUPS):
     """(raw residuals, innovations, each innovation's variance under the
     estimate's own uncertainty, its robust weight): what noise.py re-measures
-    the scales from."""
+    the scales from. The variance, a solve per residual, is of `groups` only
+    (NaN elsewhere)."""
     raw = residuals(trk, sol.state, np.log(sol.size), sol.seen, noise)
     res = raw.innovations(trk.t, noise)
     w, _ = _weights(res, noise)
     H = _factor(res.J, w, 0.0)
-    var = np.empty(len(res.r))
-    for a in range(0, len(var), 512):
-        block = res.J[a : a + 512].toarray().T
-        var[a : a + 512] = np.einsum("ij,ij->j", block, H.solve(block))
+    var = np.full(len(res.r), np.nan)
+    wanted = np.flatnonzero(np.isin(res.group, [GROUPS.index(g) for g in groups]))
+    for at in np.split(wanted, range(512, len(wanted), 512)):
+        block = res.J[at].toarray().T
+        var[at] = np.einsum("ij,ij->j", block, H.solve(block))
     sigma = np.array([noise.sigma[g] for g in GROUPS])[res.group]
     robust = np.where(
         _IS_MEASURED[res.group], (NU + 1) / (NU + (res.r / sigma) ** 2), 1.0
