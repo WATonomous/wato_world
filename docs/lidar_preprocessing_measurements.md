@@ -137,7 +137,8 @@ Final labels on July 7's `0005`, vehicles, with this and the rider height
 ("Riders", `docs/proposal_generation_measurements.md`): no change. Found 88.7 →
 88.7, IoU ≥ 0.5 −0.1 [−0.4, +0.2], IoU ≥ 0.7 +0.2 [−0.6, +1.2] (95 % intervals
 paired by car); unmatched boxes 843 → 796. label_refinement seats a car on the
-grid over its whole track, so a few cells on a roof rarely decided a box.
+grid over its whole track, which is probably why a few raised cells mattered
+little.
 
 **Tried and dropped.** Keeping only returns within a kerb of the cell's lowest
 cut 9 % of the VLS-128's returns and lowered 1,554 good cells, because the
