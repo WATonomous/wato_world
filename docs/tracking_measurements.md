@@ -11,10 +11,8 @@ annotator's labels for July 7 chunk 0005 (555 instants, 6,021 boxes in
 `gt_boxes`, 2026-12-03), scores the class gate, gap filling and whole-track
 existence below ("Class gate", "Whole-track existence").
 
-The nuScenes numbers here from before 2026-12-24 were measured in a level world,
-without the car's roll and pitch (`docs/ingest_measurements.md`, "What nuScenes'
-`/odom` lacks"): the labels stood up to 2 m too high or low 30 m from the car, so
-overlap (IoU) and height errors read worse than they were.
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
 
 Paths under `data/artifacts/eval_runs/` name local, gitignored run
 directories that no longer exist; the text records what their scripts and

@@ -14,10 +14,8 @@ model can do; they are not held-out accuracy. The held-out mini scenes are
 0103 and 0916 (`mini_val`), not yet converted. WATO's only ground truth, the
 annotator's labels for July 7 chunk 0005, is not scored here yet.
 
-The nuScenes numbers here from before 2026-12-24 were measured in a level world,
-without the car's roll and pitch (`docs/ingest_measurements.md`, "What nuScenes'
-`/odom` lacks"): the labels stood up to 2 m too high or low 30 m from the car, so
-overlap (IoU) and height errors read worse than they were.
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
 
 ## The box conventions, against nuScenes ground truth
 
