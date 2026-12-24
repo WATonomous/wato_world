@@ -23,13 +23,13 @@ no `infrastructure`, carla or simulation profiles; config is per component at
 
 ## What this repo is
 
-Offline batch 3D auto-labeling for WATonomous: ten components, one Docker
+Offline batch 3D auto-labeling for WATonomous: eight components, one Docker
 image each, communicating only through files under `data/artifacts/`
 (Parquet / JSON / PNG / NPZ). No runtime messaging, no database.
 
 ```
 ingest → lidar_preprocessing → perception_2d → semantic_lifting →
-proposal_generation → tracking → label_refinement / open_vocab_discovery → student_training
+proposal_generation → tracking → label_refinement
          lidar_preprocessing → detection_3d ↗ (BEVFusion boxes into proposal_generation)
 ```
 
@@ -56,9 +56,8 @@ the ground, with noise measured from how they disagree; then SLF's box shape and
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
-pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
-NotImplementedError. Each implemented component's README is its
-reference.
+pedestrians keep proposal_generation's class-mean boxes). Each component's
+README is its reference.
 Measurements behind defaults are in `docs/*_measurements.md`; which recordings
 are usable is `docs/drive_bag_survey.md`. Scoring against ground truth: get
 it into `gt_boxes` (nuScenes annotations from a converted bag or SUSTechPOINTS
@@ -189,6 +188,9 @@ doesn't load; the trim-bag end-to-end test skips).
   verdicts. frame_index stores no pose; projecting into an image uses
   `FrameIndex`'s `CameraFrame.world_T_ego`, looked up at the image's time, not
   the sweep's (up to 44 ms apart on WATO, 120 ms on nuScenes).
+  When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
+  every component. nuScenes' points are already at their sweep's stamp
+  (`points_at_stamp`), so that profile places them all by the stamp's pose.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be
@@ -229,7 +231,11 @@ doesn't load; the trim-bag end-to-end test skips).
   track's own bottoms; proposal_generation still reads the filled grid.
 - **Lifted instances are chunk-local merged masklets.** `tracking` (the owner
   of cross-camera identity) runs after semantic_lifting, so lifting merges one
-  object's per-camera masklets itself from the LiDAR points they both claim;
+  object's per-camera masklets itself from the LiDAR points they both claim, and
+  one a camera tracks twice from masks that match (`duplicates.py`: the second
+  mask is dropped in that image). Class is an opinion the instance's masks vote
+  on: classes of one kind merge (`wato_common.geometry.objects.CLASS_GROUP`, the
+  one table of kinds), kinds never do, so a rider and the bicycle stay two;
   `lifted_labels` name the instance by its smallest masklet_id and
   `lifted_instances.parquet` lists its masklets and cameras.
   Perception saves independent overlapping masks (`mask_semantics: independent`).
@@ -264,6 +270,9 @@ doesn't load; the trim-bag end-to-end test skips).
   detector scores never promote their strength. Detector + lift is one
   camera evidence family. The WATO profile enables this supplemental
   policy; older geometry-replacement measurements describe a different policy.
+  A class-less lidar_mos box and a lifted box that share too few points to pair
+  are joined when one detector box of the lifted box's kind holds more than half
+  of each one's points (`fusion._joined_by_detector`).
   A lifted or pair box of a car, truck or bus is fit by Zhang et al.'s
   L-shape closeness criterion as Autoware implements it (`box_fit`,
   `fit_bev_box(..., "closeness")`; label_refinement's parked pool too), any
@@ -555,9 +564,7 @@ labels aren't comparable.
 | Upstream bases | `docker/base/inject_*.Dockerfile` | `ubuntu` / `nvcr.io` by digest, `ARG UV_VERSION` |
 | `mcap` CLI | `docker/ingest.Dockerfile` | `ARG MCAP_CLI_VERSION` + `MCAP_CLI_SHA256` |
 
-Unpinned: the other two Dockerfiles, both stubs (mutable `base:<tag>`, no
-lockfile, no `WATO_BASE_IMAGE`, no manifest) — pin each when it stops being
-one; and ingest's ROS 2 Jazzy apt packages (no apt lockfile;
+Unpinned: ingest's ROS 2 Jazzy apt packages (no apt lockfile;
 noted in `docker/requirements/ingest.txt`).
 
 **Lockfiles are generated.** Change the intent in the component Dockerfile,

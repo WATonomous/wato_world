@@ -1,9 +1,7 @@
-"""Pure-Python parity kernel for the Numba DDA.
+"""Pure-Python reference of the sharded Numba DDA, too slow for real chunks.
 
-Used ONLY by the parity test in tests/test_ray_traversal.py. Never imported
-by dispatch.py at runtime — the Python path is too slow for real chunks.
-Kept as a readable reference for the DDA arithmetic; the parity test holds
-the Numba kernel to its semantics.
+A readable version of the DDA arithmetic; the parity tests hold
+ShardedLogOdds to it bit for bit.
 """
 
 from __future__ import annotations
@@ -12,7 +10,11 @@ import math
 
 import numpy as np
 
-from ._keys import AXIS_RANGE, SHIFT_X, SHIFT_Y
+from wato_lidar_preprocessing.ray_traversal._keys import (
+    AXIS_RANGE,
+    SHIFT_X,
+    SHIFT_Y,
+)
 
 
 def _update_sweep_python(
@@ -35,11 +37,12 @@ def _update_sweep_python(
     grazing_cos: float = 0.0,
     shield: set | None = None,
 ) -> None:
-    """Reference DDA — same arithmetic as _update_sweep_numba in pure Python.
+    """One sweep's rays into the grid — same arithmetic as trace_frame_shard.
 
     nx/ny/nz are per-voxel surface-normal lookups (occupied voxels only);
     when present, a through-ray grazing an occupied voxel (|ray·n| <
-    grazing_cos) does not carve it. Pass None to disable the gate.
+    grazing_cos) does not carve it. Pass None to disable the gate. Their
+    values are Python floats: np.float32 ones would make |ray·n| a float32.
     `shield` holds voxel keys the ray must not carve (the frame's hits and
     their neighbours); None or empty disables it.
     """

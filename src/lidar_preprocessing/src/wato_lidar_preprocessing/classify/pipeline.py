@@ -63,7 +63,6 @@ log = logging.getLogger(__name__)
 class ClassifyResult:
     n_static: int
     n_dynamic: int
-    static_map_path: str
     n_cluster_dropped: int = 0
     n_persistence_dropped: int = 0
     cache_auto_disabled: bool = False
@@ -92,7 +91,7 @@ def _write_empty_outputs(
         xyz=np.empty((0, 3), dtype=np.float64),
         sweep_id=np.empty(0, dtype=np.int32),
     )
-    return ClassifyResult(0, 0, out_uri)
+    return ClassifyResult(0, 0)
 
 
 def _estimate_pose_sigma_m(bag_id: str, chunk_id: str, floor_m: float) -> float:
@@ -403,7 +402,6 @@ def process_chunk(
     return ClassifyResult(
         n_static=total_static,
         n_dynamic=total_dynamic,
-        static_map_path=out_uri,
         n_cluster_dropped=n_cluster_dropped,
         n_persistence_dropped=n_persistence_dropped,
         cache_auto_disabled=cache_auto_disabled,

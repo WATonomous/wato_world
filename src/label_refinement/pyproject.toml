@@ -1,7 +1,7 @@
 [project]
 name = "wato-world-label-refinement"
 version = "0.1.0"
-description = "Track-centric label refinement with multimodal LabelFormer."
+description = "Per-track refinement of tracking's boxes: sizes, paths, optional SLF shapes."
 requires-python = ">=3.11"
 dependencies = [
     "wato-world-common",

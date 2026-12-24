@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from wato_perception_2d.config import (
@@ -53,3 +54,30 @@ def test_mask_backend_is_explicit_and_validated():
     assert SegmentationConfig(backend="sam2").backend == "sam2"
     with pytest.raises(ValidationError):
         SegmentationConfig(backend="dam4san")
+
+
+@pytest.mark.parametrize(
+    "path", sorted(CONFIG_DIR.glob("*.yaml")), ids=lambda p: p.name
+)
+def test_shipped_configs_load(path):
+    load_config(str(path))
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        None,
+        "discovery",
+        "detection",
+        "segmentation",
+        "tracking",
+        "depth",
+        "embeddings",
+    ],
+)
+def test_a_misspelled_setting_stops_with_its_name(tmp_path, block):
+    setting = {"modle": 1}
+    path = tmp_path / "perception_2d.yaml"
+    path.write_text(yaml.safe_dump({block: setting} if block else setting))
+    with pytest.raises(ValidationError, match="modle"):
+        load_config(str(path))

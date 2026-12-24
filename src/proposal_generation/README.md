@@ -154,7 +154,12 @@ corner sweeps):
   a box fit to both point sets (the class's box fit), with the lifted class, unless that box is too
   big for the class (size gate): then they are no pair, and the greedy match
   may pair them otherwise. A pedestrian or bicycle pair's box is extended to
-  its class mean, as its lifted box was. Every other box is
+  its class mean, as its lifted box was. Of the boxes left over, a class-less
+  lidar_mos box and a lifted box are one object too when one detector box of
+  the lifted box's kind (car / truck / bus are one) holds more than half of
+  each one's points: LiDAR can see a car's side move while the mask covers its
+  bonnet. A person beside the car isn't pulled in by the few points the
+  detector's box reaches. Every other box is
   fused on its own, class-less if it has none, so each object either source
   found has one fused row. A fusion_detector box then joins the object it
   shares the most points with by the same rule, one to one. The matched

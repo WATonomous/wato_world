@@ -21,8 +21,6 @@ ALL_MODULES=(
     proposal_generation
     tracking
     label_refinement
-    open_vocab_discovery
-    student_training
 )
 
 is_module() {

@@ -68,11 +68,6 @@ def make_se3(
     return T
 
 
-def split_se3(T: np.ndarray) -> tuple[np.ndarray, tuple[float, float, float, float]]:
-    """Inverse of make_se3.  Returns (translation, (qx, qy, qz, qw))."""
-    return T[:3, 3].copy(), matrix_to_quat(T[:3, :3])
-
-
 def invert_se3(T: np.ndarray) -> np.ndarray:
     """Invert a rigid transform without going through np.linalg.inv."""
     inv = np.eye(4, dtype=T.dtype)
@@ -85,7 +80,3 @@ def invert_se3(T: np.ndarray) -> np.ndarray:
 def flatten_se3(T: np.ndarray) -> list[float]:
     """Row-major flatten for parquet storage."""
     return T.flatten().tolist()
-
-
-def unflatten_se3(flat: list[float]) -> np.ndarray:
-    return np.asarray(flat, dtype=np.float64).reshape(4, 4)

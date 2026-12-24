@@ -1,6 +1,7 @@
 """Semantic lifting pipeline orchestrator.
 
-Per chunk, sweeps in time order:
+Per chunk, first find the masks that repeat another mask of their camera's
+image (duplicates.py); lifting leaves them out. Then, sweeps in time order:
   Pass 1 — for each sweep, for each camera frame ingest paired with it
   (frame_index):
     a. Skip the frame when its time has no trusted pose, it has no masklets,
@@ -16,8 +17,9 @@ Per chunk, sweeps in time order:
     e. Each visible point retains all claiming masklets, weighted by det_score.
     f. Each mask's 2D box frustum: every non-ground point in its bounding
        rectangle, visible or not, for proposal_generation's LiDAR verification.
-  Then merge one object's masklets across cameras into one instance, from the
-  points they both claim (instances.py).
+  Then merge one object's masklets into one instance, across cameras from the
+  points they both claim and within one from masks that match, and vote its
+  class (instances.py).
   Pass 2 — preserve competing point-instance claims and each supported
   instance's frustum in lifted_candidates,
   and write a provisional unique-label view in lifted_labels (voting.py).
@@ -36,7 +38,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from typing import Optional
+from typing import Mapping, Optional
 
 import numpy as np
 
@@ -69,8 +71,13 @@ from wato_common.artifacts.lidar_sweeps import ProcessedSweeps, WorldSweep
 from wato_common.artifacts.masklets import MaskletIndex, MaskletRecord
 from wato_common.schemas import ProcessedSweepMeta
 from wato_semantic_lifting.config import ComponentConfig
-from wato_semantic_lifting.frames import FrameCache
-from wato_semantic_lifting.instances import CoClaims, merge_masklets
+from wato_semantic_lifting.duplicates import find_duplicates
+from wato_semantic_lifting.frames import FrameCache, ImageMasks
+from wato_semantic_lifting.instances import (
+    CoClaims,
+    instance_class,
+    merge_masklets,
+)
 from wato_semantic_lifting.io import load_chunks
 from wato_semantic_lifting.projection import (
     compute_cam_T_world,
@@ -121,18 +128,19 @@ class _ChunkLifter:
         bag_id: str,
         chunk_id: str,
         calibration: Calibration,
-        masklets: MaskletIndex,
+        records: list[MaskletRecord],
+        masks: Mapping[tuple[str, int], ImageMasks],
     ):
         self.cfg = cfg
         self.calibration = calibration
         self.cam_index = {c: i for i, c in enumerate(sorted(calibration.cameras))}
         self.vote_score = np.array(
-            [max(r.det_score, _MIN_VOTE_SCORE) for r in masklets.records], np.float64
+            [max(r.det_score, _MIN_VOTE_SCORE) for r in records], np.float64
         )
         self.frames = FrameCache(
             bag_id,
             chunk_id,
-            masklets,
+            masks,
             neighborhood=cfg.visibility.neighborhood,
             max_frames=_FRAMES_CACHED_PER_CAMERA * max(1, len(self.cam_index)),
         )
@@ -256,6 +264,7 @@ def _write_sweep_labels(
 def _instances_table(
     records: list[MaskletRecord],
     label_instance: np.ndarray,
+    voted: list[str],
     per_sweep: list[Candidates],
 ) -> list[lifted_labels.LiftedInstance]:
     """Every candidate-supported instance, including provisional-label losers.
@@ -274,7 +283,7 @@ def _instances_table(
     return [
         lifted_labels.LiftedInstance(
             instance_id=records[inst].masklet_id,
-            cls=records[inst].cls,
+            cls=voted[inst],
             masklet_ids=tuple(records[m].masklet_id for m in members[inst]),
             cam_ids=tuple(records[m].cam_id for m in members[inst]),
             n_points_labeled=n_points[inst],
@@ -322,7 +331,10 @@ def _process_chunk(
     frame_index = FrameIndex.load(bag_id, chunk_id)
     masklets = MaskletIndex.load(bag_id, chunk_id)
     _require_depth(bag_id, chunk_id, masklets.records)
-    lifter = _ChunkLifter(cfg, bag_id, chunk_id, calibration, masklets)
+    duplicates = find_duplicates(masklets)
+    lifter = _ChunkLifter(
+        cfg, bag_id, chunk_id, calibration, masklets.records, duplicates.masks
+    )
 
     # Pass 1: every sweep's votes, and which masklets claim the same points.
     co_claims = CoClaims()
@@ -337,13 +349,16 @@ def _process_chunk(
     label_instance = merge_masklets(
         records,
         co_claims,
+        duplicates.pairs,
         min_shared_points=cfg.instances.min_shared_points,
         min_shared_fraction=cfg.instances.min_shared_fraction,
         max_separation_m=cfg.instances.max_separation_m,
     )
-    classes = np.array(sorted({r.cls for r in records}), dtype=np.str_)
+    # A masklet votes for its instance's class: its own is one opinion on it.
+    voted = instance_class(records, label_instance)
+    classes = np.array(sorted(set(voted)), dtype=np.str_)
     cls_index = {c: i for i, c in enumerate(classes.tolist())}
-    label_cls = np.array([cls_index[r.cls] for r in records], np.int64)
+    label_cls = np.array([cls_index[c] for c in voted], np.int64)
     instance_ids = np.array([r.masklet_id for r in records], dtype=np.str_)
 
     # Pass 2: resolve and write. Candidates first, for every sweep: the
@@ -392,13 +407,14 @@ def _process_chunk(
                 n_cameras_used=sv.n_cameras_used,
             )
         )
-    instances = _instances_table(records, label_instance, per_sweep_candidates)
+    instances = _instances_table(records, label_instance, voted, per_sweep_candidates)
     lifted_labels.write_instances(bag_id, chunk_id, instances)
     lifted_labels.write_stats(bag_id, chunk_id, stats_rows)
     log.info(
         "semantic_lifting: chunk %s done — %d sweeps, %d labeled points, "
         "%d instances (%d spanning cameras), %d candidate and %d frustum pairs, "
-        "%d frames with masklets but no depth",
+        "%d frames with masklets but no depth, %d of %d masks left out as a "
+        "second one on their object",
         chunk_id,
         len(stats_rows),
         sum(r.point_idx.size for r in per_sweep),
@@ -407,6 +423,8 @@ def _process_chunk(
         sum(c.point_idx.size for c in per_sweep_candidates),
         n_frustum,
         lifter.frames.n_no_depth,
+        sum(map(len, duplicates.dropped.values())),
+        sum(len(r.frames_present) for r in records),
     )
 
 

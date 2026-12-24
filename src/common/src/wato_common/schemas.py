@@ -493,9 +493,6 @@ class MaskletRow(BaseModel):
     score: float
     frames_present: str  # JSON list[int] — camera_seq values where mask is present
     mask_path: str  # path to directory of per-frame mask PNG files
-    # Unused: rows written before masklet_embeddings.npz name a per-masklet
-    # mean embedding here; nothing reads it.
-    dino_feature_path: Optional[str] = None
     # detector + SAM2 fields
     raw_phrase: str = ""  # raw detector label before canonicalisation
     det_score: float = 0.0  # detector (× SAM2 mask) confidence
@@ -515,54 +512,12 @@ MASKLET_SCHEMA = pa.schema(
         pa.field("score", pa.float64()),
         pa.field("frames_present", pa.string()),
         pa.field("mask_path", pa.string()),
-        pa.field("dino_feature_path", pa.string()),
         pa.field("raw_phrase", pa.string()),
         pa.field("det_score", pa.float64()),
         pa.field("discovery_score", pa.float64()),
         pa.field("centroid_depth_m", pa.float64()),
         pa.field("tracker_backend", pa.string()),
         pa.field("mask_semantics", pa.string()),
-    ]
-)
-
-
-# ---------------------------------------------------------------------------
-# perception_2d — metric depth (Depth Anything V2 disparity fit to LiDAR).
-# ---------------------------------------------------------------------------
-
-
-class DepthFrameRow(BaseModel):
-    """Per-frame metadata for the depth_2d artifact (the actual arrays live in npz).
-
-    fit_status: 0=ok, 1=fell back to a prior frame's fit, 2=fit failed entirely.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    bag_id: str
-    chunk_id: str
-    cam_id: str
-    frame_seq: int
-    disp_scale: float  # 1 / d_lidar = disp_scale * disparity + disp_shift
-    disp_shift: float
-    n_anchors: int  # (d_lidar, disparity) pairs before RANSAC
-    n_inliers: int  # RANSAC inliers
-    rmse_inliers_m: float
-    fit_status: int
-
-
-DEPTH_FRAME_SCHEMA = pa.schema(
-    [
-        pa.field("bag_id", pa.string()),
-        pa.field("chunk_id", pa.string()),
-        pa.field("cam_id", pa.string()),
-        pa.field("frame_seq", pa.int64()),
-        pa.field("disp_scale", pa.float64()),
-        pa.field("disp_shift", pa.float64()),
-        pa.field("n_anchors", pa.int64()),
-        pa.field("n_inliers", pa.int64()),
-        pa.field("rmse_inliers_m", pa.float64()),
-        pa.field("fit_status", pa.int32()),
     ]
 )
 
@@ -999,7 +954,6 @@ class TrackRow(DetectorColumns):
     confident: bool
     supporting_cam_ids: str = "[]"  # JSON list[str]
     supporting_masklet_ids: str = "[]"  # JSON list[str]
-    dino_feature_path: Optional[str] = None
 
 
 TRACK_SCHEMA = pa.schema(
@@ -1023,7 +977,6 @@ TRACK_SCHEMA = pa.schema(
         pa.field("confident", pa.bool_()),
         pa.field("supporting_cam_ids", pa.string()),
         pa.field("supporting_masklet_ids", pa.string()),
-        pa.field("dino_feature_path", pa.string()),
         *_DETECTOR_FIELDS,
     ]
 )

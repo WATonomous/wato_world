@@ -12,7 +12,9 @@ visibility:
                                  # windows reject far cars standing behind others
 
 # Cross-camera instances (instances.py): two masklets from different cameras,
-# one class, merge when they claim the same visible points.
+# of one kind (car / truck / bus are one), merge when they claim the same
+# visible points. Two on one object in one camera merge by their masks
+# (duplicates.py), which has no setting.
 instances:
   min_shared_points: 20      # over the chunk
   min_shared_fraction: 0.3   # of the smaller masklet's claims where they overlap:

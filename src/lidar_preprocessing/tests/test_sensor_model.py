@@ -33,7 +33,6 @@ def test_profile_datasheet_fields_are_physical(profile):
     assert sm.beam_divergence_rad > 0
     assert sm.max_range_m > 0
     assert sm.sweep_duration_ms > 0
-    assert sm.intensity_scale > 0
     assert sm.rotation_dir in ("cw", "ccw")
 
 

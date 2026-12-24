@@ -64,8 +64,3 @@ def register(
         json.dump(meta.model_dump(), fh, indent=2)
 
     return meta
-
-
-def load_meta(bag_id: str) -> BagMeta:
-    with open(local_path(bag_meta_path(bag_id)), "r", encoding="utf-8") as fh:
-        return BagMeta.model_validate(json.load(fh))
