@@ -1,11 +1,12 @@
-"""ShardedLogOdds against the typed-dict kernel: bit-identical grids.
+"""ShardedLogOdds against the readable Python kernel: bit-identical grids.
 
 The sharded grid splits voxels over threads by key and keeps each voxel's
-updates in the single-threaded order, so its log-odds (float32), observation
-and hit counts must equal update_sweep_log_odds' exactly, whatever the shard
-count, with every gate on: range weighting, the carve margin, over-length
-rays, ground endpoints, the frame's hit shield, the incidence gate and the
-two-pass global-map boost.
+updates in the single-threaded order, and both do the same float64 arithmetic,
+rounded to float32 at the same steps. So its log-odds, observation and hit
+counts must equal _update_sweep_python's exactly, whatever the shard count,
+with every gate on: range weighting, the carve margin, over-length rays, ground
+endpoints, the frame's hit shield, the incidence gate and the two-pass
+global-map boost.
 """
 
 from __future__ import annotations
@@ -17,16 +18,12 @@ from wato_lidar_preprocessing.ray_traversal import (
     _NUMBA_AVAILABLE,
     ShardedLogOdds,
     accumulate_cov,
-    apply_global_map_boost,
-    build_hit_shield,
     compute_normal_table,
-    compute_normals,
-    extract_log_odds_arrays,
     make_cov_dicts,
-    make_log_odds_dicts,
-    update_sweep_log_odds,
 )
 from wato_lidar_preprocessing.ray_traversal._keys import SHIFT_X, SHIFT_Y
+
+from ._python_kernel import _update_sweep_python
 
 requires_numba = pytest.mark.skipif(not _NUMBA_AVAILABLE, reason="numba unavailable")
 
@@ -72,17 +69,26 @@ def _scene(seed: int):
     return frames
 
 
-def _reference(frames, chunk_origin, voxel_size, normals, boost):
-    lo, n_obs, n_hits = make_log_odds_dicts()
+def _normals(table) -> list[dict[int, float]]:
+    """The normal table as the reference's (nx, ny, nz) lookups."""
+    keys, *normals = table
+    used = keys >= 0
+    return [dict(zip(keys[used].tolist(), n[used].tolist())) for n in normals]
+
+
+def _reference(frames, chunk_origin, voxel_size, table, boost):
+    nx, ny, nz = _normals(table)
+    lo, n_obs, n_hits = {}, {}, {}
+    neighbours = np.stack(np.meshgrid(*[[-1, 0, 1]] * 3), -1).reshape(-1, 3) @ _PACK
     for sweeps in frames:
         hits = np.unique(
             np.concatenate(
                 [_keys(x[~g], chunk_origin, voxel_size) for _, x, g in sweeps]
             )
         )
-        shield = build_hit_shield(hits)
+        shield = set((hits[:, None] + neighbours).ravel().tolist())
         for origin, xyz, g in sweeps:
-            update_sweep_log_odds(
+            _update_sweep_python(
                 origin,
                 xyz,
                 g,
@@ -91,14 +97,26 @@ def _reference(frames, chunk_origin, voxel_size, normals, boost):
                 log_odds=lo,
                 n_obs=n_obs,
                 n_hits=n_hits,
-                normal_dicts=normals,
+                nx=nx,
+                ny=ny,
+                nz=nz,
                 grazing_cos=0.86,
                 shield=shield,
                 **_MODEL,
             )
     if boost is not None:
-        apply_global_map_boost(*boost, 1.5, lo)
-    return extract_log_odds_arrays(lo, n_obs, n_hits)
+        best: dict[int, float] = {}
+        for k, r_star in zip(*(b.tolist() for b in boost)):
+            best[k] = max(best.get(k, 0.0), r_star)
+        for k, r_star in best.items():
+            lo[k] = np.float32(lo.get(k, 0.0)) + np.float32(1.5 * r_star)
+    keys = sorted(lo)
+    return (
+        np.array(keys, np.int64),
+        np.array([lo[k] for k in keys], np.float32),
+        np.array([n_obs.get(k, 0) for k in keys], np.int32),
+        np.array([n_hits.get(k, 0) for k in keys], np.int32),
+    )
 
 
 def _sharded(frames, chunk_origin, voxel_size, table, boost, n_shards):
@@ -135,7 +153,7 @@ def _sharded(frames, chunk_origin, voxel_size, table, boost, n_shards):
 @requires_numba
 @pytest.mark.parametrize("seed", range(3))
 @pytest.mark.parametrize("n_shards", [1, 3, 8])
-def test_sharded_grid_is_bit_identical_to_the_dict_kernel(seed, n_shards):
+def test_sharded_grid_is_bit_identical_to_the_python_kernel(seed, n_shards):
     voxel_size = 0.25
     chunk_origin = np.array([-8.0, -8.0, -2.0])
     frames = _scene(seed)
@@ -144,9 +162,8 @@ def test_sharded_grid_is_bit_identical_to_the_dict_kernel(seed, n_shards):
     for sweeps in frames:
         for _, xyz, g in sweeps:
             accumulate_cov(xyz, g, chunk_origin, voxel_size, cov)
-    normals = compute_normals(cov, min_pts=3)
     table = compute_normal_table(cov, min_pts=3)
-    assert len(normals[0]) > 0  # the wall's voxels: the incidence gate is live
+    assert len(_normals(table)[0]) > 0  # the wall's voxels: the incidence gate is live
 
     rng = np.random.default_rng(100 + seed)
     some = np.concatenate([x for _, x, _ in frames[0]])[::7]
@@ -155,7 +172,7 @@ def test_sharded_grid_is_bit_identical_to_the_dict_kernel(seed, n_shards):
         rng.uniform(0.1, 1.0, len(some)).astype(np.float32),
     )
 
-    expected = _reference(frames, chunk_origin, voxel_size, normals, boost)
+    expected = _reference(frames, chunk_origin, voxel_size, table, boost)
     got = _sharded(frames, chunk_origin, voxel_size, table, boost, n_shards)
     for e, g in zip(expected, got):
         assert e.dtype == g.dtype
@@ -173,13 +190,13 @@ def test_sharded_grid_grows_past_its_initial_tables():
         [(_OFF_GRID, rng.uniform(-5, 5, (2000, 3)), np.zeros(2000, bool))]
         for _ in range(3)
     ]
-    empty_normals = compute_normals(make_cov_dicts())
-    expected = _reference(frames, chunk_origin, voxel_size, empty_normals, None)
+    no_normals = compute_normal_table(make_cov_dicts())
+    expected = _reference(frames, chunk_origin, voxel_size, no_normals, None)
     got = _sharded(
         frames,
         chunk_origin,
         voxel_size,
-        compute_normal_table(make_cov_dicts()),
+        no_normals,
         None,
         2,
     )

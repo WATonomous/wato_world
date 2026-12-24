@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from wato_common.artifacts.calibration import CameraCalibration
-from wato_common.geometry import CameraModel, lift_pixel_to_world, project_points
+from wato_common.geometry import CameraModel, invert_se3, project_points
 
 
 K = np.array([[700.0, 43.0, 320.0], [0.0, 900.0, 240.0], [0.0, 0.0, 1.0]])
@@ -79,15 +79,17 @@ def test_fisheye_zero_polynomial_is_still_equidistant_not_pinhole():
     np.testing.assert_allclose(model.unproject(uv), [[1, 0, 1]])
 
 
-def test_shared_pixel_lifting_inverts_skew_and_world_extrinsics():
+def test_projection_and_unprojection_agree_through_skew_and_world_extrinsics():
     transform = np.eye(4)
     transform[:3, :3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     transform[:3, 3] = [4, -2, 1]
     optical = np.array([1.2, -0.7, 5.0])
     h = K @ optical
     pixel = h[:2] / h[2]
-    world = lift_pixel_to_world(*pixel, optical[2], K, transform, np.eye(4))
-    np.testing.assert_allclose(world, (transform @ np.r_[optical, 1])[:3])
+    world = (transform @ np.r_[optical, 1])[:3]
+    uv, _ = project_points(world[None], K, invert_se3(transform))
+    np.testing.assert_allclose(uv, [pixel])
+    np.testing.assert_allclose(CameraModel(K).unproject(uv, optical[2]), [optical])
 
 
 def test_rectified_model_uses_image_intrinsics_not_raw_camera_info():

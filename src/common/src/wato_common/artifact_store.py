@@ -232,11 +232,6 @@ def ego_mask_dir(bag_id: str) -> str:
     return _join(bag_root(bag_id), "ego_mask")
 
 
-def depth_stats_path(bag_id: str, chunk_id: str) -> str:
-    """Parquet of DepthFrameRow rows — one per (cam, frame). Not written yet."""
-    return _join(chunk_root(bag_id, chunk_id), "depth_stats.parquet")
-
-
 # ---------------------------------------------------------------------------
 # detection_3d artifacts (format: wato_common.artifacts.detections_3d).
 # ---------------------------------------------------------------------------

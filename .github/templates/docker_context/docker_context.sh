@@ -21,8 +21,6 @@ ALL_MODULES=(
     proposal_generation
     tracking
     label_refinement
-    open_vocab_discovery
-    student_training
 )
 
 module_json() {
@@ -83,20 +81,6 @@ module_json() {
                 --arg dockerfile "docker/label_refinement.Dockerfile" \
                 --arg pkg "wato_label_refinement" \
                 --arg dir "label_refinement" \
-                '{module:$module,dockerfile:$dockerfile,pkg:$pkg,dir:$dir}'
-            ;;
-        open_vocab_discovery)
-            jq -nc --arg module "${module}" \
-                --arg dockerfile "docker/open_vocab_discovery.Dockerfile" \
-                --arg pkg "wato_open_vocab_discovery" \
-                --arg dir "open_vocab_discovery" \
-                '{module:$module,dockerfile:$dockerfile,pkg:$pkg,dir:$dir}'
-            ;;
-        student_training)
-            jq -nc --arg module "${module}" \
-                --arg dockerfile "docker/student_training.Dockerfile" \
-                --arg pkg "wato_student_training" \
-                --arg dir "student_training" \
                 '{module:$module,dockerfile:$dockerfile,pkg:$pkg,dir:$dir}'
             ;;
         *)

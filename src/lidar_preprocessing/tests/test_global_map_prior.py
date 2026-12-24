@@ -3,8 +3,8 @@
 Covers:
   * GlobalMapPrior.query_sweep returns the expected (map_hit, r_star) for
     empty maps and for synthetic 3-point maps with known sweep matches.
-  * _apply_global_map_boost only mutates log_odds_dict — never n_hits_dict
-    or n_obs_dict (the prior must not bypass the has_hits gate).
+  * ShardedLogOdds.apply_global_map_boost only changes log-odds — never
+    n_hits or n_obs (the prior must not bypass the has_hits gate).
   * Running the log-odds pass with a prior produces strictly higher log-odds
     on map-matched voxels, with identical n_hits to the no-prior run.
 """
@@ -28,8 +28,9 @@ from wato_lidar_preprocessing.classify.io_helpers import origin_from_index
 from wato_lidar_preprocessing.classify.log_odds import build_log_odds_grid
 from wato_lidar_preprocessing.config import ComponentConfig
 from wato_lidar_preprocessing.ray_traversal import (
-    apply_global_map_boost,
-    make_log_odds_dicts,
+    ShardedLogOdds,
+    compute_normal_table,
+    make_cov_dicts,
 )
 from wato_lidar_preprocessing.voxel import voxel_indices
 
@@ -164,23 +165,45 @@ def test_sensor_model_range_weight_attenuates_past_crossover():
 # ---------------------------------------------------------------------------
 
 
+def _grid_with_one_hit(l_occ: float) -> ShardedLogOdds:
+    """A grid whose only voxel is 42 = (0, 0, 42): l_occ, one hit."""
+    grid = ShardedLogOdds(2)
+    grid.trace_frame(
+        [np.array([0.4, 0.5, 42.5])],
+        [np.array([[0.5, 0.5, 42.5]])],
+        [None],
+        np.empty(0, np.int64),
+        np.zeros(3),
+        voxel_size=1.0,
+        margin_m=0.5,
+        max_length_m=50.0,
+        l_occ=l_occ,
+        l_free=0.4,
+        d_star=1e12,
+        normal_table=compute_normal_table(make_cov_dicts()),
+        grazing_cos=0.0,
+    )
+    return grid
+
+
 def test_apply_global_map_boost_injects_log_odds_only():
-    """Boost adds to log_odds.  n_obs / n_hits dicts must NOT be touched.
+    """Boost adds to log_odds.  n_obs / n_hits must NOT be touched.
 
     Bypassing n_hits via a synthetic prior would let voxels the current chunk
     never observed pass the has_hits gate in classify_from_log_odds — the prior
     is allowed to nudge p_occ up, but real sweep returns must back the
     voxel before it can become static.
     """
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     # Pre-seed a voxel so we can verify additive (not overwrite) behaviour.
-    log_odds[42] = np.float32(0.2)
+    grid = _grid_with_one_hit(l_occ=0.2)
 
     hit_keys = np.array([42, 42, 7, 100], dtype=np.int64)  # voxel 42 hit twice
     hit_r_star = np.array([0.5, 0.8, 1.0, 0.25], dtype=np.float32)
     l_occ_boost = 0.10
 
-    apply_global_map_boost(hit_keys, hit_r_star, l_occ_boost, log_odds)
+    grid.apply_global_map_boost(hit_keys, hit_r_star, l_occ_boost)
+    keys, lo, n_obs, n_hits = grid.arrays()
+    log_odds = dict(zip(keys.tolist(), lo.tolist()))
 
     # Voxel 42: max r_star across its two hits is 0.8 → boost = 0.1 * 0.8 = 0.08.
     #          Previous lo = 0.2 → new lo = 0.28.
@@ -191,21 +214,25 @@ def test_apply_global_map_boost_injects_log_odds_only():
     np.testing.assert_allclose(float(log_odds[100]), 0.10 * 0.25, atol=1e-6)
 
     # n_hits / n_obs must be untouched — this is the safety contract.
-    assert len(n_hits) == 0, "boost must not increment n_hits (bypasses has_hits gate)"
-    assert len(n_obs) == 0, "boost must not increment n_obs"
+    assert keys.tolist() == [7, 42, 100]
+    assert n_hits.tolist() == [
+        0,
+        1,
+        0,
+    ], "boost must not increment n_hits (bypasses has_hits gate)"
+    assert n_obs.tolist() == [0, 1, 0], "boost must not increment n_obs"
 
 
 def test_apply_global_map_boost_empty_hits_is_noop():
-    log_odds, _, _ = make_log_odds_dicts()
-    log_odds[5] = np.float32(1.0)
-    apply_global_map_boost(
+    grid = _grid_with_one_hit(l_occ=1.0)
+    grid.apply_global_map_boost(
         np.empty(0, dtype=np.int64),
         np.empty(0, dtype=np.float32),
         l_occ_boost=0.5,
-        log_odds=log_odds,
     )
-    assert float(log_odds[5]) == pytest.approx(1.0)
-    assert len(log_odds) == 1
+    keys, lo, _, _ = grid.arrays()
+    assert keys.tolist() == [42]
+    assert float(lo[0]) == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------

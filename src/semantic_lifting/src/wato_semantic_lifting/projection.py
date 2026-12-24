@@ -55,21 +55,3 @@ def pixel_indices(
     ui = np.clip(np.round(uv[:, 0]).astype(np.int64), 0, width - 1)
     vi = np.clip(np.round(uv[:, 1]).astype(np.int64), 0, height - 1)
     return ui, vi
-
-
-def label_raster(masks: list[np.ndarray], labels: list[int]) -> np.ndarray:
-    """Diagnostic single-label raster; production lifting retains all masks.
-
-    The (H, W) int32 result holds one label per pixel, -1 = no mask.
-    Where masks overlap the smallest one wins (the innermost object: a
-    pedestrian's mask inside a bus's); at equal area, the earlier mask.
-    """
-    if not masks:
-        raise ValueError("label_raster needs at least one mask")
-    raster = np.full(masks[0].shape, -1, dtype=np.int32)
-    areas = [int(m.sum()) for m in masks]
-    # Paint largest first so smaller masks overwrite; reversed index order
-    # within one area lets the earlier mask paint last.
-    for k in sorted(range(len(masks)), key=lambda k: (-areas[k], -k)):
-        raster[masks[k]] = labels[k]
-    return raster

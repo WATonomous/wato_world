@@ -59,12 +59,23 @@ def test_world_heading_follows_the_frame():
     assert b.cz == pytest.approx(3.0 + 0.8)
 
 
+def _from_world(world_T_model: np.ndarray, box: WorldBox) -> tuple[float, ...]:
+    """Inverse of to_world on a level frame: (x, y, z, w, l, h, rot, vx, vy)."""
+    model_T_world = np.linalg.inv(world_T_model)
+    R = model_T_world[:3, :3]
+    c = model_T_world @ [box.cx, box.cy, box.cz, 1.0]
+    front = R @ [math.cos(box.heading), math.sin(box.heading), 0.0]
+    v = R @ [box.vx, box.vy, 0.0]
+    rot = -math.atan2(front[1], front[0]) - math.pi / 2.0  # heading_in_model's inverse
+    return (*c[:3], box.w, box.l, box.h, rot, *v[:2])
+
+
 @pytest.mark.parametrize("heading", [-3.0, -1.2, 0.0, 0.4, 2.0, math.pi])
 def test_round_trip(heading):
     T = geometry.ego_T_model("nuscenes_lidar", _ego_T_lidar(), 1.84)
     T[:3, 3] += (5.0, -7.0, 0.2)
     box = WorldBox(10.0, -4.0, 0.9, 1.8, 4.4, 1.5, heading, 2.0, -1.0)
-    raw = geometry.from_world(T, box)
+    raw = _from_world(T, box)
     back = geometry.to_world(T, *raw)
     for a, b in zip(
         (back.cx, back.cy, back.cz, back.w, back.l, back.h, back.vx, back.vy),

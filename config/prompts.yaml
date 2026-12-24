@@ -1,6 +1,6 @@
-# Open-vocabulary prompts for perception_2d (GroundingDINO / YOLO-World).
-# Versioned alongside the perception_2d image; its hash is in perception_2d's manifests.
-# whenever this file changes meaningfully.
+# perception_2d's class vocabulary: each class's synonyms, the first of which
+# prompts GroundingDINO when discovery.fixed_classes is empty. Its manifests
+# record what this parses to, so changing a class or synonym outdates the masks.
 
 # No traffic_cone / barrier: no detector tried finds them on WATO
 # (docs/perception_2d_measurements.md).
@@ -17,16 +17,3 @@ primary_taxonomy:
     synonyms: ["bicycle", "bike", "cyclist"]
   - name: pedestrian
     synonyms: ["pedestrian", "person", "walker", "jogger"]
-
-# Open-vocabulary discovery: anything detected in this list is routed through the
-# rare-class branch.
-open_vocab_discovery:
-  - "stroller"
-  - "wheelchair"
-  - "dog"
-  - "skateboard"
-  - "shopping cart"
-  - "debris"
-  - "fallen tree"
-  - "trailer"
-  - "construction equipment"

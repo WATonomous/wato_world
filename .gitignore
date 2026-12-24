@@ -8,12 +8,10 @@ watod-config.local.sh
 data/bags/*
 data/artifacts/*
 data/models/*
-data/wheels/*
 data/annotator_backups/
 !data/bags/.gitkeep
 !data/artifacts/.gitkeep
 !data/models/.gitkeep
-!data/wheels/.gitkeep
 
 # Python
 __pycache__/

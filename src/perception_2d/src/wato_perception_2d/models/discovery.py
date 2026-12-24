@@ -127,29 +127,6 @@ class Florence2Discovery:
         return _parse_florence_output(result, task)
 
 
-class FixedClassDiscovery:
-    """One full-image RegionProposal per configured class (Florence2Discovery's
-    interface). Unused by the pipeline: the fixed path prompts the detector from
-    ComponentConfig.concept_prompts()."""
-
-    def __init__(self, classes: list[str]) -> None:
-        self._classes = [c.strip() for c in classes if c and c.strip()]
-        if not self._classes:
-            log.warning(
-                "FixedClassDiscovery initialised with no classes — "
-                "perception_2d will produce no detections."
-            )
-
-    def propose(self, image_rgb: np.ndarray) -> list[RegionProposal]:
-        """Return one full-image proposal per fixed class."""
-        H, W = image_rgb.shape[:2]
-        box = (0.0, 0.0, float(W), float(H))
-        return [
-            RegionProposal(phrase=cls, rough_box=box, confidence=1.0)
-            for cls in self._classes
-        ]
-
-
 def _parse_florence_output(result: dict, task: str) -> list[RegionProposal]:
     """Convert Florence-2 post-processed output into RegionProposal list."""
     proposals: list[RegionProposal] = []

@@ -23,13 +23,13 @@ no `infrastructure`, carla or simulation profiles; config is per component at
 
 ## What this repo is
 
-Offline batch 3D auto-labeling for WATonomous: ten components, one Docker
+Offline batch 3D auto-labeling for WATonomous: eight components, one Docker
 image each, communicating only through files under `data/artifacts/`
 (Parquet / JSON / PNG / NPZ). No runtime messaging, no database.
 
 ```
 ingest → lidar_preprocessing → perception_2d → semantic_lifting →
-proposal_generation → tracking → label_refinement / open_vocab_discovery → student_training
+proposal_generation → tracking → label_refinement
          lidar_preprocessing → detection_3d ↗ (BEVFusion boxes into proposal_generation)
 ```
 
@@ -56,9 +56,8 @@ the ground, with noise measured from how they disagree; then SLF's box shape and
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
-pedestrians keep proposal_generation's class-mean boxes); the rest are stubs raising
-NotImplementedError. Each implemented component's README is its
-reference.
+pedestrians keep proposal_generation's class-mean boxes). Each component's
+README is its reference.
 Measurements behind defaults are in `docs/*_measurements.md`; which recordings
 are usable is `docs/drive_bag_survey.md`. Scoring against ground truth: get
 it into `gt_boxes` (nuScenes annotations from a converted bag or SUSTechPOINTS
@@ -564,9 +563,7 @@ labels aren't comparable.
 | Upstream bases | `docker/base/inject_*.Dockerfile` | `ubuntu` / `nvcr.io` by digest, `ARG UV_VERSION` |
 | `mcap` CLI | `docker/ingest.Dockerfile` | `ARG MCAP_CLI_VERSION` + `MCAP_CLI_SHA256` |
 
-Unpinned: the other two Dockerfiles, both stubs (mutable `base:<tag>`, no
-lockfile, no `WATO_BASE_IMAGE`, no manifest) — pin each when it stops being
-one; and ingest's ROS 2 Jazzy apt packages (no apt lockfile;
+Unpinned: ingest's ROS 2 Jazzy apt packages (no apt lockfile;
 noted in `docker/requirements/ingest.txt`).
 
 **Lockfiles are generated.** Change the intent in the component Dockerfile,

@@ -26,7 +26,7 @@ flowchart TD
     end
 
     subgraph perception_2d["perception_2d  ·  GPU"]
-        P2["YOLO26, GroundingDINO or SAM 3 detector\n(or an ensemble)\nSAM2 video tracker\nDepth Anything V2\n(optional DINOv2 embeddings)\n(optional Florence-2 discovery)"]
+        P2["YOLO26, GroundingDINO or SAM 3 detector\n(or an ensemble)\nSAM 2.1 masklets, DAM4SAM's memory\n(stock SAM 2 optional)\nDepth Anything V2\n(optional DINOv2 embeddings)\n(optional Florence-2 discovery)"]
     end
 
     subgraph semantic_lifting["semantic_lifting  ·  CPU"]
@@ -38,7 +38,7 @@ flowchart TD
     end
 
     subgraph proposal_gen["proposal_generation  ·  CPU"]
-        PG["Step F clusters + lifted-instance boxes\nfusion on shared points\n(later: Segment-Lift-Fit, LiDAR detector)"]
+        PG["Step F clusters + lifted-instance boxes\nBEVFusion boxes\nfusion per object"]
     end
 
     subgraph tracking["tracking  ·  CPU"]
@@ -46,15 +46,7 @@ flowchart TD
     end
 
     subgraph label_ref["label_refinement  ·  GPU"]
-        LR["multimodal LabelFormer\nbootstrap → learned refinement"]
-    end
-
-    subgraph ovd["open_vocab_discovery  ·  GPU"]
-        OV["rare-class discovery branch"]
-    end
-
-    subgraph student["student_training  ·  GPU"]
-        ST["BEVFusion / TransFusion\nstudent detector training"]
+        LR["one box per parked vehicle\none size and path per moving track\n(optional Segment-Lift-Fit shapes)"]
     end
 
     BAG --> ingest
@@ -70,9 +62,7 @@ flowchart TD
     detection_3d -- "detections_3d\nmatched provenance · new objects" --> proposal_gen
     proposal_gen -- "3D proposals" --> tracking
     tracking -- "3D tracks" --> label_ref
-    tracking -- "rare-class track candidates" --> ovd
-    label_ref -- "refined labels" --> student
-    ovd -- "rare-class labels" --> student
+    label_ref --> OUT[/"refined_labels.parquet"/]
 ```
 
 `frame_index.parquet` (written by **ingest**) aligns every LiDAR sweep with the
@@ -82,9 +72,9 @@ nearest image per camera; consumers read it as one entry per image through
 being placed — a point, a sweep, a camera frame — and honours ingest's verdict
 on which stretches of the pose stream are trustworthy.
 
-**ingest**, **lidar_preprocessing** and **perception_2d** are implemented end-to-end (and
-**semantic_lifting**'s core lifting algorithm); **proposal_generation** has its first
-sources (Step F clusters, lifted-instance boxes, fusion). The remaining components are stubs.
+Every component is implemented; its README (`src/<component>/README.md`) is its
+reference. Not built: finding rare classes, training a student detector, a
+learned refiner.
 
 ## Layout
 
@@ -99,14 +89,13 @@ wato_world/
 │   ├── lidar_preprocessing/
 │   ├── perception_2d/
 │   ├── semantic_lifting/
+│   ├── detection_3d/
 │   ├── proposal_generation/
 │   ├── tracking/
-│   ├── label_refinement/
-│   ├── open_vocab_discovery/
-│   └── student_training/
+│   └── label_refinement/
 ├── docker/                      # one Dockerfile per component + base + template
 ├── modules/                     # docker-compose.{yaml,dev,gpu}.yaml
-├── config/                      # prompts.yaml; pipeline.yaml (stub components)
+├── config/                      # prompts.yaml
 ├── docs/                        # measurements, bag survey, design notes
 └── data/                        # bind-mounted into containers (git-ignored)
 ```
@@ -146,14 +135,13 @@ watod down all
 | Component | Purpose | Image base | GPU |
 |---|---|---|---|
 | `ingest` | Decode rosbag → frames + lidar + poses + frame_index | CPU | no |
-| `perception_2d` | YOLO26, GroundingDINO or SAM 3 detector, or an ensemble (WATO: SAM 3) + SAM2 video tracker + Depth Anything V2 (optional DINOv2 embeddings, Florence-2 discovery) | CUDA | yes |
+| `perception_2d` | YOLO26, GroundingDINO or SAM 3 detector, or an ensemble (WATO: SAM 3) + SAM 2.1 masklets with DAM4SAM's memory (stock SAM 2 optional) + Depth Anything V2 (optional DINOv2 embeddings, Florence-2 discovery) | CUDA | yes |
 | `semantic_lifting` | Occlusion-aware 2D→3D label lifting (UniLiPs Eq.1) | CPU | no |
 | `lidar_preprocessing` | Motion comp, static/dynamic split, ground grid, UniLiPs IWU, recall-oriented motion proposals | CPU | no |
-| `proposal_generation` | Boxes from Step F clusters + lifted instances, fused per object (SLF, LiDAR detector later) | CPU | no |
+| `detection_3d` | BEVFusion, the car's camera + LiDAR detector, on every frame | CUDA | yes |
+| `proposal_generation` | Boxes from Step F clusters, lifted instances and BEVFusion, fused per object | CPU | no |
 | `tracking` | 3D Kalman over fused boxes, linked across chunks (optional DINOv2 appearance ReID, off by default) | CPU | no |
-| `label_refinement` | Multimodal LabelFormer (bootstrap → learned) | CUDA | yes |
-| `open_vocab_discovery` | Rare-class discovery branch | CUDA | yes |
-| `student_training` | BEVFusion / TransFusion student training | CUDA | yes |
+| `label_refinement` | One box per parked vehicle, one size and smoothed path per moving track (optional SLF shapes, off by default) | CUDA | yes |
 
 Each component's Python package lives at `src/<component>/src/wato_<component>/`
 and is pip-installed editable inside the container.
@@ -168,10 +156,10 @@ and is pip-installed editable inside the container.
 - **Artifact formats**: every artifact one component writes and another reads
   has one module in `wato_common.artifacts` (calibration, frame_index,
   lidar_sweeps, motion_proposals, ground, masklets, depth, lifted_labels,
-  proposals) holding both its write and
-  read halves, round-trip tested in `src/common/tests`. Consumer images install
-  only `src/common` and their own package, so a reader can't live in the
-  producer's package.
+  lifted_candidates, detections_3d, proposals, tracks, refined_labels;
+  gt_boxes for evaluation) holding both its write and read halves, round-trip
+  tested in `src/common/tests`. Consumer images install only `src/common` and
+  their own package, so a reader can't live in the producer's package.
 - **Metadata index**: artifact files themselves. Components write Parquet indexes,
   JSON manifests, and quality reports under `data/artifacts/`; no database
   service is required for the current pipeline.
@@ -220,9 +208,3 @@ pre-commit run --all-files
 # Run src/common's tests, then a component's, inside its dev container.
 watod test ingest
 ```
-
-## Roadmap
-
-Proposal generation (LiDAR-only first, then Segment-Lift-Fit) → tracking →
-bootstrap label refinement (geometric) for the first auto-labels → learned
-label refinement, open-vocabulary discovery, student training.

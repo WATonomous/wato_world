@@ -67,18 +67,6 @@ runs:
       with:
         files: src/label_refinement/**
 
-    - name: Find changed files inside src/open_vocab_discovery
-      id: changed-files-open-vocab-discovery
-      uses: tj-actions/changed-files@v42
-      with:
-        files: src/open_vocab_discovery/**
-
-    - name: Find changed files inside src/student_training
-      id: changed-files-student-training
-      uses: tj-actions/changed-files@v42
-      with:
-        files: src/student_training/**
-
     - name: Create list of changed modules
       id: output-changes
       env:
@@ -90,7 +78,5 @@ runs:
         PROPOSAL_GENERATION_CHANGED: ${{ steps.changed-files-proposal-generation.outputs.any_changed }}
         TRACKING_CHANGED: ${{ steps.changed-files-tracking.outputs.any_changed }}
         LABEL_REFINEMENT_CHANGED: ${{ steps.changed-files-label-refinement.outputs.any_changed }}
-        OPEN_VOCAB_DISCOVERY_CHANGED: ${{ steps.changed-files-open-vocab-discovery.outputs.any_changed }}
-        STUDENT_TRAINING_CHANGED: ${{ steps.changed-files-student-training.outputs.any_changed }}
       run: ${{ github.action_path }}/check_src_changes.sh
       shell: bash

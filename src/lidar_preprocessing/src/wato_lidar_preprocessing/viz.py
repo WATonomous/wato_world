@@ -39,8 +39,6 @@ _DEFAULT_MAX_POINTS = 2_000_000
 _PLOTLY_MAX_POINTS = 200_000  # browser gl3d gets sluggish past this
 _MATPLOTLIB_MAX_POINTS = 300_000  # software 3d scatter chokes well before o3d
 
-_COLOR_MODES = ("height", "sweep_id", "intensity")
-
 
 # --------------------------------------------------------------------------- #
 # colouring
@@ -384,10 +382,6 @@ def viz_global_static_map(bag_id: str, **opts) -> None:
     view_cloud(
         {"xyz": np.asarray(xyz, dtype=np.float64)}, f"bag {bag_id} — global", **opts
     )
-
-
-# Back-compat alias for the old stage-D name.
-viz_stage_D = viz_global_static_map
 
 
 def viz_ground_grid(bag_id: str, chunk_id: str) -> None:

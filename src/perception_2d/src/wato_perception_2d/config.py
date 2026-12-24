@@ -1,10 +1,11 @@
 """Pydantic config for perception_2d, sourced from perception_2d.yaml.
 
 A per-keyframe box detector (``detection.backend``: YOLO26, GroundingDINO or SAM 3)
-feeds SAM2's video predictor, which tracks each box into a masklet. The class
-vocabulary comes from ``discovery.backend``: ``fixed`` (the closed-set
-taxonomy) or ``florence2`` (open-vocab phrases, GroundingDINO only). DINOv2
-embeddings are extracted per masklet for the downstream ``tracking`` component.
+feeds SAM 2.1 with DAM4SAM's memory (or stock SAM 2: ``segmentation.backend``),
+which tracks each box into a masklet. The class vocabulary comes from
+``discovery.backend``: ``fixed`` (the closed-set taxonomy) or ``florence2``
+(open-vocab phrases, GroundingDINO only). DINOv2 descriptors per masklet are off
+by default; only ``tracking``'s ``appearance``, also off by default, reads them.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class DiscoveryConfig(BaseModel):
     """Source of the class vocabulary fed to the detector."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     # "fixed"     → prompt the detector with the closed-set taxonomy (default).
     # "florence2" → open-vocabulary noun phrases from Florence-2, deduped into a
@@ -110,7 +111,7 @@ class EnsembleConfig(BaseModel):
 class DetectionConfig(BaseModel):
     """Per-keyframe box source for SAM2."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     # "yolo": closed-set COCO weights mapped onto the taxonomy (yolo.class_map).
     # "grounding_dino": open-vocabulary, text-prompted by the taxonomy (and by
@@ -190,7 +191,7 @@ class Dam4samConfig(BaseModel):
 class SegmentationConfig(BaseModel):
     """SAM2.1 weights, propagation backend and optional image-mask refinement."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     # Published training-free memory policy, using the same SAM2.1 weights.
     backend: Literal["sam2", "dam4sam"] = "dam4sam"
@@ -212,7 +213,7 @@ class SegmentationConfig(BaseModel):
 class TrackingConfig(BaseModel):
     """How detector boxes become tracked masklets via SAM2 propagation."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     # A re-detected box whose IoU with an already-tracked object's mask bbox is
     # >= this is treated as the existing object (not a new track).
@@ -302,7 +303,7 @@ class EgoMaskConfig(BaseModel):
 
 
 class DepthConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     model: str = "depth-anything-v2-large"
@@ -320,7 +321,7 @@ class EmbeddingConfig(BaseModel):
     """DINOv2 appearance descriptors per masklet per embedded image, read by
     `tracking`'s ReID and nothing else (models/embeddings.py)."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     # Whether a run writes them. Off while tracking's appearance is: tracking
     # raises if it is turned on without them, and the `embed` command writes
@@ -362,7 +363,7 @@ _FALLBACK_CONCEPTS: list[tuple[str, str]] = [
 
 
 class ComponentConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     detection: DetectionConfig = Field(default_factory=DetectionConfig)
@@ -414,10 +415,6 @@ class ComponentConfig(BaseModel):
             cached = _build_synonym_map(self.prompts_path)
             _synonym_map_cache[self.prompts_path] = cached
         return cached
-
-    def class_from_synonym(self, synonym: str) -> str:
-        """Map a detected synonym back to its canonical class name."""
-        return self.synonym_to_class_map().get(synonym.lower(), synonym)
 
 
 def load_config(path: str) -> ComponentConfig:

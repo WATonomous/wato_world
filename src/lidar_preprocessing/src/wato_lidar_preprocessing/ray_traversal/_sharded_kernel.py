@@ -1,11 +1,11 @@
 """Sharded, multi-threaded log-odds ray traversal (Numba, nogil).
 
-The same Amanatides-Woo traversal and per-voxel updates as
-_numba_kernel._update_sweep_numba, split over threads by voxel key: every
-shard walks every ray, and updates (and gates) only the voxels whose key
-hashes to it. A voxel's updates therefore happen in exactly the order the
-single-threaded kernel applies them (frames in order, sweeps, rays, steps),
-so its float32 log-odds and its counts are bit-identical to that kernel's.
+An Amanatides-Woo traversal split over threads by voxel key: every shard walks
+every ray, and updates (and gates) only the voxels whose key hashes to it. A
+voxel's updates therefore happen in exactly the order one thread would apply
+them (frames in order, sweeps, rays, steps), so its float32 log-odds and its
+counts are bit-identical whatever the shard count. The tests hold it to a
+readable Python reference of the same arithmetic (tests/_python_kernel.py).
 Walking a ray is cheap next to the hash-table work, which is what the shards
 divide.
 
@@ -109,8 +109,13 @@ def _lookup(table: np.ndarray, key: int) -> int:
 @numba.njit(cache=True, nogil=True)
 def _shard_shield(hit_keys: np.ndarray, shard: int, n_shards: int) -> np.ndarray:
     """This shard's part of the frame's shield: every voxel within Chebyshev
-    distance 1 of a hit voxel (decoded and bounds-checked, as
-    _build_shield_numba), owned by the shard."""
+    distance 1 of a hit voxel, owned by the shard.
+
+    A voxel holding part of a surface (foliage, a pole, an edge) is also partly
+    free, so a ray clearing the free part would carve it; the one-voxel margin
+    also absorbs sub-voxel registration error between the frame's scanners.
+    Neighbours are built from decoded indices and bounds-checked, so a hit on
+    the grid edge never wraps into another axis's bits and aliases a voxel."""
     cap = 16
     while cap * _MAX_LOAD < 27.0 * hit_keys.shape[0] / n_shards + 16:
         cap *= 2
@@ -170,7 +175,7 @@ def trace_frame_shard(
     l_occ: float,
     l_free: float,
     d_star: float,
-    normal_keys: np.ndarray,  # shared table from build_table
+    normal_keys: np.ndarray,  # shared table from build_normal_table
     normal_x: np.ndarray,  # (cap,) float32, aligned with normal_keys
     normal_y: np.ndarray,
     normal_z: np.ndarray,
@@ -183,7 +188,18 @@ def trace_frame_shard(
     count: int,
 ):
     """One frame's rays into one shard's table; returns the (possibly grown)
-    table and its count. Per owned voxel, exactly _update_sweep_numba."""
+    table and its count.
+
+    Range weighting scales each update by min(1, d_star/d) (endpoint d=length,
+    carve d=t_entry). Carving stops margin_m short of the endpoint. Incidence
+    gate: a voxel with a surface normal is not carved when grazed (|ray·n| <
+    grazing_cos). Shield: a voxel within one voxel of a hit in the same frame is
+    not carved. Log-odds accumulate unclamped, so the result does not depend on
+    the order sweeps are applied in.
+
+    Rays longer than max_length_m skip the carve (a pure compute guard) but
+    STILL register their endpoint hit — otherwise far returns would leave their
+    voxels unobserved, and unobserved voxels carry no occupancy evidence."""
     INF = 1e18
     has_shield = hit_keys.shape[0] > 0
     shield = _shard_shield(hit_keys, shard, n_shards)
@@ -223,6 +239,7 @@ def trace_frame_shard(
                 cy = int(math.floor((oy - coy) / voxel_size))
                 cz = int(math.floor((oz - coz) / voxel_size))
 
+                # frac_*: origin's offset within its voxel, in [0, voxel_size).
                 frac_x = (ox - cox) - cx * voxel_size
                 frac_y = (oy - coy) - cy * voxel_size
                 frac_z = (oz - coz) - cz * voxel_size
@@ -266,7 +283,13 @@ def trace_frame_shard(
                     t_delta_z = INF
                     t_max_z = INF
 
+                # Stop carving margin_m metres before the endpoint so the
+                # measured surface is never claimed as free space.
                 stop_t = length - margin_m
+
+                # t_entry must be captured BEFORE incrementing t_max_<axis> so
+                # it's the parametric distance the ray enters the new voxel
+                # (what r*_t needs). Sensor-origin voxel is never emitted.
 
                 while True:
                     if t_max_x <= t_max_y and t_max_x <= t_max_z:
@@ -308,8 +331,7 @@ def trace_frame_shard(
                         r_star_t = 1.0
 
                     # Incidence gate: a voxel with a normal is not carved when
-                    # grazed (every stored normal is a unit vector, so this is
-                    # the dict kernel's "nx < 1.5" test).
+                    # grazed.
                     if has_normals:
                         j = _lookup(normal_keys, key)
                         if j >= 0:
@@ -374,9 +396,8 @@ def boost_shard(
     n_hits: np.ndarray,
     count: int,
 ):
-    """The two-pass global-map prior on this shard's voxels: exactly
-    _apply_global_map_boost_numba (log-odds only; a new voxel gets no
-    observation or hit)."""
+    """The two-pass global-map prior on this shard's voxels: log-odds only, a
+    new voxel gets no observation or hit."""
     for i in range(unique_keys.shape[0]):
         k = unique_keys[i]
         h = _mix(k)

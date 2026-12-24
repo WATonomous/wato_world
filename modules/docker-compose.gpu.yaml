@@ -26,9 +26,3 @@ services:
 
   label_refinement: *gpu-defaults
   label_refinement_dev: *gpu-defaults
-
-  open_vocab_discovery: *gpu-defaults
-  open_vocab_discovery_dev: *gpu-defaults
-
-  student_training: *gpu-defaults
-  student_training_dev: *gpu-defaults

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class VisibilityConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     tolerance_m: float = 0.5
     neighborhood: int = 3
@@ -20,7 +20,7 @@ class VisibilityConfig(BaseModel):
 
 
 class InstancesConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     min_shared_points: int = 20
     min_shared_fraction: float = 0.3
@@ -28,7 +28,7 @@ class InstancesConfig(BaseModel):
 
 
 class ComponentConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     visibility: VisibilityConfig = Field(default_factory=VisibilityConfig)
     instances: InstancesConfig = Field(default_factory=InstancesConfig)

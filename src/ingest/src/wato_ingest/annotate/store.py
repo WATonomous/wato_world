@@ -83,7 +83,6 @@ _KEEP_BACKUPS = 30
 ANNOTATOR = "annotator"
 REVIEWER = "reviewer"
 ADMIN = "admin"
-ROLES = (ANNOTATOR, REVIEWER, ADMIN)
 
 
 @dataclass(frozen=True)

@@ -77,7 +77,6 @@ class TrackFrame:
     confident: bool
     supporting_cam_ids: tuple[str, ...] = ()
     supporting_masklet_ids: tuple[str, ...] = ()
-    dino_feature_path: Optional[str] = None
     detector: Optional[DetectorBox] = None
 
 

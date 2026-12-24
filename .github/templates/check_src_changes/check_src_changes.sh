@@ -18,8 +18,6 @@ if [[ "${ALL_CHANGED}" == "true" ]]; then
     add_module proposal_generation
     add_module tracking
     add_module label_refinement
-    add_module open_vocab_discovery
-    add_module student_training
 else
     [[ "${INGEST_CHANGED}" == "true" ]] && add_module ingest
     [[ "${PERCEPTION_2D_CHANGED}" == "true" ]] && add_module perception_2d
@@ -29,8 +27,6 @@ else
     [[ "${PROPOSAL_GENERATION_CHANGED}" == "true" ]] && add_module proposal_generation
     [[ "${TRACKING_CHANGED}" == "true" ]] && add_module tracking
     [[ "${LABEL_REFINEMENT_CHANGED}" == "true" ]] && add_module label_refinement
-    [[ "${OPEN_VOCAB_DISCOVERY_CHANGED}" == "true" ]] && add_module open_vocab_discovery
-    [[ "${STUDENT_TRAINING_CHANGED}" == "true" ]] && add_module student_training
 fi
 
 echo "::notice:: MODIFIED_MODULES are ${MODIFIED_MODULES}"

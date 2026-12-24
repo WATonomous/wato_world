@@ -14,11 +14,14 @@ import pytest
 
 from wato_lidar_preprocessing.ray_traversal import (
     _NUMBA_AVAILABLE,
-    extract_log_odds_arrays,
-    make_log_odds_dicts,
-    update_sweep_log_odds,
+    ShardedLogOdds,
+    accumulate_cov,
+    compute_normal_table,
+    make_cov_dicts,
 )
 from wato_lidar_preprocessing.ray_traversal._keys import SHIFT_X, SHIFT_Y
+
+from ._python_kernel import _update_sweep_python
 
 requires_numba = pytest.mark.skipif(not _NUMBA_AVAILABLE, reason="numba unavailable")
 
@@ -31,15 +34,94 @@ def _pack(vx: int, vy: int, vz: int) -> int:
     return (vx << SHIFT_X) | (vy << SHIFT_Y) | vz
 
 
+_NO_HITS = np.empty(0, np.int64)  # no shield
+
+
+def _trace(
+    sweep_origin,
+    endpoints,
+    is_ground,
+    chunk_origin,
+    voxel_size,
+    margin_m,
+    max_length_m,
+    l_occ,
+    l_free,
+    d_star,
+    hit_keys=_NO_HITS,
+    normal_table=None,
+    grazing_cos=0.0,
+    grid=None,
+):
+    """One sweep through ShardedLogOdds: (keys, log-odds, n_obs, n_hits)."""
+    grid = grid or ShardedLogOdds(1)
+    if normal_table is None:
+        normal_table = compute_normal_table(make_cov_dicts())
+    grid.trace_frame(
+        [sweep_origin],
+        [endpoints],
+        [is_ground],
+        hit_keys,
+        chunk_origin,
+        voxel_size,
+        margin_m,
+        max_length_m,
+        l_occ,
+        l_free,
+        d_star,
+        normal_table,
+        grazing_cos,
+    )
+    return grid.arrays()
+
+
+def _shield(hit_keys) -> set[int]:
+    """Every voxel within one voxel of a hit."""
+    return {
+        _pack(x + dx, y + dy, z + dz)
+        for x, y, z in (_unpack(int(k)) for k in hit_keys)
+        for dx in (-1, 0, 1)
+        for dy in (-1, 0, 1)
+        for dz in (-1, 0, 1)
+    }
+
+
+def _assert_matches_the_python_reference(*sweep, hit_keys=_NO_HITS):
+    """The same voxels, counts and float32 log-odds, bit for bit."""
+    lo: dict[int, np.float32] = {}
+    n_obs: dict[int, np.int32] = {}
+    n_hits: dict[int, np.int32] = {}
+    *geometry, l_occ, l_free, d_star = sweep
+    _update_sweep_python(
+        *geometry,
+        lo,
+        n_obs,
+        n_hits,
+        l_occ,
+        l_free,
+        d_star,
+        shield=_shield(hit_keys),
+    )
+    p_keys = np.array(sorted(lo), dtype=np.int64)
+    n_keys, n_lo, n_no, n_nh = _trace(*sweep, hit_keys=hit_keys)
+    assert np.array_equal(n_keys, p_keys), "voxel-key sets differ between kernels"
+    assert np.array_equal(n_no, [n_obs[k] for k in p_keys]), "n_obs differ"
+    assert np.array_equal(n_nh, [n_hits.get(k, 0) for k in p_keys]), "n_hits differ"
+    assert n_lo.dtype == np.float32
+    assert np.array_equal(n_lo, np.array([lo[k] for k in p_keys], np.float32)), (
+        "log-odds differ between the Numba and Python kernels — the DDA "
+        "implementations have diverged (likely a t_max init bug)"
+    )
+
+
 @requires_numba
 def test_same_voxel_ray():
     """Origin and endpoint inside the same voxel: one endpoint hit, no carving."""
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.array([0.05, 0.05, 0.05])
     endpoints = np.array([[0.10, 0.05, 0.05]])  # both inside voxel (0,0,0)
     chunk_origin = np.zeros(3)
 
-    update_sweep_log_odds(
+    keys, lo_vals, n_obs_vals, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -47,16 +129,9 @@ def test_same_voxel_ray():
         voxel_size=0.15,
         margin_m=0.15,
         max_length_m=80.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=_NO_WEIGHT,
-    )
-
-    keys, lo_vals, n_obs_vals, n_hits_vals = extract_log_odds_arrays(
-        log_odds, n_obs, n_hits
     )
     assert keys.size == 1, f"expected 1 voxel touched, got {keys.size}"
     expected_key = _pack(0, 0, 0)
@@ -67,16 +142,12 @@ def test_same_voxel_ray():
 
 
 @requires_numba
-def test_numba_python_parity():
+def test_python_parity():
     """Numba kernel must produce bit-identical f32 to the Python reference.
 
     Random rays spanning all 8 octants so every sign combination of
     (dxn, dyn, dzn) is exercised.
     """
-    from wato_lidar_preprocessing.ray_traversal._python_kernel import (
-        _update_sweep_python,
-    )
-
     rng = np.random.default_rng(seed=42)
     n_rays = 50
     endpoints = rng.uniform(-3.0, 3.0, size=(n_rays, 3))
@@ -89,67 +160,28 @@ def test_numba_python_parity():
     l_occ, l_free = 0.85, 0.40
     d_star = _NO_WEIGHT
 
-    # Numba path
-    nlo, nno, nnh = make_log_odds_dicts()
-    update_sweep_log_odds(
+    _assert_matches_the_python_reference(
         sweep_origin,
-        endpoints.astype(np.float64),
+        endpoints,
         is_ground,
         chunk_origin,
         voxel_size,
         margin_m,
         max_length_m,
-        nlo,
-        nno,
-        nnh,
         l_occ,
         l_free,
         d_star,
-    )
-    n_keys, n_lo, n_no, n_nh = extract_log_odds_arrays(nlo, nno, nnh)
-
-    # Python reference path
-    plo: dict[int, np.float32] = {}
-    pno: dict[int, np.int32] = {}
-    pnh: dict[int, np.int32] = {}
-    _update_sweep_python(
-        sweep_origin,
-        endpoints.astype(np.float64),
-        is_ground,
-        chunk_origin,
-        voxel_size,
-        margin_m,
-        max_length_m,
-        plo,
-        pno,
-        pnh,
-        l_occ,
-        l_free,
-        d_star,
-    )
-    p_keys = np.array(sorted(plo.keys()), dtype=np.int64)
-    p_lo = np.array([plo[k] for k in p_keys], dtype=np.float32)
-    p_no = np.array([int(pno[k]) for k in p_keys], dtype=np.int32)
-    p_nh = np.array([int(pnh.get(k, 0)) for k in p_keys], dtype=np.int32)
-
-    assert np.array_equal(n_keys, p_keys), "voxel-key sets differ between kernels"
-    assert np.array_equal(n_no, p_no), "n_obs arrays differ"
-    assert np.array_equal(n_nh, p_nh), "n_hits arrays differ"
-    assert np.array_equal(n_lo, p_lo), (
-        "log_odds arrays differ between Numba and Python kernels — "
-        "the DDA implementations have diverged (likely a t_max init bug)"
     )
 
 
 @requires_numba
 def test_range_weight_large_d_star_endpoint_unweighted():
     """With d_star >> length, a 500m endpoint gets +l_occ unchanged."""
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.array([0.001, 0.0, 0.0])
     endpoints = np.array([[500.001, 0.0, 0.0]])  # ~500m endpoint
     chunk_origin = np.array([0.0, 0.0, 0.0])
 
-    update_sweep_log_odds(
+    keys, lo_vals, _, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -157,15 +189,10 @@ def test_range_weight_large_d_star_endpoint_unweighted():
         voxel_size=1.0,
         margin_m=1.0,
         max_length_m=1000.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=_NO_WEIGHT,
     )
-
-    keys, lo_vals, _, n_hits_vals = extract_log_odds_arrays(log_odds, n_obs, n_hits)
     endpoint_key = _pack(500, 0, 0)
     idx = np.searchsorted(keys, endpoint_key)
     assert keys[idx] == endpoint_key
@@ -176,13 +203,12 @@ def test_range_weight_large_d_star_endpoint_unweighted():
 @requires_numba
 def test_range_weight_endpoint_scaled_by_d_star_over_length():
     """Endpoint l_occ scales by min(1, d_star/length) for length > d_star."""
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.array([0.001, 0.0, 0.0])
     # 500m endpoint, d_star=200 → r* = 200/500 = 0.4
     endpoints = np.array([[500.001, 0.0, 0.0]])
     chunk_origin = np.array([0.0, 0.0, 0.0])
 
-    update_sweep_log_odds(
+    keys, lo_vals, _, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -190,15 +216,10 @@ def test_range_weight_endpoint_scaled_by_d_star_over_length():
         voxel_size=1.0,
         margin_m=1.0,
         max_length_m=1000.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=200.0,
     )
-
-    keys, lo_vals, _, n_hits_vals = extract_log_odds_arrays(log_odds, n_obs, n_hits)
     endpoint_key = _pack(500, 0, 0)
     idx = np.searchsorted(keys, endpoint_key)
     assert keys[idx] == endpoint_key
@@ -211,13 +232,12 @@ def test_range_weight_endpoint_scaled_by_d_star_over_length():
 @requires_numba
 def test_range_weight_endpoint_inside_d_star_is_unweighted():
     """Endpoints at d <= d_star get full l_occ (min(1, d_star/d) pins r* to 1.0)."""
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.array([0.001, 0.0, 0.0])
     # 50m endpoint, d_star=200 → r* = min(1, 200/50) = 1.0
     endpoints = np.array([[50.001, 0.0, 0.0]])
     chunk_origin = np.array([0.0, 0.0, 0.0])
 
-    update_sweep_log_odds(
+    keys, lo_vals, _, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -225,15 +245,10 @@ def test_range_weight_endpoint_inside_d_star_is_unweighted():
         voxel_size=1.0,
         margin_m=1.0,
         max_length_m=200.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=200.0,
     )
-
-    keys, lo_vals, _, n_hits_vals = extract_log_odds_arrays(log_odds, n_obs, n_hits)
     endpoint_key = _pack(50, 0, 0)
     idx = np.searchsorted(keys, endpoint_key)
     assert keys[idx] == endpoint_key
@@ -250,12 +265,11 @@ def test_range_weight_per_voxel_free_space_uses_t_entry():
     -l_free * (5 / t_entry). A 20m ray's near-field carving at voxel x=1 stays
     at full weight even though the endpoint at x=20 is down-weighted to 0.25.
     """
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.array([0.001, 0.0, 0.0])
     endpoints = np.array([[20.001, 0.0, 0.0]])
     chunk_origin = np.array([0.0, 0.0, 0.0])
 
-    update_sweep_log_odds(
+    keys, lo_vals, _, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -263,15 +277,10 @@ def test_range_weight_per_voxel_free_space_uses_t_entry():
         voxel_size=1.0,
         margin_m=1.0,
         max_length_m=50.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=5.0,
     )
-
-    keys, lo_vals, _, n_hits_vals = extract_log_odds_arrays(log_odds, n_obs, n_hits)
 
     # Voxel at cx=1: entered at t_entry ≈ 0.999 → r*_t = min(1, 5/0.999) = 1.0
     idx_near = np.searchsorted(keys, _pack(1, 0, 0))
@@ -302,12 +311,8 @@ def test_range_weight_per_voxel_free_space_uses_t_entry():
 
 
 @requires_numba
-def test_range_weight_numba_python_parity():
+def test_range_weight_python_parity():
     """Parity test with range weighting active (small d_star) on both kernels."""
-    from wato_lidar_preprocessing.ray_traversal._python_kernel import (
-        _update_sweep_python,
-    )
-
     rng = np.random.default_rng(seed=43)
     n_rays = 50
     endpoints = rng.uniform(-150.0, 150.0, size=(n_rays, 3))
@@ -320,64 +325,23 @@ def test_range_weight_numba_python_parity():
     l_occ, l_free = 1.20, 0.25
     d_star = 50.0  # small enough that many endpoints are down-weighted
 
-    nlo, nno, nnh = make_log_odds_dicts()
-    update_sweep_log_odds(
+    _assert_matches_the_python_reference(
         sweep_origin,
-        endpoints.astype(np.float64),
+        endpoints,
         is_ground,
         chunk_origin,
         voxel_size,
         margin_m,
         max_length_m,
-        nlo,
-        nno,
-        nnh,
         l_occ,
         l_free,
         d_star,
     )
-    n_keys, n_lo, n_no, n_nh = extract_log_odds_arrays(nlo, nno, nnh)
-
-    plo: dict[int, np.float32] = {}
-    pno: dict[int, np.int32] = {}
-    pnh: dict[int, np.int32] = {}
-    _update_sweep_python(
-        sweep_origin,
-        endpoints.astype(np.float64),
-        is_ground,
-        chunk_origin,
-        voxel_size,
-        margin_m,
-        max_length_m,
-        plo,
-        pno,
-        pnh,
-        l_occ,
-        l_free,
-        d_star,
-    )
-    p_keys = np.array(sorted(plo.keys()), dtype=np.int64)
-    p_lo = np.array([plo[k] for k in p_keys], dtype=np.float32)
-    p_no = np.array([int(pno[k]) for k in p_keys], dtype=np.int32)
-    p_nh = np.array([int(pnh.get(k, 0)) for k in p_keys], dtype=np.int32)
-
-    assert np.array_equal(n_keys, p_keys)
-    assert np.array_equal(n_no, p_no)
-    assert np.array_equal(n_nh, p_nh)
-    assert np.array_equal(
-        n_lo, p_lo
-    ), "weighted log_odds diverged between Numba and Python kernels"
 
 
 @requires_numba
-def test_compute_normals_recovers_plane_normal():
+def test_normal_table_recovers_plane_normal():
     """A voxel filled with points on a y-z plane yields a normal along ±x."""
-    from wato_lidar_preprocessing.ray_traversal import (
-        accumulate_cov,
-        compute_normals,
-        make_cov_dicts,
-    )
-
     rng = np.random.default_rng(0)
     # Points spread in y,z within voxel (0,0,0), nearly constant x → normal ≈ x.
     n = 40
@@ -389,11 +353,11 @@ def test_compute_normals_recovers_plane_normal():
 
     cov = make_cov_dicts()
     accumulate_cov(pts, is_ground, np.zeros(3), 1.0, cov)
-    nx, ny, nz = compute_normals(cov, min_pts=3)
+    keys, nx, ny, nz = compute_normal_table(cov, min_pts=3)
 
-    key = _pack(0, 0, 0)
-    assert key in nx, "a planar, well-populated voxel must get a normal"
-    normal = np.array([nx[key], ny[key], nz[key]])
+    slot = np.flatnonzero(keys == _pack(0, 0, 0))
+    assert slot.size == 1, "a planar, well-populated voxel must get a normal"
+    normal = np.array([nx[slot[0]], ny[slot[0]], nz[slot[0]]])
     assert abs(abs(normal[0]) - 1.0) < 0.05, f"normal should align with x, got {normal}"
 
 
@@ -405,10 +369,6 @@ def test_incidence_gate_skips_grazing_carve_python_kernel():
     skims the wall (dot=0) → no carve. A ray travelling +x hits it head-on
     (dot=1) → carve.
     """
-    from wato_lidar_preprocessing.ray_traversal._python_kernel import (
-        _update_sweep_python,
-    )
-
     wall = _pack(5, 0, 0)
     nx = {wall: 1.0}
     ny = {wall: 0.0}
@@ -467,14 +427,14 @@ def test_incidence_gate_skips_grazing_carve_python_kernel():
 
 
 def test_missing_numba_hard_fail_dispatch(monkeypatch):
-    """When _NUMBA_AVAILABLE is False, make_log_odds_dicts must raise ImportError."""
+    """When _NUMBA_AVAILABLE is False, ShardedLogOdds must raise ImportError."""
     import wato_lidar_preprocessing.ray_traversal.dispatch as dispatch_mod
 
     monkeypatch.setattr(dispatch_mod, "_NUMBA_AVAILABLE", False)
     monkeypatch.setattr(dispatch_mod, "_NUMBA_IMPORT_ERROR", None)
 
     with pytest.raises(ImportError) as exc_info:
-        dispatch_mod.make_log_odds_dicts()
+        dispatch_mod.ShardedLogOdds(1)
     msg = str(exc_info.value)
     assert "install" in msg.lower() and "numba" in msg.lower()
 
@@ -484,14 +444,13 @@ def test_over_length_ray_registers_endpoint_hit_only():
     """A ray longer than max_length_m must skip the carve but STILL register
     its endpoint hit (range-weighted). Regression: over-length rays used to
     be skipped entirely, leaving far voxels unobserved."""
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
     sweep_origin = np.zeros(3)
     endpoints = np.array([[60.0, 0.0, 0.0]])  # length 60 > max 50
     chunk_origin = np.array([-1.0, -1.0, -1.0])
     voxel_size = 0.15
     d_star = 40.0
 
-    update_sweep_log_odds(
+    keys, lo_vals, n_obs_vals, n_hits_vals = _trace(
         sweep_origin,
         endpoints,
         None,
@@ -499,16 +458,9 @@ def test_over_length_ray_registers_endpoint_hit_only():
         voxel_size=voxel_size,
         margin_m=0.15,
         max_length_m=50.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=0.85,
         l_free=0.40,
         d_star=d_star,
-    )
-
-    keys, lo_vals, n_obs_vals, n_hits_vals = extract_log_odds_arrays(
-        log_odds, n_obs, n_hits
     )
     assert (
         keys.size == 1
@@ -522,10 +474,6 @@ def test_over_length_ray_registers_endpoint_hit_only():
 @requires_numba
 def test_over_length_ray_python_parity():
     """Numba and Python kernels agree on over-length ray handling."""
-    from wato_lidar_preprocessing.ray_traversal._python_kernel import (
-        _update_sweep_python,
-    )
-
     rng = np.random.default_rng(seed=7)
     n_rays = 30
     # Mix of in-range and over-length rays in all octants.
@@ -544,51 +492,18 @@ def test_over_length_ray_python_parity():
     l_occ, l_free = 0.85, 0.40
     d_star = 3.0
 
-    nlo, nno, nnh = make_log_odds_dicts()
-    update_sweep_log_odds(
+    _assert_matches_the_python_reference(
         sweep_origin,
-        endpoints.astype(np.float64),
+        endpoints,
         is_ground,
         chunk_origin,
         voxel_size,
         margin_m,
         max_length_m,
-        nlo,
-        nno,
-        nnh,
         l_occ,
         l_free,
         d_star,
     )
-    n_keys, n_lo, n_no, n_nh = extract_log_odds_arrays(nlo, nno, nnh)
-
-    plo: dict[int, np.float32] = {}
-    pno: dict[int, np.int32] = {}
-    pnh: dict[int, np.int32] = {}
-    _update_sweep_python(
-        sweep_origin,
-        endpoints.astype(np.float64),
-        is_ground,
-        chunk_origin,
-        voxel_size,
-        margin_m,
-        max_length_m,
-        plo,
-        pno,
-        pnh,
-        l_occ,
-        l_free,
-        d_star,
-    )
-    p_keys = np.array(sorted(plo.keys()), dtype=np.int64)
-    p_lo = np.array([plo[k] for k in p_keys], dtype=np.float32)
-    p_no = np.array([int(pno[k]) for k in p_keys], dtype=np.int32)
-    p_nh = np.array([int(pnh.get(k, 0)) for k in p_keys], dtype=np.int32)
-
-    assert np.array_equal(n_keys, p_keys), "voxel-key sets differ between kernels"
-    assert np.array_equal(n_no, p_no), "n_obs arrays differ"
-    assert np.array_equal(n_nh, p_nh), "n_hits arrays differ"
-    assert np.array_equal(n_lo, p_lo), "log_odds arrays differ"
 
 
 # ---------------------------------------------------------------------------
@@ -601,31 +516,39 @@ def _unpack(key: int) -> tuple[int, int, int]:
     return (key >> SHIFT_X) & mask, (key >> SHIFT_Y) & mask, key & mask
 
 
-@requires_numba
-def test_build_hit_shield_covers_one_voxel_neighbourhood():
-    """A hit shields its own voxel and all 26 neighbours, nothing farther."""
-    from wato_lidar_preprocessing.ray_traversal import build_hit_shield
+def _kernel_shield(*hits: int) -> list[int]:
+    """Both of two shards' shield voxels for one frame's hits."""
+    from wato_lidar_preprocessing.ray_traversal._sharded_kernel import (
+        EMPTY,
+        _shard_shield,
+    )
 
-    shield = build_hit_shield(np.array([_pack(5, 5, 5)], dtype=np.int64))
+    keys = np.array(hits, dtype=np.int64)
+    tables = [_shard_shield(keys, shard, 2) for shard in range(2)]
+    return [int(k) for table in tables for k in table[table != EMPTY]]
+
+
+@requires_numba
+def test_hit_shield_covers_one_voxel_neighbourhood():
+    """A hit shields its own voxel and all 26 neighbours, nothing farther."""
+    shield = _kernel_shield(_pack(5, 5, 5))
     expected = {
         _pack(5 + dx, 5 + dy, 5 + dz)
         for dx in (-1, 0, 1)
         for dy in (-1, 0, 1)
         for dz in (-1, 0, 1)
     }
-    assert set(shield.keys()) == expected
+    assert sorted(shield) == sorted(expected)
     assert _pack(7, 5, 5) not in shield
 
 
 @requires_numba
-def test_build_hit_shield_stays_inside_the_grid():
+def test_hit_shield_stays_inside_the_grid():
     """A hit on the grid edge must not wrap a -1 index into another axis's bits
     (that would alias a real voxel far away)."""
-    from wato_lidar_preprocessing.ray_traversal import build_hit_shield
-
-    shield = build_hit_shield(np.array([_pack(0, 0, 0)], dtype=np.int64))
+    shield = _kernel_shield(_pack(0, 0, 0))
     assert len(shield) == 8
-    assert all(max(_unpack(int(k))) <= 1 for k in shield.keys())
+    assert all(max(_unpack(k)) <= 1 for k in shield)
 
 
 @requires_numba
@@ -633,11 +556,7 @@ def test_shield_blocks_carving_but_not_hits():
     """A shielded voxel is neither carved nor counted as observed by a passing
     ray; voxels outside the shield on the same ray are carved; an endpoint
     inside the shield still registers its hit."""
-    from wato_lidar_preprocessing.ray_traversal import build_hit_shield
-
-    shield = build_hit_shield(np.array([_pack(5, 0, 0)], dtype=np.int64))
-    log_odds, n_obs, n_hits = make_log_odds_dicts()
-    update_sweep_log_odds(
+    keys, lo, _, n_hits = _trace(
         np.array([0.5, 0.5, 0.5]),
         np.array([[9.5, 0.5, 0.5], [6.5, 0.5, 0.5]]),
         None,
@@ -645,32 +564,25 @@ def test_shield_blocks_carving_but_not_hits():
         voxel_size=1.0,
         margin_m=0.5,
         max_length_m=50.0,
-        log_odds=log_odds,
-        n_obs=n_obs,
-        n_hits=n_hits,
         l_occ=2.0,
         l_free=0.5,
         d_star=_NO_WEIGHT,
-        shield=shield,
+        hit_keys=np.array([_pack(5, 0, 0)], dtype=np.int64),
     )
+    log_odds = dict(zip(keys.tolist(), lo.tolist()))
+    hits = dict(zip(keys.tolist(), n_hits.tolist()))
     for x in (4, 5, 6):  # shielded: no carve, no observation from the rays
-        assert int(n_hits.get(_pack(x, 0, 0), np.int32(0))) == (1 if x == 6 else 0)
-        assert float(log_odds.get(_pack(x, 0, 0), np.float32(0))) == (
-            2.0 if x == 6 else 0.0
-        )
+        assert (_pack(x, 0, 0) in log_odds) == (x == 6)
+    assert log_odds[_pack(6, 0, 0)] == 2.0
+    assert hits[_pack(6, 0, 0)] == 1
     for x in (1, 2, 3, 7, 8):  # outside the shield: carved by the long ray
-        assert float(log_odds[_pack(x, 0, 0)]) < 0.0
-    assert int(n_hits[_pack(9, 0, 0)]) == 1
+        assert log_odds[_pack(x, 0, 0)] < 0.0
+    assert hits[_pack(9, 0, 0)] == 1
 
 
 @requires_numba
-def test_shield_numba_python_parity():
+def test_shield_python_parity():
     """With a non-empty shield, both kernels stay bit-identical."""
-    from wato_lidar_preprocessing.ray_traversal import build_hit_shield
-    from wato_lidar_preprocessing.ray_traversal._python_kernel import (
-        _update_sweep_python,
-    )
-
     rng = np.random.default_rng(seed=11)
     endpoints = rng.uniform(-3.0, 3.0, size=(80, 3))
     is_ground = rng.choice([True, False], size=80)
@@ -681,10 +593,8 @@ def test_shield_numba_python_parity():
         np.floor((endpoints[::3] - chunk_origin) / voxel_size).astype(np.int64)
         @ np.array([1 << SHIFT_X, 1 << SHIFT_Y, 1], dtype=np.int64)
     )
-    shield = build_hit_shield(hit_keys)
 
-    nlo, nno, nnh = make_log_odds_dicts()
-    update_sweep_log_odds(
+    _assert_matches_the_python_reference(
         sweep_origin,
         endpoints,
         is_ground,
@@ -692,40 +602,11 @@ def test_shield_numba_python_parity():
         voxel_size,
         margin_m,
         max_length_m,
-        nlo,
-        nno,
-        nnh,
         0.85,
         0.40,
         _NO_WEIGHT,
-        shield=shield,
+        hit_keys=hit_keys,
     )
-    n_keys, n_lo, n_no, n_nh = extract_log_odds_arrays(nlo, nno, nnh)
-
-    plo: dict[int, np.float32] = {}
-    pno: dict[int, np.int32] = {}
-    pnh: dict[int, np.int32] = {}
-    _update_sweep_python(
-        sweep_origin,
-        endpoints,
-        is_ground,
-        chunk_origin,
-        voxel_size,
-        margin_m,
-        max_length_m,
-        plo,
-        pno,
-        pnh,
-        0.85,
-        0.40,
-        _NO_WEIGHT,
-        shield={int(k) for k in shield.keys()},
-    )
-    p_keys = np.array(sorted(plo.keys()), dtype=np.int64)
-    assert np.array_equal(n_keys, p_keys), "voxel-key sets differ between kernels"
-    assert np.array_equal(n_no, np.array([int(pno[k]) for k in p_keys]))
-    assert np.array_equal(n_nh, np.array([int(pnh.get(k, 0)) for k in p_keys]))
-    assert np.array_equal(n_lo, np.array([plo[k] for k in p_keys], dtype=np.float32))
 
 
 @requires_numba
@@ -736,10 +617,10 @@ def test_log_odds_are_unclamped_and_order_independent():
     voxel = _pack(3, 0, 0)
 
     def run(order: list[str]) -> float:
-        lo, no, nh = make_log_odds_dicts()
+        grid = ShardedLogOdds(1)
         for kind in order:
             end = [3.5, 0.5, 0.5] if kind == "hit" else [8.5, 0.5, 0.5]
-            update_sweep_log_odds(
+            keys, lo, _, _ = _trace(
                 np.array([0.5, 0.5, 0.5]),
                 np.array([end]),
                 None,
@@ -747,14 +628,12 @@ def test_log_odds_are_unclamped_and_order_independent():
                 voxel_size=1.0,
                 margin_m=0.5,
                 max_length_m=50.0,
-                log_odds=lo,
-                n_obs=no,
-                n_hits=nh,
                 l_occ=2.0,
                 l_free=0.5,
                 d_star=_NO_WEIGHT,
+                grid=grid,
             )
-        return float(lo[voxel])
+        return float(lo[np.searchsorted(keys, voxel)])
 
     hits_first = run(["hit"] * 10 + ["carve"] * 30)
     carves_first = run(["carve"] * 30 + ["hit"] * 10)

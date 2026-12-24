@@ -1,5 +1,5 @@
 """wato_common.artifacts.refined_labels: what label_refinement writes,
-student_training reads back."""
+its readers read back."""
 
 from __future__ import annotations
 
