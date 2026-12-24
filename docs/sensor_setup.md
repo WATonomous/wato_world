@@ -18,8 +18,12 @@ profile `vls128`) and detection_3d (`past_sweeps: 0`, below). The rig's
 `/tf_static` from that day on already holds `calibration_rotfix_v2` (each
 camera's rotation relative to `lidar_cc` differs from May 30's by exactly v2's
 angle, 3.347° vs 3.346° on NN ... 0° on WW, and `lidar_cc` itself moved
-2.23°), so ingest freezes the bag's calibration and `--calibration` v2 would
-apply it twice.
+2.23°). Those angles are wrong by up to 2.8° (WW, NE and EE most:
+`docs/semantic_lifting_measurements.md`, "WATO camera alignment"). Ingest the
+bag's calibration, never `--calibration` v2 (it would apply v2 twice) or v3
+(July 7's file, with that car's LiDAR mounting), then measure the recording
+itself: `./watod run semantic_lifting camera-angles`
+(`src/semantic_lifting/README.md`, "Check camera angles").
 
 BEVFusion uses the same eight cameras, their individual calibration and
 image-time poses, and only centre-LiDAR points. Up to nine earlier `lidar_cc`
@@ -83,9 +87,9 @@ fitted on one 218 s recording; the car's URDF still holds the recorded values.
 ## Existing July bag artifacts
 
 `sensors_2026_07_07_23_01_24_2_with_eidos_mcap` was re-ingested under this
-policy on 2026-11-13: eight top cameras and `lidar_cc` only. It has run with
-`calibration_rotfix_v2` since 2026-11-15
-(`docs/semantic_lifting_measurements.md`, "Adopted: `calibration_rotfix_v2`").
+policy on 2026-11-13: eight top cameras and `lidar_cc` only. It uses
+`calibration_rotfix_v3` since 2026-12-24, v2 before
+(`docs/semantic_lifting_measurements.md`, "WATO camera alignment").
 
 ## Supplemental detector policy
 
