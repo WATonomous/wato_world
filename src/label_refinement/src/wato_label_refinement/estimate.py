@@ -28,9 +28,11 @@ whose error scale (Noise) they share:
                  shifts an outline and doesn't widen it
   acc            constant velocity, its change a white-noise acceleration
                  (Bar-Shalom), so a gap of any length costs what it should
-  slip           velocity across the heading: wheels don't go sideways. It
-                 vanishes at standstill, where velocity says nothing about
-                 heading. Not for a person
+  slip           the rear axle's speed across the heading: wheels don't go
+                 sideways, and only the rear ones always point along the car.
+                 The box's middle, which the state is, swings out ahead of it in
+                 a turn, by its distance from the axle times the turn rate
+                 (Granstrom, Baum & Reuter 2017). Not for a person
   turn, climb    random walks of the heading and the bottom
   size           log size about the class mean
 
@@ -74,12 +76,21 @@ _DETECTOR, _RETURNS, _GROUND = range(3)
 MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
 MODEL = ("acc", "slip", "turn", "climb", "size")
 GROUPS = MEASURED + MODEL
+# From a car's middle back to its rear axle, of its length: the median of 1,258
+# vehicles of model years 2020-2022 in Transport Canada's Canadian Vehicle
+# Specifications (5 to 95 %: 0.263 to 0.320).
+# They hold cars, vans and pickups; trucks and buses get the same.
+REAR_AXLE = 0.284
+# How fast the rear axle goes sideways (m/s): its tires' own slip. Tracks don't
+# show it; from 0.02 to 0.1 it moves their boxes by millimetres.
+SLIP = 0.05
 
 
 @dataclass(frozen=True)
 class Noise:
     """sigma: each group's scale, in its residual's unit (m, rad; acc in
-    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, size in log).
+    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, given: SLIP;
+    size in log).
     memory_s: the time constant a measured group's error decays with."""
 
     sigma: dict[str, float]
@@ -159,10 +170,19 @@ class Track:
 
 
 @dataclass(frozen=True)
+class View:
+    """What a whole solve takes as given, so its objective doesn't jump."""
+
+    seen: np.ndarray  # (N, 4) facing()
+    driven_m: np.ndarray  # (N - 1,) from each frame to the next
+    front: float  # 1 where the state's heading points forwards, -1 backwards
+
+
+@dataclass(frozen=True)
 class Solution:
     state: np.ndarray  # (N, 6)
     size: np.ndarray  # (3,) l, w, h
-    seen: np.ndarray  # (N, 4) facing()
+    view: View
     converged: bool
 
 
@@ -282,11 +302,22 @@ def facing(trk: Track, xyh: np.ndarray, size: np.ndarray) -> np.ndarray:
     )
 
 
+def view(trk: Track, xyh: np.ndarray, size: np.ndarray) -> View:
+    # A state's heading is known modulo pi. The detector's boxes know their
+    # front: over a track it is one side, whichever way the car drives.
+    ahead = np.nansum(np.cos(trk.det[:, 3] - xyh[:, 2]))
+    return View(
+        facing(trk, xyh, size),
+        np.hypot(*np.diff(xyh[:, :2], axis=0).T),
+        -1.0 if ahead < 0 else 1.0,
+    )
+
+
 def residuals(
-    trk: Track, Y: np.ndarray, log_size: np.ndarray, seen: np.ndarray, noise: Noise
+    trk: Track, Y: np.ndarray, log_size: np.ndarray, view: View, noise: Noise
 ) -> Residuals:
-    """Every residual at a state, unscaled. seen: facing(), fixed for a whole
-    solve so its objective doesn't jump."""
+    """Every residual at a state, unscaled."""
+    seen = view.seen
     n = len(trk.t)
     out = _Rows(n, trk.still)
     s = np.exp(log_size)
@@ -403,15 +434,6 @@ def residuals(
                     64 + int(camera),
                 )
 
-    if not trk.slips and not trk.still:
-        k = np.arange(n)
-        vx, vy = Y[:, _VX], Y[:, _VY]
-        out.add(
-            "slip",
-            k,
-            -sn * vx + c * vy,
-            {(0, _VX): -sn, (0, _VY): c, (0, _PSI): -c * vx - sn * vy},
-        )
     if n > 1 and not trk.still:
         k = np.arange(n - 1)
         dt = np.diff(trk.t)
@@ -437,6 +459,34 @@ def residuals(
         for g, p in (("turn", _PSI), ("climb", _Z)):
             step = (Y[1:, p] - Y[:-1, p]) / root
             out.add(g, k, step, {(1, p): 1 / root, (0, p): -1 / root})
+        if not trk.slips:
+            # The axle's way from one frame to the next, across the mean of
+            # their headings: nothing on a straight or an arc. A heading that
+            # wanders in between takes it aside by an integrated Brownian
+            # bridge, of variance (way * turn)^2 dt / 12.
+            wander = view.driven_m / dt * noise.sigma["turn"]
+            slip = noise.sigma["slip"]
+            by = slip / np.sqrt(slip**2 + wander**2 * dt / 12) / dt
+            mid = (Y[1:, _PSI] + Y[:-1, _PSI]) / 2
+            half = (Y[1:, _PSI] - Y[:-1, _PSI]) / 2
+            cm, sm = np.cos(mid), np.sin(mid)
+            dx, dy = np.diff(Y[:, _X]), np.diff(Y[:, _Y])
+            axle = view.front * REAR_AXLE * s[0]
+            along = (cm * dx + sm * dy) / 2
+            out.add(
+                "slip",
+                k,
+                by * (cm * dy - sm * dx - 2 * axle * np.sin(half)),
+                {
+                    (1, _X): -by * sm,
+                    (0, _X): by * sm,
+                    (1, _Y): by * cm,
+                    (0, _Y): -by * cm,
+                    (1, _PSI): -by * (along + axle * np.cos(half)),
+                    (0, _PSI): -by * (along - axle * np.cos(half)),
+                    0: -by * 2 * axle * np.sin(half),
+                },
+            )
     for j in range(3):
         out.add(
             "size",
@@ -484,15 +534,15 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
         Y[:, _VX] = np.gradient(start[:, 0], trk.t)
         Y[:, _VY] = np.gradient(start[:, 1], trk.t)
     ls = np.log(size)
-    seen = facing(trk, start, size)
-    res = residuals(trk, Y, ls, seen, noise).innovations(trk.t, noise)
+    at = view(trk, start, size)
+    res = residuals(trk, Y, ls, at, noise).innovations(trk.t, noise)
     w, cost = _weights(res, noise)
     damp, converged = 1e-3, False
     for _ in range(60):
         step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
         Y2 = Y + step[:-3].reshape(-1, _K)  # a still track's one step for all
         ls2 = ls + np.clip(step[-3:], -0.5, 0.5)
-        res2 = residuals(trk, Y2, ls2, seen, noise).innovations(trk.t, noise)
+        res2 = residuals(trk, Y2, ls2, at, noise).innovations(trk.t, noise)
         w2, cost2 = _weights(res2, noise)
         if cost2 <= cost:
             gain = cost - cost2
@@ -505,7 +555,7 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
             damp *= 8
             if damp > 1e8:
                 break
-    return Solution(Y, np.exp(ls), seen, converged)
+    return Solution(Y, np.exp(ls), at, converged)
 
 
 def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROUPS):
@@ -513,7 +563,7 @@ def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROU
     estimate's own uncertainty, its robust weight): what noise.py re-measures
     the scales from. The variance, a solve per residual, is of `groups` only
     (NaN elsewhere)."""
-    raw = residuals(trk, sol.state, np.log(sol.size), sol.seen, noise)
+    raw = residuals(trk, sol.state, np.log(sol.size), sol.view, noise)
     res = raw.innovations(trk.t, noise)
     w, _ = _weights(res, noise)
     H = _factor(res.J, w, 0.0)

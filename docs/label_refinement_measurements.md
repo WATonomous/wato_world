@@ -814,6 +814,39 @@ Tried and kept: counting a frame's own bottom only where ground was measured
 under it. Without that rule 0005-53 stood on a cell from elsewhere, 0.5 m low,
 and fell to 12 %; no other group moved.
 
+### Wheels don't go sideways, at the rear axle (2026-12-24)
+
+The rule held at the box's middle, which swings out ahead of the heading in a
+turn, so boxes were turned into it. It now holds at the rear axle, 0.284 of the
+length behind the middle: the median of 1,258 vehicles of model years 2020-2022
+in Transport Canada's Canadian Vehicle Specifications (5 to 95 %: 0.263 to
+0.320). Those are cars, vans and pickups; trucks and buses get the same.
+
+The path's direction less the heading, against length x turn rate / speed, has
+slope 0 where the rule holds at the middle and 0.28 at the rear axle. July 7
+drive, equal noise values, only the rule changed (95 % intervals over cars):
+
+| | middle | rear axle |
+|---|---|---|
+| our boxes, chunk 0005 | 0.02 [0.01, 0.04] | 0.27 [0.21, 0.30] |
+| the detector's heading less ours, chunk 0005 | -0.24 [-0.29, -0.19] | 0.03 [-0.02, 0.07] |
+| our boxes, 227 cars of eight other chunks | 0.02 [0.01, 0.03] | 0.30 [0.29, 0.31] |
+
+Against 0005's hand labels as drawn, boxes over 0.7 overlap:
+
+| boxes | middle | rear axle | change |
+|---|---|---|---|
+| tight turns (middle's course 3° or more off), 470 | 15.7 % | 25.5 % | +9.8 [1.0, 21.8] |
+| turns (1° or more), 1,772 | 34.9 % | 38.0 % | +3.1 [0.0, 7.3] |
+| no turn, 4,032 | 26.0 % | 25.7 % | -0.3 [-1.2, 0.5] |
+| all, 5,804 | 28.7 % | 29.5 % | +0.8 [-0.6, 2.5] |
+
+Clear in tight turns, within the noise over all cars, no clear loss anywhere.
+
+Tracks can't say how much the axle itself slips: less always fits them better.
+0.05 m/s is given. Against 0.02 and 0.1 m/s the 141 turning cars of the eight
+chunks move by 2 mm or less in the median; 0.2 m/s moves them 3 to 5 mm.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

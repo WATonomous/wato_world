@@ -36,7 +36,7 @@ of their number, the detector is given its share of what is left at the most
 returns, and the returns the whole difference.
 
 **Motion and size: expectation-maximization** with the measurement scales held
-(Shumway & Stoffer 1982): a track's acceleration, slip, turn and climb, its
+(Shumway & Stoffer 1982): a track's acceleration, turn and climb, its
 heading error, and its size's spread about the class mean are
 
     sigma_g^2 <- mean over g's residuals of (weight * r^2 + var(r))
@@ -62,8 +62,10 @@ from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution
 BY_DIFFERENCE = ("seen", "top", "bottom")
 UNSEEN = ("end", "side")
 OUTLINE = ("width", "bearing")
-# By expectation-maximization: the rest.
-EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE))
+# By expectation-maximization: the rest, but for the slip, which is given.
+EXPECTED = tuple(
+    g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip")
+)
 # Where the search starts, and the scale of whatever a recording's tracks are
 # too few to measure: chunks 0004 and 0006 of a WATO drive's own
 # (docs/label_refinement_measurements.md, "Whole-track estimate"), measured the
@@ -71,7 +73,7 @@ EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLIN
 START = Noise(
     sigma=dict(
         seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
-        width=0.14, bearing=0.10, acc=0.39, slip=0.026, turn=0.034, climb=0.074, size=0.097,
+        width=0.14, bearing=0.10, acc=0.39, slip=estimate.SLIP, turn=0.034, climb=0.074, size=0.097,
     ),
     memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
     reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),

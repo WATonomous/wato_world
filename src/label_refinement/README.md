@@ -132,6 +132,11 @@ once, everything that measured it.
 - **Errors that stay.** A detector box 0.3 m too long is so again 50 ms later,
   so 100 frames are not 100 looks: each source's error on each face fades over
   a measured time, and an outlying box is discounted (Student's t).
+- **Wheels don't go sideways,** at the rear axle: in a turn a box's middle
+  moves out ahead of its heading, by several degrees in a tight one. The rear axle is
+  0.284 of the length behind the middle (Transport Canada's vehicle
+  specifications), behind the front that most of the detector's boxes give, so
+  a reversing car is right too.
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
   disagree about it, and the motion's by expectation-maximization. The

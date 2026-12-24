@@ -17,7 +17,7 @@ MEAN = np.array([4.63, 1.97, 1.74])
 NOISE = estimate.Noise(
     sigma=dict(
         seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-        width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+        width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10, size=0.29,
     ),
     memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
     reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
@@ -88,13 +88,14 @@ def test_the_jacobian_is_the_residuals_derivative():
     trk, truth = _car()
     y = np.zeros((len(truth), 6))
     y[:, :4] = truth + [0.3, 0.2, 0.1, 0.1]
+    y[:, 2] += np.linspace(0, 0.8, len(y))
     y[:, 4:] = [7.0, 0.5]
     ls = np.log(SIZE * 1.1)
-    seen = estimate.facing(trk, y, np.exp(ls))
+    at = estimate.view(trk, y, np.exp(ls))
     v = np.r_[y.ravel(), ls]
 
     def r(v):
-        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], seen, NOISE)
+        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], at, NOISE)
 
     J = r(v).J.toarray()
     rng = np.random.default_rng(0)
@@ -149,6 +150,33 @@ def test_a_long_gap_is_crossed_at_the_tracks_speed():
     np.testing.assert_allclose(sol.state[:, 4], 8.0, atol=0.5)
 
 
+@pytest.mark.parametrize("speed", [6.0, -3.0])
+@pytest.mark.parametrize("flipped", [False, True])
+def test_in_a_turn_the_rear_axle_keeps_to_the_heading(speed, flipped):
+    """Forwards and reversing, whichever way the state's heading points: with
+    the rule at the middle the boxes turned into the turn by the angle of `course`."""
+    rng = np.random.default_rng(3)
+    n, rate = 40, 0.3
+    t = np.arange(n) * 0.1
+    psi = rate * t
+    axle = speed / rate * np.column_stack([np.sin(psi), 1 - np.cos(psi)])
+    h = np.column_stack([np.cos(psi), np.sin(psi)])
+    xy = axle + estimate.REAR_AXLE * SIZE[0] * h
+    det = np.column_stack([xy, np.zeros(n), psi, np.tile(SIZE, (n, 1))])
+    # Headings too poor to say it themselves.
+    det[:, :3] += rng.normal(0, 0.05, (n, 3))
+    det[:, 3] += rng.normal(0, 0.15, n)
+    trk, _ = _car(t=t, returns=False)
+    trk = replace(trk, t=t, det=det)
+    values = replace(NOISE, sigma={**NOISE.sigma, "yaw": 0.15})
+    start = np.column_stack([xy, psi + (np.pi if flipped else 0), np.zeros(n)])
+    sol = estimate.solve(trk, start, SIZE, values)
+    off = np.degrees(sol.state[:, 2] - start[:, 2])
+    course = np.degrees(estimate.REAR_AXLE * SIZE[0] * rate / speed)
+    assert abs(course) > 3.5  # what the middle's course is off the heading by
+    assert np.median(np.abs(off)) < 1
+
+
 def test_a_stationary_car_keeps_its_heading_and_place():
     trk, truth = _car(speed=0.0)
     sol = _solve(trk, truth)
@@ -185,7 +213,7 @@ def test_a_parked_cars_jacobian_is_the_residuals_derivative():
     Y = np.zeros((40, 6))
     Y[:, :4] = truth[0] + [0.1, 0.1, 0.03, 0.05]
     ls = np.log(SIZE)
-    seen = estimate.facing(trk, Y, SIZE)
+    seen = estimate.view(trk, Y, SIZE)
     base = estimate.residuals(trk, Y, ls, seen, NOISE)
     assert base.J.shape[1] == 9
     assert not {"slip", "acc", "turn", "climb"} & {
@@ -254,9 +282,9 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
     trk.det[:, 0] += 0.5
     y = np.zeros((40, 6))
     y[:, :4] = truth
-    seen = estimate.facing(trk, y, SIZE)
-    seen[:] = True
-    raw = estimate.residuals(trk, y, np.log(SIZE), seen, NOISE)
+    at = estimate.view(trk, y, SIZE)
+    at.seen[:] = True
+    raw = estimate.residuals(trk, y, np.log(SIZE), at, NOISE)
 
     def surprise(memory_s):
         n = estimate.Noise(
