@@ -98,6 +98,21 @@ def test_a_box_beside_another_labelled_car_is_that_car():
     assert sorted(map(len, after)) == sorted(map(len, before)) == [N - 1, N]
 
 
+def test_a_hidden_car_does_not_take_its_neighbours_box():
+    # Both cars missed frame 5. The one box there is on the neighbour, 2.6 m
+    # beside the first car's place: within the gate, but not touching it.
+    first, neighbour = _car({5}), _car({5}, y=2.6, name="b")
+    beside, on_it = _left_over(5, _x(5), 2.6), _left_over(5, _x(5) + 0.3, 0.5)
+    _, after = _run(first + [beside])
+    assert [_ids(t) for t in after] == [_ids(t) for t in _run(first)[0]]
+    _, after = _run(first + neighbour + [beside])
+    assert ["d-5" in _ids(t) for t in after if "fused-a-4" in _ids(t)] == [False]
+    assert ["d-5" in _ids(t) for t in after if "fused-b-4" in _ids(t)] == [True]
+    # A box that touches the first car's own place is still its.
+    _, after = _run(first + [on_it])
+    assert _ids(after[0])[5] == "d-5"
+
+
 def test_two_tracks_never_take_one_box():
     rows = _car({5}) + _car({5}, y=3.0, name="b") + [_left_over(5, _x(5), 0.2)]
     _, after = _run(rows)

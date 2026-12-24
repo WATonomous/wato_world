@@ -645,3 +645,26 @@ Its tracks there (`eval_tracks.py`, every class), before → `gaps`:
   `min_tracks`, so confirmation decided there.
 - Letting low-scored boxes also start tracks, judged by `existence`, was
   prototyped: about 0.1 points of recall, not worth the tracks.
+
+### A filled box touches the track's own place (2026-12-24)
+
+`gaps` took any leftover box within the association's gate (2 m between
+centres, or by GIoU) of where the track should be. That reaches the next lane,
+so a hidden car or person could take its neighbour's box and jump there and
+back. Now box and place must touch (their footprints overlap); there is no new
+number or setting.
+
+Labelled WATO chunk (2026-07-07 bag, chunk 0005, 45 labelled cars, step-free
+poses). Masks from SAM 3, camera angles measured from the recording, one
+lifted instance per object (pull request 60); proposals, tracks and refined
+labels all made on 2026-12-24, SLF off:
+
+| | tracks | filled frames, kept tracks | unmatched refined boxes | IDSW | recall | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gate alone | 69 | 336 | 1,043 | 4 | 92.7 | 86.2 | 43.5 |
+| must touch | 69 | 324 | 1,032 | 4 | 92.6 | 86.2 | 43.5 |
+
+22 filled boxes go and 10 others come (a box refused by one track can be taken
+by the one it touches). None of them is on a labelled car: the change in recall
+is one frame, −0.02 [−0.06, 0.00]. The chunk's labels hold no people, so what
+the change does for them has to be measured on nuScenes.
