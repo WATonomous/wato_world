@@ -275,6 +275,18 @@ Measured 2026-12-24 on scenes 0061 (the car drives 91 m) and 1100 (it stands):
   | with the lean, and the climb added up from the pitch | 0.40 / 0.66 m | 0.07 / 0.10 m |
 
   The last row isn't used: nuScenes keeps z at 0, and its labels with it.
+- **The labels now hold their returns.** Both scenes ingested again and run
+  through lidar_preprocessing, at the 37 and 38 labelled moments with a sweep,
+  labels with at least 5 returns over their footprint (within 2 m of their
+  height), level → with the lean:
+
+  | | 0061 | 1100 |
+  |---|---:|---:|
+  | car, truck and bus labels with no return inside | 12.1 → 0.0% | 13.1 → 0.0% |
+  | labels of any class with none | 13.1 → 1.2% | 6.9 → 0.0% |
+  | returns inside a pedestrian's label, median | 6 → 8 | 13 → 16 |
+  | height shift that would hold the most returns, median / 90%, any class | 0.40 / 1.05 → 0.15 / 0.40 m | 0.50 / 1.05 → 0.15 / 0.35 m |
+
 - **2 Hz is enough.** Each `/tf` lean guessed from the ones before and after it,
   1 s apart, is off by 0.10° in roll and 0.13° in pitch (median; at most 0.45°
   and 0.72°) in 0061. Ingest interpolates over 0.5 s; `max_lean_bracket_ms`
