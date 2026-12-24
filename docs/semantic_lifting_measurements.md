@@ -226,8 +226,9 @@ May already, and every recording made with v2's angles has them.
 **Known errors.** v3 on July 7 with one camera turned on purpose (after its
 points were read, so choosing the objects isn't tested). The README's table has
 how many were found. EE, with only 20 objects, misses most: all three at 0.5°,
-pan and roll at 1°, roll at 2°. At most 0.23° was left in tilt and pan and 0.47°
-in roll. Only SS got a recommendation nobody had put in: its leftover tilt.
+pan and roll at 1°, roll at 2°. On the turned axis at most 0.23° was left in tilt
+and pan and 0.47° in roll. Only SS got a recommendation nobody had put in: its
+leftover tilt, which stays up to −0.29° when SS is turned in roll.
 
 **How many objects.** How often the 95% interval from n objects, drawn 40 times
 on each of five cameras (four at 40), holds the all-objects result:

@@ -80,6 +80,7 @@ def rotation(angles) -> np.ndarray:
 class Points:
     """LiDAR points in a camera's frame at the image's time, by view."""
 
+    cam_id: str
     model: CameraModel
     size: np.ndarray  # (width, height)
     turn_s: float  # one LiDAR turn: the most a return's time can be off
@@ -249,6 +250,8 @@ def fit(points: Points, free, weight) -> tuple[np.ndarray, np.ndarray]:
         if not cut.any() and (np.abs(found[0] - centre) < 0.7 * box).all():
             break
         centre, box = found[0], np.minimum(np.where(cut, 1.5, 1) * box, limit / 2)
+    else:
+        log.warning("%s: a fit did not settle in 12 rounds", points.cam_id)
     return found[0], found[1:]
 
 
@@ -590,7 +593,9 @@ def collect(
     turn_s = _turn_s(clip.sweeps)
     return {
         cam: tuple(
-            kind(calib.camera(cam).model, _image_size(calib.camera(cam)), turn_s, *v)
+            kind(
+                cam, calib.camera(cam).model, _image_size(calib.camera(cam)), turn_s, *v
+            )
             if (v := _stack(views))
             else None
             for kind, views in zip((MaskPoints, DepthPoints), out.pop(cam))
@@ -649,7 +654,9 @@ def run(
     }
     points = collect(bag_id, calib, chunk_ids)
     results = report["cameras"]
-    # Spawned, not forked: numpy's threads don't survive a fork.
+    # Spawned, not forked: numpy's threads don't survive a fork. One math thread
+    # each: the cameras already share the processors.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     workers = workers or len(os.sched_getaffinity(0))
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(min(workers, len(points)), context) as pool:

@@ -167,8 +167,8 @@ purpose, 20 to 130 objects per camera, found on so many of 8 cameras:
 | pan | 5 | 7 | 8 |
 | roll | 3 | 5 | 7 |
 
-What stayed after a correction was at most 0.25° in tilt and pan and 0.5° in
-roll. So "stays" does not mean the angle is right, only that nothing larger
+What stayed on the turned axis after a correction was at most 0.25° in tilt and
+pan and 0.5° in roll. So "stays" does not mean the angle is right, only that nothing larger
 could be shown.
 
 **What it can't.** It does not measure camera positions, focal lengths or the

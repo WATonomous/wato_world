@@ -273,7 +273,7 @@ def test_interval_reaches_along_a_ridge():
     own -= own.mean()
 
     class Ridge:
-        half, turn_s, n = np.arange(40) % 2, 0.1, np.ones(40)
+        cam_id, half, turn_s, n = CAM, np.arange(40) % 2, 0.1, np.ones(40)
 
         def scores(self, params):
             tilt, pan, roll, late, own_late = params.T
@@ -287,6 +287,20 @@ def test_interval_reaches_along_a_ridge():
     half_width = 1.96 * own.std() / np.sqrt(40)
     assert abs(params[2]) < 0.1 and abs(params[0]) < 0.05
     assert (hi[2] - lo[2]) / 2 == pytest.approx(half_width, rel=0.15)
+
+
+def test_a_fit_that_does_not_settle_says_so(caplog):
+    rng = np.random.default_rng(0)
+
+    class Noise:
+        cam_id, turn_s, n = CAM, 0.1, np.ones(4)
+        coarse = np.zeros((len(camera_angles._COARSE), 4))
+
+        def scores(self, params):
+            return rng.normal(size=(len(params), 4))
+
+    camera_angles.fit(Noise(), camera_angles.AXES, np.ones(4))
+    assert f"{CAM}: a fit did not settle" in caplog.text
 
 
 def test_a_process_of_its_own_changes_no_digit(drive, monkeypatch):
