@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from wato_common.artifacts import masklets
+from wato_common.artifacts import ArtifactFormatError, masklets
 from wato_semantic_lifting.duplicates import find_duplicates
 
 BAG, CHUNK, CAM = "b", "0000", "CAM_FRONT"
@@ -89,3 +89,15 @@ def test_two_cars_that_hide_each_other_in_part_keep_both_masks():
         ("truck", {s: (40, 60) for s in (1, 2)}),
     )
     assert not found.dropped and not found.pairs
+
+
+@pytest.mark.parametrize("wrong", ["m0", "m1", "m2"])
+def test_masks_of_one_image_that_differ_in_shape_are_refused(wrong):
+    records = []
+    for m in ("m0", "m1", "m2"):
+        shape = (10, 100) if m == wrong else (20, 200)
+        masklets.write_mask(BAG, CHUNK, m, 1, np.ones(shape, bool))
+        records.append(masklets.MaskletRecord(m, CAM, "car", 0.5, (1,)))
+    masklets.write(BAG, CHUNK, records)
+    with pytest.raises(ArtifactFormatError, match=f"{CAM} frame 1 differ in shape"):
+        find_duplicates(masklets.MaskletIndex.load(BAG, CHUNK))

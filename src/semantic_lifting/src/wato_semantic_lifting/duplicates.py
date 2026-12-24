@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Mapping, Sequence
 
+from wato_common.artifact_store import local_path, masks_2d_dir
+from wato_common.artifacts import ArtifactFormatError
 from wato_common.artifacts.masklets import MaskletIndex
 from wato_common.geometry.objects import same_kind
 from wato_semantic_lifting.frames import ImageMasks, MaskClaim
@@ -64,9 +66,17 @@ def find_duplicates(masklets: MaskletIndex) -> Duplicates:
         camera = _Camera(classes)
         for seq in sorted(by_seq):
             claims = []
+            shapes: dict[tuple[int, ...], str] = {}  # -> a masklet that has it
             for label in by_seq[seq]:  # one full-resolution mask at a time
                 mask = masklets.mask(records[label], seq)
+                shapes.setdefault(mask.shape, records[label].masklet_id)
                 claims.append(MaskClaim.from_mask(label, mask))
+            if len(shapes) > 1:
+                raise ArtifactFormatError(
+                    local_path(masks_2d_dir(masklets.bag_id, masklets.chunk_id)),
+                    f"masks of {cam_id} frame {seq} differ in shape: "
+                    + ", ".join(f"{m} {shape}" for shape, m in shapes.items()),
+                )
             repeats = camera.repeats(claims)
             if repeats:
                 dropped[cam_id, seq] = frozenset(repeats)
