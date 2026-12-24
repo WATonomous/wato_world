@@ -7,6 +7,7 @@ import pytest
 
 from wato_common.artifacts import ArtifactFormatError, depth, masklets
 from wato_common.artifacts.frame_index import CameraFrame
+from wato_semantic_lifting.duplicates import find_duplicates
 from wato_semantic_lifting.frames import FrameCache, MaskClaim
 
 BAG, CHUNK, CAM = "b", "0000", "CAM_FRONT"
@@ -30,19 +31,19 @@ def _depth(seq: int, shape=(4, 6)) -> None:
 
 
 def _masklet(
-    masklet_id: str, seqs: tuple[int, ...], shape=(4, 6)
+    masklet_id: str, seqs: tuple[int, ...], shape=(4, 6), cls="car"
 ) -> masklets.MaskletRecord:
     for s in seqs:
         m = np.zeros(shape, bool)
         m[1:3, 1:4] = True
         masklets.write_mask(BAG, CHUNK, masklet_id, s, m)
-    return masklets.MaskletRecord(masklet_id, CAM, "car", 0.5, seqs)
+    return masklets.MaskletRecord(masklet_id, CAM, cls, 0.5, seqs)
 
 
 def _cache(records, max_frames=4) -> FrameCache:
     masklets.write(BAG, CHUNK, records)
-    index = masklets.MaskletIndex.load(BAG, CHUNK)
-    return FrameCache(BAG, CHUNK, index, neighborhood=1, max_frames=max_frames)
+    masks = find_duplicates(masklets.MaskletIndex.load(BAG, CHUNK)).masks
+    return FrameCache(BAG, CHUNK, masks, neighborhood=1, max_frames=max_frames)
 
 
 def test_frame_holds_the_pooled_depth_and_independent_masks():
@@ -58,7 +59,11 @@ def test_frame_holds_the_pooled_depth_and_independent_masks():
 
 def test_overlapping_masks_are_cached_without_pixel_ownership():
     _depth(1)
-    frame = _cache([_masklet("a", (1,)), _masklet("b", (1,))]).get(_ref(1))
+    rider, bicycle = (
+        _masklet("a", (1,), cls="pedestrian"),
+        _masklet("b", (1,), cls="bicycle"),
+    )
+    frame = _cache([rider, bicycle]).get(_ref(1))
     assert len(frame.masks) == 2
     assert all(mask.sample(np.array([1]), np.array([1]))[0] for mask in frame.masks)
 
@@ -66,9 +71,8 @@ def test_overlapping_masks_are_cached_without_pixel_ownership():
 def test_cached_masks_store_only_their_rectangle_without_dense_backing_arrays():
     shape = (100, 200)
     _depth(1, shape=shape)
-    frame = _cache([_masklet("a", (1,), shape), _masklet("b", (1,), shape)]).get(
-        _ref(1)
-    )
+    people = _masklet("a", (1,), shape, "pedestrian"), _masklet("b", (1,), shape)
+    frame = _cache(list(people)).get(_ref(1))
     assert sum(mask.pixels.nbytes for mask in frame.masks) == 12
     assert all(mask.pixels.base is None for mask in frame.masks)
     assert frame.size == (200, 100)

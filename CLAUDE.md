@@ -188,6 +188,9 @@ doesn't load; the trim-bag end-to-end test skips).
   verdicts. frame_index stores no pose; projecting into an image uses
   `FrameIndex`'s `CameraFrame.world_T_ego`, looked up at the image's time, not
   the sweep's (up to 44 ms apart on WATO, 120 ms on nuScenes).
+  When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
+  every component. nuScenes' points are already at their sweep's stamp
+  (`points_at_stamp`), so that profile places them all by the stamp's pose.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be
@@ -228,7 +231,11 @@ doesn't load; the trim-bag end-to-end test skips).
   track's own bottoms; proposal_generation still reads the filled grid.
 - **Lifted instances are chunk-local merged masklets.** `tracking` (the owner
   of cross-camera identity) runs after semantic_lifting, so lifting merges one
-  object's per-camera masklets itself from the LiDAR points they both claim;
+  object's per-camera masklets itself from the LiDAR points they both claim, and
+  one a camera tracks twice from masks that match (`duplicates.py`: the second
+  mask is dropped in that image). Class is an opinion the instance's masks vote
+  on: classes of one kind merge (`wato_common.geometry.objects.CLASS_GROUP`, the
+  one table of kinds), kinds never do, so a rider and the bicycle stay two;
   `lifted_labels` name the instance by its smallest masklet_id and
   `lifted_instances.parquet` lists its masklets and cameras.
   Perception saves independent overlapping masks (`mask_semantics: independent`).
@@ -263,6 +270,9 @@ doesn't load; the trim-bag end-to-end test skips).
   detector scores never promote their strength. Detector + lift is one
   camera evidence family. The WATO profile enables this supplemental
   policy; older geometry-replacement measurements describe a different policy.
+  A class-less lidar_mos box and a lifted box that share too few points to pair
+  are joined when one detector box of the lifted box's kind holds more than half
+  of each one's points (`fusion._joined_by_detector`).
   A lifted or pair box of a car, truck or bus is fit by Zhang et al.'s
   L-shape closeness criterion as Autoware implements it (`box_fit`,
   `fit_bev_box(..., "closeness")`; label_refinement's parked pool too), any

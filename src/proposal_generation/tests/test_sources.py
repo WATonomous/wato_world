@@ -501,6 +501,49 @@ def test_a_pair_whose_union_is_too_big_for_the_class_is_no_pair():
         fusion.match([mos], [car], cfg, size_gate=gate)
 
 
+def _along_x(first, last):
+    """Members of a row of 20 points: those from ``first`` up to ``last``."""
+    return [int(first <= i < last) for i in range(20)]
+
+
+def test_a_detector_box_joins_a_cars_moving_side_and_its_masked_bonnet():
+    side, bonnet = _along_x(0, 6), _along_x(8, 12)
+    car = _source_box("d0", _along_x(0, 13), "fusion_detector", "truck")
+    cfg = FusionConfig(min_shared_points=2)
+    m, f = _source_box("m0", side), _source_box("f0", bonnet, "lifted", "car")
+    assert fusion.match([m], [f], cfg) == []
+    assert fusion.match([m], [f], cfg, detector=[car]) == [(0, 0)]
+    fp = _points(np.column_stack([np.arange(20) / 4, np.zeros(20), np.ones(20)]))
+    (row,) = fusion.fuse(FRAME, [m], [f], fp, None, cfg, detector=[car])
+    assert row.member_proposal_ids == ("m0", "f0", "d0") and row.cls == "car"
+
+
+@pytest.mark.parametrize("inside", [2, 3])  # of the person's 6 points
+def test_a_person_beside_a_car_is_not_joined_to_it_by_the_detectors_box(inside):
+    """The detector's box is a little larger than the car and reaches some of
+    the person's points, whichever of the two is the class-less cluster."""
+    person = _along_x(12, 18)
+    car = _source_box("d0", _along_x(0, 12 + inside), "fusion_detector", "car")
+    cfg = FusionConfig(min_shared_points=2)
+    walking = _source_box("m0", person)
+    parked = _source_box("f0", _along_x(0, 10), "lifted", "car")
+    assert fusion.match([walking], [parked], cfg, detector=[car]) == []
+    moving = _source_box("m1", _along_x(0, 10))
+    standing = _source_box("f1", person, "lifted", "pedestrian")
+    assert fusion.match([moving], [standing], cfg, detector=[car]) == []
+
+
+def test_the_detector_joins_no_car_to_the_truck_ahead_of_it():
+    truck = _source_box("f0", _along_x(0, 10), "lifted", "truck")
+    car = _source_box("m0", _along_x(12, 18))
+    boxes = [
+        _source_box("d0", _along_x(0, 14), "fusion_detector", "truck"),
+        _source_box("d1", _along_x(11, 19), "fusion_detector", "car"),
+    ]
+    cfg = FusionConfig(min_shared_points=2)
+    assert fusion.match([car], [truck], cfg, detector=boxes) == []
+
+
 @pytest.mark.parametrize("gap_m", [0.05, 0.1, 0.3])
 def test_a_pedestrian_beside_a_car_is_not_its_fragment(gap_m):
     """A person standing at a car's corner has ~8x fewer points than it, but

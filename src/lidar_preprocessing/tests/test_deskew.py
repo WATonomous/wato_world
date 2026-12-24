@@ -847,9 +847,7 @@ def test_synthesize_t_offset_from_azimuth_ccw_full_rotation():
     Four points at cardinal directions over a 1-second sweep should map to
     t = 0, 0.25, 0.5, 0.75 seconds.
     """
-    from wato_lidar_preprocessing.deskew._core import (
-        _synthesize_t_offset_ns_from_azimuth,
-    )
+    from wato_common.sweep_times import from_azimuth
 
     xyz = np.array(
         [
@@ -859,9 +857,7 @@ def test_synthesize_t_offset_from_azimuth_ccw_full_rotation():
             [0.0, -1.0, 0.0],  # phi = -π/2   → t = 0.75 s (wraps to +3π/2)
         ]
     )
-    t_ns = _synthesize_t_offset_ns_from_azimuth(
-        xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="ccw"
-    )
+    t_ns = from_azimuth(xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="ccw")
     expected_ns = np.array([0.0, 0.25e9, 0.5e9, 0.75e9])
     np.testing.assert_allclose(t_ns, expected_ns, atol=1.0)
 
@@ -874,41 +870,31 @@ def test_synthesize_t_offset_anchored_at_phi_start():
     azimuth = 0, otherwise per-point times are offset by up to half a
     sweep duration and motion compensation goes in the wrong direction.
     """
-    from wato_lidar_preprocessing.deskew._core import (
-        _synthesize_t_offset_ns_from_azimuth,
-    )
+    from wato_common.sweep_times import from_azimuth
 
     # First point at phi = -π (back), then sweeping CCW.
     xyz = np.array(
         [
             [-1.0, 0.0, 0.0],  # phi = π (or -π)  → t = 0      (sweep start)
-            [
-                0.0,
-                1.0,
-                0.0,
-            ],  # phi = π/2        → t = 0.75 s (CCW from -π is +3π/2 away)
-            [1.0, 0.0, 0.0],  # phi = 0          → t = 0.5  s
             [0.0, -1.0, 0.0],  # phi = -π/2       → t = 0.25 s
+            [1.0, 0.0, 0.0],  # phi = 0          → t = 0.5  s
+            [0.0, 1.0, 0.0],  # phi = π/2        → t = 0.75 s
         ]
     )
-    t_ns = _synthesize_t_offset_ns_from_azimuth(
-        xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="ccw"
-    )
+    t_ns = from_azimuth(xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="ccw")
     # First point is t=0 by definition (it's the anchor).
     assert t_ns[0] == 0.0
     # CCW from phi_start = π (treating -π as +π for the wrap):
-    # phi=π/2  → CCW delta = (π/2 - π) mod 2π = 3π/2 → t = 0.75 s
-    # phi=0    → CCW delta = (0 - π) mod 2π   = π    → t = 0.5  s
     # phi=-π/2 → CCW delta = (-π/2 - π) mod 2π = π/2 → t = 0.25 s
-    expected_ns = np.array([0.0, 0.75e9, 0.5e9, 0.25e9])
+    # phi=0    → CCW delta = (0 - π) mod 2π   = π    → t = 0.5  s
+    # phi=π/2  → CCW delta = (π/2 - π) mod 2π = 3π/2 → t = 0.75 s
+    expected_ns = np.array([0.0, 0.25e9, 0.5e9, 0.75e9])
     np.testing.assert_allclose(t_ns, expected_ns, atol=1.0)
 
 
 def test_synthesize_t_offset_from_azimuth_cw_reverses():
     """CW rotation: t increases in the opposite azimuth direction."""
-    from wato_lidar_preprocessing.deskew._core import (
-        _synthesize_t_offset_ns_from_azimuth,
-    )
+    from wato_common.sweep_times import from_azimuth
 
     xyz = np.array(
         [
@@ -918,9 +904,7 @@ def test_synthesize_t_offset_from_azimuth_cw_reverses():
             [0.0, 1.0, 0.0],  # phi = π/2    → t = 0.75 s (CW)
         ]
     )
-    t_ns = _synthesize_t_offset_ns_from_azimuth(
-        xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="cw"
-    )
+    t_ns = from_azimuth(xyz, sweep_duration_ns=1_000_000_000.0, rotation_dir="cw")
     expected_ns = np.array([0.0, 0.25e9, 0.5e9, 0.75e9])
     np.testing.assert_allclose(t_ns, expected_ns, atol=1.0)
 
@@ -1545,3 +1529,14 @@ def test_remove_close_zero_keeps_close_returns(tmp_env):
     cfg = ComponentConfig(remove_close_m=0.0)
     results = process_chunk(cfg, bag_id, chunk_id)
     assert results[0].n_points == 6  # only the NaN goes
+
+
+def test_points_already_at_the_stamp_are_placed_by_its_pose(tmp_env):
+    _moving_sweep("b_at", "c", has_point_time=False)
+    cfg = ComponentConfig(header_stamp_at="sweep_end", points_at_stamp=True)
+    results = process_chunk(cfg, "b_at", "c")
+    np.testing.assert_allclose(_world_x("b_at", "c"), [5.0, -5.0], atol=1e-3)
+    assert results[0].deskewed
+    # The rays still started where the sensor was: 25 ms before the stamp.
+    origin = np.load(local_path(lidar_world_path("b_at", "c", 0)))["origin"]
+    np.testing.assert_allclose(origin[:2], [-5.0, 0.0], atol=1e-3)

@@ -26,10 +26,11 @@ from wato_common.artifact_store import (
     lidar_sweeps_path,
 )
 from wato_common.artifacts.lidar_sweeps import WorldSweep, read_raw, write_world
-from wato_common.geometry import PoseSample, batch_interpolate_poses, close_to_sensor
+from wato_common.geometry import PoseSample, batch_interpolate_poses
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.pose_lookup import PoseLookup
 from wato_common.schemas import PROCESSED_SWEEPS_SCHEMA, ProcessedSweepMeta
+from wato_common.sweep_times import NoPointTimesError, SweepClock
 from wato_lidar_preprocessing._inputs import load_ego_T_lidar_dict
 from wato_lidar_preprocessing.config import (
     ComponentConfig,
@@ -38,10 +39,6 @@ from wato_lidar_preprocessing.config import (
 )
 
 log = logging.getLogger(__name__)
-
-# Cap on per-point offsets (ns). A 5 Hz sweep is 200 ms = 2e8 ns; we accept
-# up to 1 s. Anything bigger means `point_time_unit` is mis-configured.
-_MAX_POINT_TIME_OFFSET_NS = 1_000_000_000
 
 
 @dataclass
@@ -196,59 +193,16 @@ def _assign_frame_ids(
         r["frame_id"] = int(best) if best >= 0 else None
 
 
-def _synthesize_t_offset_ns_from_azimuth(
-    xyz_lidar: np.ndarray,
-    sweep_duration_ns: float,
-    rotation_dir: str,
-) -> np.ndarray:
-    """Compute per-point time offsets [ns] from azimuth for a rotating LiDAR.
-
-    Sweep start is anchored at phi_start = phi[0] — the raw NPZ preserves
-    the bag's point order, which is firing order for standard rosbag
-    conversions. NuScenes LIDAR_TOP starts at the back of the vehicle
-    (phi ≈ -π), NOT phi = 0, so anchoring on phi[0] (not 0) is required.
-
-    Args:
-        xyz_lidar: (N, 3) float — sensor-frame points in firing order.
-        sweep_duration_ns: full rotation duration in nanoseconds.
-        rotation_dir: "cw" / "ccw" — the scanner's spin direction, from the
-            sensor_model profile (a fixed hardware property, not probed).
-
-    Returns:
-        (N,) float64 — per-point offsets in [0, sweep_duration_ns); offset[0]==0.
-    """
-    n = xyz_lidar.shape[0]
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
-
-    phi = np.arctan2(xyz_lidar[:, 1], xyz_lidar[:, 0])  # (-π, π]
-    phi_start = phi[0]
-
-    if rotation_dir == "ccw":
-        delta = (phi - phi_start) % (2.0 * np.pi)
-    elif rotation_dir == "cw":
-        delta = (phi_start - phi) % (2.0 * np.pi)
-    else:
-        raise ValueError(f"rotation_dir must be 'ccw' or 'cw'; got {rotation_dir!r}")
-    frac = delta / (2.0 * np.pi)
-    return (frac * sweep_duration_ns).astype(np.float64)
-
-
 def _deskew_sweep(
     *,
     raw_path: str,
     header_timestamp_ns: int,
     has_point_time: bool,
-    unit_scale: float,
+    lidar_id: str,
+    clock: SweepClock,
     pose_samples: list[PoseSample],
     ego_T_lidar: np.ndarray,
-    filter_nonfinite: bool,
     pw: Optional[Any],
-    remove_close_m: float = 0.0,
-    synthesize_per_point_times: bool = False,
-    sweep_duration_ns: float = 0.0,
-    rotation_dir: str = "ccw",
-    header_stamp_at: str = "sweep_start",
     allow_uncompensated_motion: bool = False,
 ) -> tuple[dict[str, np.ndarray], str]:
     """Transform one sweep from sensor frame to world frame (float64 xyz).
@@ -260,46 +214,17 @@ def _deskew_sweep(
     or "none" (every point at the header pose — not deskewed).
     """
     raw = read_raw(raw_path)
-    x = raw.x.astype(np.float64)
-    y = raw.y.astype(np.float64)
-    z = raw.z.astype(np.float64)
-    intensity = raw.intensity
-    ring = raw.ring
-    t_offset = raw.t_offset_us
-
     # One keep mask for every per-point array, before Patchwork++ and before
-    # azimuth time synthesis (its anchor is the first kept point), so the world
-    # sweep and every per-sweep file downstream index the same points.
-    keep = np.ones(x.shape[0], dtype=bool)
-    if filter_nonfinite:
-        finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
-        n_drop = int((~finite).sum())
-        if n_drop > 0:
-            log.debug("dropped %d non-finite points from %s", n_drop, raw_path)
-        keep &= finite
-    if remove_close_m > 0:
-        # Returns off the roof, the sensor mount and the body: the nuScenes
-        # devkit's remove_close square, in the sensor frame.
-        close = close_to_sensor(np.stack([x, y, z], axis=1), remove_close_m)
-        n_close = int((close & keep).sum())
-        if n_close > 0:
-            log.debug(
-                "dropped %d returns within %.2f m of the sensor from %s",
-                n_close,
-                remove_close_m,
-                raw_path,
-            )
-        keep &= ~close
+    # the returns' times (the azimuth's anchor is the first kept point), so the
+    # world sweep and every per-sweep file downstream index the same points.
+    keep = clock.kept(raw)
     if not keep.all():
-        x = x[keep]
-        y = y[keep]
-        z = z[keep]
-        if intensity is not None:
-            intensity = intensity[keep]
-        if ring is not None:
-            ring = ring[keep]
-        if t_offset is not None:
-            t_offset = t_offset[keep]
+        log.debug("dropped %d returns from %s", int((~keep).sum()), raw_path)
+    x = raw.x[keep].astype(np.float64)
+    y = raw.y[keep].astype(np.float64)
+    z = raw.z[keep].astype(np.float64)
+    intensity = raw.intensity[keep] if raw.intensity is not None else None
+    ring = raw.ring[keep] if raw.ring is not None else None
 
     n = x.shape[0]
     xyz_lidar = np.stack([x, y, z], axis=1)  # (N, 3)
@@ -307,51 +232,20 @@ def _deskew_sweep(
     # Per-sweep ground extraction runs in SENSOR frame.
     ground_mask = _estimate_ground_mask(xyz_lidar, pw)
 
-    # A per-point time field that is present but all zero carries no timing —
-    # every point would get the header pose.  The WATO Velodyne bags publish
-    # exactly that, so treat it as missing and let the azimuth fallback below
-    # compensate the sweep.
-    if t_offset is not None and n > 0 and not np.any(t_offset != 0):
-        t_offset = None
-
-    if has_point_time and t_offset is not None:
-        offset_ns = t_offset.astype(np.float64) * unit_scale
-        # Fail loudly on mis-configured point_time_unit (offsets explode by
-        # 1e3 or 1e9 → kilometre-scale displacement).
-        max_abs = float(np.max(np.abs(offset_ns))) if offset_ns.size else 0.0
-        if max_abs > _MAX_POINT_TIME_OFFSET_NS:
+    try:
+        offset_ns, time_source = clock.offsets_ns(raw, keep, lidar_id, has_point_time)
+    except NoPointTimesError as exc:
+        if n > 0 and not allow_uncompensated_motion:
             raise ValueError(
-                f"per-point time offsets exceed {_MAX_POINT_TIME_OFFSET_NS} ns "
-                f"(max |offset|={max_abs:.0f} ns) — `point_time_unit` is likely "
-                "mis-configured for this lidar."
-            )
-        t_ns = header_timestamp_ns + offset_ns
-        time_source = "point_time"
-    elif synthesize_per_point_times and n > 0 and sweep_duration_ns > 0:
-        # No usable per-point times: synthesize from azimuth. Otherwise every
-        # point gets the header pose and statics smear across voxels.
-        offset_ns = _synthesize_t_offset_ns_from_azimuth(
-            xyz_lidar, sweep_duration_ns, rotation_dir
-        )
-        if header_stamp_at == "sweep_end":
-            # The stamp marks the last-fired point, so the first-fired point
-            # (offset 0) was measured one rotation earlier.
-            offset_ns = offset_ns - sweep_duration_ns
-        t_ns = header_timestamp_ns + offset_ns
-        time_source = "azimuth"
-    elif n == 0 or allow_uncompensated_motion:
-        t_ns = np.full(n, float(header_timestamp_ns), dtype=np.float64)
-        time_source = "none"
-    else:
-        raise ValueError(
-            "deskew has no way to compensate intra-sweep ego motion: the raw "
-            "NPZ has no usable per-point timestamps (missing or all zero) AND "
-            "synthesize_per_point_times is False. Either (a) re-ingest with a "
-            "bag that has per-point times, (b) set synthesize_per_point_times: "
-            "true to synthesize from azimuth (recommended for rotating "
-            "LiDARs), or (c) set allow_uncompensated_motion: true if you "
-            "accept smeared statics potentially leaking into dynamic_map.npz."
-        )
+                f"deskew has no way to compensate intra-sweep ego motion: {exc}. "
+                "Either (a) re-ingest with a bag that has per-point times, (b) set "
+                "synthesize_per_point_times: true to synthesize from azimuth "
+                "(recommended for rotating LiDARs), or (c) set "
+                "allow_uncompensated_motion: true if you accept smeared statics "
+                "potentially leaking into dynamic_map.npz."
+            ) from exc
+        offset_ns, time_source = np.zeros(n, dtype=np.float64), "none"
+    t_ns = header_timestamp_ns + clock.placed_ns(offset_ns)
 
     unique_ts, inv = np.unique(t_ns.astype(np.int64), return_inverse=True)
 
@@ -364,9 +258,11 @@ def _deskew_sweep(
     xyz_world = np.einsum("nij,nj->ni", R, xyz_lidar) + t
 
     # Sensor origin at the sweep midpoint timestamp — halves worst-case
-    # positional error vs picking sweep-start or sweep-end.
-    mid_idx = len(unique_ts) // 2
-    sensor_origin = world_T_lidar_u[mid_idx, :3, 3].copy()
+    # positional error vs picking sweep-start or sweep-end. The rays started
+    # where the sensor was when it fired, wherever their points are placed.
+    fired = np.unique((header_timestamp_ns + offset_ns).astype(np.int64))
+    mid = batch_interpolate_poses(pose_samples, fired[[len(fired) // 2]])
+    sensor_origin = (mid @ ego_T_lidar)[0, :3, 3].copy()
 
     out: dict[str, np.ndarray] = {
         "x": xyz_world[:, 0],
@@ -399,7 +295,7 @@ def process_chunk(
         write_table([], PROCESSED_SWEEPS_SCHEMA, index_uri)
         return []
 
-    unit_scale = cfg.point_time_scale_to_ns()
+    clock = cfg.clock()
 
     sweep_rows = read_rows(lidar_sweeps_path(bag_id, chunk_id))
 
@@ -407,10 +303,6 @@ def process_chunk(
     ego_T_lidar_by_id = load_ego_T_lidar_dict(bag_id, lidar_ids)
 
     pw = _make_patchwork(cfg.patchwork, required=cfg.require_patchwork)
-
-    # Rotation direction and period come from each lidar's profile (a mixed rig
-    # may differ per scanner).
-    sensor_by_lidar = {lid: cfg.build_sensor_model(lid) for lid in lidar_ids}
 
     results: list[DeskewResult] = []
     meta_rows: list[dict] = []
@@ -426,7 +318,6 @@ def process_chunk(
         lid = row["lidar_id"]
         if lid not in ego_T_lidar_by_id:
             continue
-        sensor = sensor_by_lidar[lid]
 
         sweep_id = int(row["sweep_id"])
         header_ts = int(row["header_timestamp_ns"])
@@ -467,16 +358,11 @@ def process_chunk(
                 raw_path=raw_path,
                 header_timestamp_ns=header_ts,
                 has_point_time=has_pt,
-                unit_scale=unit_scale,
+                lidar_id=lid,
+                clock=clock,
                 pose_samples=pose_samples,
                 ego_T_lidar=ego_T_lidar,
-                filter_nonfinite=cfg.filter_nonfinite_points,
                 pw=pw,
-                remove_close_m=cfg.remove_close_m,
-                synthesize_per_point_times=cfg.synthesize_per_point_times,
-                sweep_duration_ns=sensor.sweep_duration_ns,
-                rotation_dir=sensor.rotation_dir,
-                header_stamp_at=cfg.header_stamp_at,
                 allow_uncompensated_motion=cfg.allow_uncompensated_motion,
             )
         except Exception as exc:  # noqa: BLE001 — record failure, keep going

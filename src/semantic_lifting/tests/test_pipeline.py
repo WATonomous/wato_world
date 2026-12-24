@@ -387,6 +387,33 @@ def test_one_objects_masklets_merge_into_one_instance():
     assert (inst.n_points_labeled, inst.n_sweeps) == (3, 1)
 
 
+def test_a_car_one_camera_tracks_twice_and_another_calls_a_truck_is_one_instance():
+    _stage_chunk(cams=(("CAM_A", 0.9), ("CAM_B", 0.4)))
+    a, b = (
+        replace(r, cls=cls)
+        for r, cls in zip(masklets.read(BAG, CHUNK), ("car", "truck"))
+    )
+    again = replace(a, masklet_id="m_CAM_A2", det_score=0.5)
+    masklets.write_mask(
+        BAG,
+        CHUNK,
+        again.masklet_id,
+        SEQ,
+        masklets.read_mask(BAG, CHUNK, "m_CAM_A", SEQ),
+    )
+    masklets.write(BAG, CHUNK, [a, b, again])
+    cfg = ComponentConfig()
+    cfg.instances.min_shared_points = 3
+    run(cfg, bag_id=BAG)
+
+    (inst,) = lifted_labels.read_instances(BAG, CHUNK)
+    assert inst.cls == "car" and inst.n_points_labeled == 3
+    assert inst.masklet_ids == ("m_CAM_A", "m_CAM_A2", "m_CAM_B")
+    claims = lifted_candidates.read_sweep(BAG, CHUNK, SWEEP, n_points=len(POINTS))
+    assert claims.point_indices.tolist() == [0, 1, 2]
+    assert claims.confidences.tolist() == [1.0] * 3
+
+
 def _drop_depth(cam):
     os.remove(local_path(depth_2d_path(BAG, CHUNK, cam, SEQ)))
 

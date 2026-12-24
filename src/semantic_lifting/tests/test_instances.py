@@ -1,16 +1,23 @@
-"""Tests for instances.py — merging one object's masklets across cameras."""
+"""Tests for instances.py — merging one object's masklets."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from wato_common.artifacts.masklets import MaskletRecord
-from wato_semantic_lifting.instances import CoClaims, merge_masklets
+from wato_semantic_lifting.instances import (
+    CoClaims,
+    instance_class,
+    merge_masklets,
+)
 from wato_semantic_lifting.voting import Votes
 
 
-def _rec(masklet_id: str, cam: str, cls="car", frames=(1, 2, 3)) -> MaskletRecord:
-    return MaskletRecord(masklet_id, cam, cls, 0.5, tuple(frames))
+def _rec(
+    masklet_id: str, cam: str, cls="car", frames=(1, 2, 3), det_score=0.5
+) -> MaskletRecord:
+    return MaskletRecord(masklet_id, cam, cls, 0.5, tuple(frames), det_score=det_score)
 
 
 def _votes(*rows: tuple[int, int, int]) -> Votes:
@@ -31,10 +38,11 @@ def _co(*sweeps: Votes | tuple[Votes, np.ndarray]) -> CoClaims:
     return co
 
 
-def _merge(records, co, n=2, frac=0.5, sep=3.0):
+def _merge(records, co, duplicates=(), n=2, frac=0.5, sep=3.0):
     return merge_masklets(
         records,
         co,
+        frozenset(duplicates),
         min_shared_points=n,
         min_shared_fraction=frac,
         max_separation_m=sep,
@@ -74,10 +82,63 @@ def test_weak_or_incidental_overlap_does_not_merge():
     assert _merge(records, co, n=2, frac=0.2) == [0, 0]
 
 
-def test_different_classes_never_merge():
-    records = [_rec("a", "A", cls="car"), _rec("b", "B", cls="truck")]
-    co = _co(_votes((0, 0, 0), (1, 0, 0), (0, 1, 1), (1, 1, 1)))
-    assert _merge(records, co) == [0, 1]
+SAME_POINTS = _votes((0, 0, 0), (1, 0, 0), (0, 1, 1), (1, 1, 1))
+
+
+def test_a_pickup_two_cameras_name_differently_is_one_object_of_the_voted_class():
+    records = [
+        _rec("a", "A", cls="car", frames=range(6), det_score=0.6),
+        _rec("b", "B", cls="truck", frames=range(4), det_score=0.8),
+    ]
+    instance = merge_masklets(
+        records,
+        _co(SAME_POINTS),
+        frozenset(),
+        min_shared_points=2,
+        min_shared_fraction=0.5,
+        max_separation_m=3.0,
+    )
+    assert instance.tolist() == [0, 0]
+    # Six images at 0.6 outvote four at 0.8.
+    assert instance_class(records, instance) == ["car", "car"]
+
+
+@pytest.mark.parametrize(
+    "classes", [("pedestrian", "car"), ("pedestrian", "bicycle"), ("bicycle", "car")]
+)
+def test_a_person_beside_a_car_and_a_rider_stay_two_objects(classes):
+    """They cover the same points as what they stand before or ride."""
+    records = [_rec("a", "A", cls=classes[0]), _rec("b", "B", cls=classes[1])]
+    assert _merge(records, _co(SAME_POINTS)) == [0, 1]
+    assert instance_class(records, np.array([0, 1])) == list(classes)
+
+
+def test_a_car_close_behind_a_truck_stays_its_own_object():
+    """Camera B's truck mask reaches a few of the car's points; both cameras
+    see both vehicles."""
+    records = [
+        _rec("car_a", "A", cls="car"),
+        _rec("car_b", "B", cls="car"),
+        _rec("truck_a", "A", cls="truck"),
+        _rec("truck_b", "B", cls="truck"),
+    ]
+    v = _votes(
+        *[(p, 0, 0) for p in range(10)],
+        *[(p, 1, 1) for p in range(10)],
+        *[(p, 0, 2) for p in range(20, 50)],
+        *[(p, 1, 3) for p in (7, 8, 9, *range(20, 50))],
+    )
+    assert _merge(records, _co(v)) == [0, 0, 2, 2]
+
+
+def test_one_car_tracked_twice_by_a_camera_joins_what_each_track_is_matched_to():
+    """Camera A's a and c are one car (duplicates), so camera B's and C's
+    masklets on it are too, though B and C share no points."""
+    records = [_rec("a", "A"), _rec("b", "B"), _rec("c", "A"), _rec("d", "C")]
+    first = _votes((0, 0, 0), (1, 0, 0), (0, 1, 1), (1, 1, 1))
+    later = _votes((0, 0, 2), (1, 0, 2), (0, 2, 3), (1, 2, 3))
+    assert _merge(records, _co(first, later)) == [0, 0, 2, 2]
+    assert _merge(records, _co(first, later), duplicates={(0, 2)}) == [0, 0, 0, 0]
 
 
 def test_two_masklets_seen_together_by_one_camera_stay_apart():

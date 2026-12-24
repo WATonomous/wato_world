@@ -87,13 +87,20 @@ Per-point times come from, in order:
 1. the sweep's own time field, if any value is non-zero (`point_time_unit`
    converts it);
 2. otherwise, with `synthesize_per_point_times: true`, the point's azimuth over
-   the profile's rotation period. `header_stamp_at` places the stamp:
-   `sweep_start` counts forward (nuScenes; unverified), `sweep_end` counts back
-   one rotation (WATO, whose Velodyne `time` fields are all zero);
+   the profile's rotation period, followed along the firing order: a sweep may
+   cover more than a turn (363° on the WATO VLP-32C), so the azimuth alone would
+   date its last returns a rotation early. `header_stamp_at` places the stamp:
+   `sweep_start` counts forward, `sweep_end` counts back one rotation (WATO,
+   whose Velodyne `time` fields are all zero; nuScenes);
 3. otherwise the sweep fails (`deskew_failed`), unless
    `allow_uncompensated_motion: true` puts every point at the header pose.
 
 `lidar_proc_index.deskewed` is False only in case 3.
+
+`points_at_stamp: true` (nuScenes) says the recording's points were already
+moved to where they are seen from at the stamp. They are then placed by the
+stamp's pose; their own times still say where the sensor was (`origin`). Times
+and placement are `wato_common.sweep_times.SweepClock`'s.
 
 ### B — Static/dynamic
 
