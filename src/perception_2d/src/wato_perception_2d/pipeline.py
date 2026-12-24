@@ -41,7 +41,6 @@ from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
     depth_2d_dir,
-    depth_stats_path,
     detections_2d_path,
     frame_index_path,
     local_path,
@@ -1153,7 +1152,6 @@ def _write_chunk_manifest(
                 else {}
             ),
             "depth_2d": depth_2d_dir(bag_id, chunk_id),
-            "depth_stats": depth_stats_path(bag_id, chunk_id),
             **(
                 {"mask_quality": mask_quality.directory_uri(bag_id, chunk_id)}
                 if cfg.segmentation.mask_quality
