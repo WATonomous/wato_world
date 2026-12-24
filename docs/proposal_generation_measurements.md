@@ -297,10 +297,9 @@ A larger cluster radius doesn't help: the red car keeps the same 173 returns
 from 1 to 4 m, and the SUV at 2.5 m gains 7 returns but widens 1.68 → 2.75 m
 (16.2 m long at 4 m). The thin "car" beside the signpost is a 0.63 × 0.17 m
 group of 42 returns, grounded to 2.25 m tall. With NN's independently
-estimated rotation, lifting gives that mask the moving SUV's returns instead
-("WATO camera alignment" in `semantic_lifting_measurements.md`): this frame's
-root cause is the camera's orientation, and the partial shapes remain after
-it.
+estimated rotation, lifting gives that mask the moving SUV's returns instead:
+this frame's root cause is the camera's orientation, and the partial shapes
+remain after it.
 
 What would fix the rest: track-consistent shape completion from the observed
 near surface, and ownership checks for weak lifted instances, measured on

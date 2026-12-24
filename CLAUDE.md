@@ -142,7 +142,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -425,7 +425,10 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `docs/lidar_preprocessing_measurements.md` ("VLS-128") has what was
   measured; the `.wato` values it inherits are unmeasured on this sensor. The
   recording's `/tf_static` already carries `calibration_rotfix_v2`, so ingest
-  takes the bag's calibration, never `--calibration` v2. So does
+  takes the bag's calibration, never `--calibration` v2. v2's angles are off by
+  up to 2.8° (July 7 uses v3): measure such a recording with `./watod run
+  semantic_lifting camera-angles`, which changes nothing and writes a candidate
+  file (`src/semantic_lifting/README.md`, "Check camera angles"). So does
   `perception_2d.wato.yaml` = `perception_2d.yaml` + the rig's per-camera
   `ego_mask` polygons (roof rack, hood, antenna) + `detection.backend: sam3`
   (a test fails on any other drift): without the mask the rack is tracked as
