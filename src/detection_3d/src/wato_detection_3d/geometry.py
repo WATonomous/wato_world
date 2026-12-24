@@ -69,11 +69,6 @@ def heading_in_model(rot: float) -> float:
     return -rot - math.pi / 2.0
 
 
-def rot_from_heading(heading: float) -> float:
-    """Inverse of heading_in_model."""
-    return -heading - math.pi / 2.0
-
-
 def _wrap(theta: float) -> float:
     t = math.remainder(theta, 2.0 * math.pi)
     return math.pi if t == -math.pi else t
@@ -109,25 +104,4 @@ def to_world(
         heading=_wrap(math.atan2(front[1], front[0])),
         vx=float(v[0]),
         vy=float(v[1]),
-    )
-
-
-def from_world(world_T_model: np.ndarray, box: WorldBox) -> tuple[float, ...]:
-    """Inverse of to_world on a level frame: (x, y, z, w, l, h, rot, vx, vy). For tests and for checking a conversion against labels."""
-    model_T_world = np.linalg.inv(world_T_model)
-    R = model_T_world[:3, :3]
-    c = model_T_world @ np.array([box.cx, box.cy, box.cz, 1.0])
-    front = R @ np.array([math.cos(box.heading), math.sin(box.heading), 0.0])
-    v = R @ np.array([box.vx, box.vy, 0.0])
-    rot = rot_from_heading(math.atan2(front[1], front[0]))
-    return (
-        float(c[0]),
-        float(c[1]),
-        float(c[2]),
-        box.w,
-        box.l,
-        box.h,
-        _wrap(rot),
-        float(v[0]),
-        float(v[1]),
     )

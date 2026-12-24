@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from wato_common.geometry.camera_model import CameraModel, validate_transform
+from wato_common.geometry.camera_model import CameraModel
 
 
 def _camera(K: np.ndarray | CameraModel) -> CameraModel:
@@ -61,30 +61,3 @@ def project_lidar_to_image(
         valid: (N,) bool — True for points in front of camera and inside image.
     """
     return _camera(K).project(points_lidar, cam_T_lidar, image_size)
-
-
-def lift_pixel_to_world(
-    u: float,
-    v: float,
-    depth_m: float,
-    K: np.ndarray | CameraModel,
-    world_T_ego: np.ndarray,
-    ego_T_cam: np.ndarray,
-) -> np.ndarray:
-    """Back-project a single pixel at known depth into the world frame.
-
-    Args:
-        u, v: pixel coordinates.
-        depth_m: metric depth (z in camera frame, metres).
-        K: calibrated CameraModel, or a bare undistorted (3, 3) matrix.
-        world_T_ego: (4, 4) SE3 — ego pose in world frame.
-        ego_T_cam: (4, 4) SE3 — camera extrinsic (cam frame → ego frame).
-
-    Returns:
-        (3,) world-frame point.
-    """
-    p_cam = np.r_[_camera(K).unproject(np.array([[u, v]]), depth_m)[0], 1.0]
-    p_world = (validate_transform(world_T_ego) @ validate_transform(ego_T_cam) @ p_cam)[
-        :3
-    ]
-    return p_world

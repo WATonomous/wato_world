@@ -527,47 +527,6 @@ MASKLET_SCHEMA = pa.schema(
 
 
 # ---------------------------------------------------------------------------
-# perception_2d — metric depth (Depth Anything V2 disparity fit to LiDAR).
-# ---------------------------------------------------------------------------
-
-
-class DepthFrameRow(BaseModel):
-    """Per-frame metadata for the depth_2d artifact (the actual arrays live in npz).
-
-    fit_status: 0=ok, 1=fell back to a prior frame's fit, 2=fit failed entirely.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    bag_id: str
-    chunk_id: str
-    cam_id: str
-    frame_seq: int
-    disp_scale: float  # 1 / d_lidar = disp_scale * disparity + disp_shift
-    disp_shift: float
-    n_anchors: int  # (d_lidar, disparity) pairs before RANSAC
-    n_inliers: int  # RANSAC inliers
-    rmse_inliers_m: float
-    fit_status: int
-
-
-DEPTH_FRAME_SCHEMA = pa.schema(
-    [
-        pa.field("bag_id", pa.string()),
-        pa.field("chunk_id", pa.string()),
-        pa.field("cam_id", pa.string()),
-        pa.field("frame_seq", pa.int64()),
-        pa.field("disp_scale", pa.float64()),
-        pa.field("disp_shift", pa.float64()),
-        pa.field("n_anchors", pa.int64()),
-        pa.field("n_inliers", pa.int64()),
-        pa.field("rmse_inliers_m", pa.float64()),
-        pa.field("fit_status", pa.int32()),
-    ]
-)
-
-
-# ---------------------------------------------------------------------------
 # semantic_lifting — per-sweep diagnostics (actual labels in npz).
 # ---------------------------------------------------------------------------
 

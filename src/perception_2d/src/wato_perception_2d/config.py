@@ -415,10 +415,6 @@ class ComponentConfig(BaseModel):
             _synonym_map_cache[self.prompts_path] = cached
         return cached
 
-    def class_from_synonym(self, synonym: str) -> str:
-        """Map a detected synonym back to its canonical class name."""
-        return self.synonym_to_class_map().get(synonym.lower(), synonym)
-
 
 def load_config(path: str) -> ComponentConfig:
     with open(path, "r", encoding="utf-8") as fh:
