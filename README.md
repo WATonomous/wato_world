@@ -106,7 +106,7 @@ wato_world/
 │   └── student_training/
 ├── docker/                      # one Dockerfile per component + base + template
 ├── modules/                     # docker-compose.{yaml,dev,gpu}.yaml
-├── config/                      # prompts.yaml; pipeline.yaml (stub components)
+├── config/                      # prompts.yaml
 ├── docs/                        # measurements, bag survey, design notes
 └── data/                        # bind-mounted into containers (git-ignored)
 ```
