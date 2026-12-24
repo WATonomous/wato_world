@@ -187,55 +187,73 @@ angles (May 30, 6,998 views: share of an object's returns inside its mask 0.401
 against the image; checked on 0004–0006, also in the depth maps.
 
 **The command against it.** Degrees to add, tilt / pan / roll, with the 95%
-interval; "–" is no recommendation. May 30 is `may_30_ring_road_test_5_3`,
-clips 0000–0006, where the other five cameras have too few objects.
+interval; "–" is no recommendation.
 
-| Camera | v3 − v2 | July 7 scored with v2 | May 30 scored with v2 |
-|---|---|---|---|
-| NN | – / −0.26 / – | – / −0.22 [−0.25, −0.19] / – | not enough |
-| NE | −1.29 / – / +1.10 | −1.44 [−1.50, −1.37] / – / +1.61 [+1.34, +1.84] | not enough |
-| EE | −0.98 / −0.17 / – | −0.98 [−1.06, −0.89] / – / – | not enough |
-| SE | +0.44 / +0.22 / +0.51 | – / – / – | not enough |
-| SS | – | – | not enough |
-| SW | +0.21 / – / – | +0.27 [+0.24, +0.30] / – / – | +0.35 [+0.31, +0.40] / – / −0.41 [−0.56, −0.29] |
-| WW | – / −1.30 / −2.80 | – / −1.24 [−1.30, −1.18] / −2.59 [−2.79, −2.40] | – / −1.08 [−1.14, −1.00] / −2.48 [−2.80, −2.08] |
-| NW | – | – | – |
+| Camera | v3 − v2 | July 7 scored with v2 |
+|---|---|---|
+| NN | – / −0.26 / – | – / −0.22 [−0.26, −0.20] / – |
+| NE | −1.29 / – / +1.10 | −1.48 [−1.60, −1.31] / – / +1.77 [+1.01, +2.18] |
+| EE | −0.98 / −0.17 / – | −0.97 [−1.10, −0.84] / – / – |
+| SE | +0.44 / +0.22 / +0.51 | – / – / – |
+| SS | – | −0.19 [−0.30, −0.16] / – / – |
+| SW | +0.21 / – / – | +0.28 [+0.24, +0.31] / – / – |
+| WW | – / −1.30 / −2.80 | – / −1.24 [−1.31, −1.18] / −2.55 [−2.80, −2.33] |
+| NW | – | – |
 
-Scored with v3, July 7 gets no recommendation on any camera.
+The intervals hold v3's values or miss them by at most 0.03°, but for SS. On SE
+the command measures +0.41 / +0.21 / +0.55, close to v3, but not surely enough
+to recommend it.
+
+Scored with v3, July 7 gets one recommendation: SS tilt −0.20. It is a small
+leftover at the edge of the rules: there with v2 and with v3, in the masks and
+in the depth maps (−0.29), but not on May 30 (−0.13 and +0.02, no gain on unseen
+clips). With its own candidates as the calibration the command recommends
+nothing on any camera.
+
+**May 30 has the same errors.** `may_30_ring_road_test_5_3`, clips 0000–0006,
+recorded five weeks earlier, also scored with v2. Three cameras have enough
+objects:
+
+- WW: pan −1.08 [−1.18, −0.99], roll −2.51 [−2.82, −2.05]
+- SW: tilt +0.33 [+0.28, +0.39]
+- NW: nothing, as on July 7
+
+NN, NE, EE, SE and SS have fewer than 10 objects in one half, so the command
+gives no angle. What they measured anyway agrees on the large errors: NE tilt
+−1.39 and roll +1.53, EE tilt −0.95, SE tilt +0.55. So the errors were there in
+May already, and every recording made with v2's angles has them.
 
 **Known errors.** v3 on July 7 with one camera turned on purpose (after its
-points were read, so choosing the objects isn't tested); found on so many of 8
-cameras:
-
-| | 0.5° | 1° | 2° |
-|---|---:|---:|---:|
-| tilt | 6 | 8 | 8 |
-| pan | 8 | 8 | 8 |
-| roll | 3 | 5 | 8 |
-
-At most 0.23° was left in tilt and pan and 0.47° in roll. On SS, 4 of the 9 runs
-also recommended a tilt nobody had put in.
+points were read, so choosing the objects isn't tested). The README's table has
+how many were found. EE, with only 20 objects, misses most: all three at 0.5°,
+pan and roll at 1°, roll at 2°. At most 0.23° was left in tilt and pan and 0.47°
+in roll. Only SS got a recommendation nobody had put in: its leftover tilt.
 
 **How many objects.** How often the 95% interval from n objects, drawn 40 times
-on each of five cameras, holds the all-objects result:
+on each of five cameras (four at 40), holds the all-objects result:
 
 | n | 6 | 10 | 15 | 20 | 30 | 40 |
 |---|---:|---:|---:|---:|---:|---:|
-| tilt | 86% | 92% | 93% | 96% | 92% | 96% |
-| pan | 78% | 85% | 88% | 84% | 86% | 88% |
-| roll | 84% | 90% | 96% | 94% | 96% | 98% |
+| tilt | 84% | 86% | 88% | 95% | 92% | 95% |
+| pan | 80% | 88% | 94% | 90% | 96% | 98% |
+| roll | 93% | 92% | 94% | 94% | 96% | 97% |
 
-So 20 is the least the command accepts, and pan's interval is somewhat too
-narrow, mostly from SS.
+So 20 is the least the command accepts.
 
-**The detector's own calibration hardly matters.** Boxes made with v2 instead of
-v3, same masks (clip 0005), move the recommended angles by at most 0.04°. With
-one clip an axis at the edge of a rule can still pass once and fail once.
+**The detector's own calibration hardly matters.** Boxes made with v2 or v3, same
+masks (clip 0005): NN pan −0.23 / −0.22, SW tilt +0.36 / +0.35, WW pan
+−1.21 / −1.26. But with one clip an axis at the edge of a rule can pass once and
+fail once: with v3's boxes WW's pan could be a late image, so only roll was
+recommended, at −2.07 instead of −2.44. Use whole recordings.
 
-**Still uncertain.** Roll to about 0.5°: on NE the command and v3 differ by that
-much, yet neither finds anything left when v3 is scored. Pan by 0.2–0.3° if images are stamped
-late. SE's v3 angles: the command measures +0.29 / +0.18 / +0.48 but can't
-confirm any of them. The depth maps alone agree on every large error but read tilt 0.1–0.4°
-higher than the masks on May 30, so they only check, never fit.
-nuScenes 0061 and 1100 get no recommendation, but have at most 21 objects per
-camera, so that says little.
+**Still uncertain.**
+
+- Roll on NE, between +1.0 and +2.2. Along that range the score is the same if
+  tilt moves by −0.3° per degree of roll. Eleven draws of the returns, 100
+  returns per view instead of 30 and other starting angles all leave it there.
+- Pan by 0.2–0.4°, if images are stamped late.
+- The depth maps agree on every large error but read tilt 0.1–0.5° higher than
+  the masks on May 30, so they only check, never fit.
+
+**nuScenes is no test of this command.** Every camera of scenes 0061 and 1100 has
+too few objects (at most 21, never 10 in each half), so it gives no angle there.

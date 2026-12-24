@@ -131,8 +131,18 @@ def viz_cmd(
     default=None,
     help="Output directory. Default: camera_angles/ in the recording's artifacts.",
 )
+@click.option(
+    "--workers",
+    default=None,
+    type=click.IntRange(min=1),
+    help="Cameras fitted at once. Default: one per processor.",
+)
 def camera_angles_cmd(
-    bag_id: str, calibration_file: str | None, chunks: str | None, out_dir: str | None
+    bag_id: str,
+    calibration_file: str | None,
+    chunks: str | None,
+    out_dir: str | None,
+    workers: int | None,
 ) -> None:
     """Measure each camera's tilt, pan and roll error; changes no calibration."""
     from wato_semantic_lifting import camera_angles
@@ -142,6 +152,7 @@ def camera_angles_cmd(
         calibration_file=calibration_file,
         chunk_ids=chunks.split(",") if chunks else None,
         out_dir=out_dir,
+        workers=workers,
     )
 
 

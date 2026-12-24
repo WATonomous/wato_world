@@ -19,9 +19,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from itertools import groupby
+from itertools import combinations, groupby
 from pathlib import Path
 from typing import Optional
 
@@ -58,8 +61,8 @@ POINTS_PER_IMAGE, DEPTH_RANGE_M, DEPTH_LIMIT_M = 600, (2.0, 60.0), 249.0
 SEARCH_DEG = 4.0  # farthest angle looked at
 SLOWEST_TURN_S = 0.1  # a 10 Hz LiDAR
 # Drawn again and again from a recording's 113-130 objects, 20 is where the 95%
-# interval holds the full result about as often as it says (tilt 96%, roll 94%;
-# pan 84%, and no better with more). Half of them in each half of the recording.
+# interval holds the full result about as often as it says (tilt 95%, pan 90%,
+# roll 94%; at 10: 86, 88, 92). Half of them in each half of the recording.
 MIN_OBJECTS = 20
 RESAMPLES = 400
 
@@ -201,39 +204,52 @@ def _peaks(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
     return x
 
 
-def fit(points: Points, free, weight, resamples: int = 0):
-    """params (5,) at the best weighted mean score, and with `resamples` the
-    (resamples, 5) refits on redrawn units. `free` names the axes that may
-    move; the returns' own time offset always may."""
+def fit(points: Points, free, weight) -> tuple[np.ndarray, np.ndarray]:
+    """params (5,) at the best weighted mean score, and the (RESAMPLES, 5)
+    refits on redrawn units. `free` names the axes that may move; the returns'
+    own time offset always may."""
     rng = np.random.default_rng(0)
     use = [k for k, a in enumerate((*AXES, LATE)) if a in free] + [4]
-    turn, n = points.turn_s, points.n
+    turn, W = points.turn_s, redraw(weight, RESAMPLES, rng)
+    W = np.column_stack([weight, W])
     limit = np.array([SEARCH_DEG] * 3 + [turn] * 2)
+
+    def peaks(box, density):
+        X = np.zeros((density * len(use), 5))
+        X[1:, use] = rng.uniform(-1, 1, (len(X) - 1, len(use)))
+        Y = points.scores(centre + X * box) @ W / (points.n @ W)
+        out = np.zeros((W.shape[1], 5))
+        # The refits redraw the design too, a tenth of them at a time: where its
+        # points fall moves a flat peak as much as which objects were seen.
+        out[0, use] = _peaks(X[:, use], Y[:, :1])[0]
+        for some in np.array_split(np.arange(1, len(out)), 10):
+            drawn = rng.integers(0, len(X), len(X))
+            out[np.ix_(some, use)] = _peaks(X[np.ix_(drawn, use)], Y[drawn][:, some])
+        return out
+
     rows = (_COARSE[:, [k for k in range(3) if k not in use]] == 0).all(1)
     centre = _COARSE[rows][np.argmax(points.coarse[rows] @ weight)].copy()
-    settled = False
-    for radius in (1.5, 0.8, *[0.5] * 12):
-        start, wide = centre.copy(), turn / 2
-        if radius > 0.5:
-            start[3:], wide = 0, turn
-        box = np.array([radius, radius, 1.5 * radius, wide, wide])
-        # The answer comes from the last design, so that one is dense: how the
-        # points happen to fall must matter less than which objects were seen.
-        X = np.zeros(((24 if settled else 12) * len(use), 5))
-        X[1:, use] = rng.uniform(-1, 1, (len(X) - 1, len(use)))
-        S = points.scores(start + X * box)
-        step = np.zeros(5)
-        step[use] = _peaks(X[:, use], (S @ weight / (n @ weight))[:, None])[0]
-        centre = np.clip(start + step * box, -limit, limit)
-        if settled:
+    for radius in (1.5, 0.8):
+        step = peaks(np.array([radius, radius, 1.5 * radius, turn, turn]), 12)[0]
+        centre[:3] = np.clip(
+            centre + step * np.array([radius, radius, 1.5 * radius, turn, turn]),
+            -limit,
+            limit,
+        )[:3]
+    # Two angles can make up for each other (on a camera that sees its objects
+    # on one side, tilt and roll do): the score is then a long ridge, and a box
+    # that ends on it would cut the interval short. Grow it until the refits
+    # lie inside.
+    box = np.array([0.5, 0.5, 0.75, turn / 2, turn / 2])
+    for _ in range(12):
+        steps = peaks(box, 80)
+        found = np.clip(centre + steps * box, -limit, limit)
+        cut = (np.abs(steps) > 0.95).mean(0) > 0.05
+        cut[3:] = False
+        if not cut.any() and (np.abs(found[0] - centre) < 0.7 * box).all():
             break
-        settled = radius == 0.5 and np.abs(step[:4]).max() < 0.7
-    if not resamples:
-        return centre
-    W = redraw(weight, resamples, rng)
-    out = np.zeros((resamples, 5))
-    out[:, use] = _peaks(X[:, use], S @ W / (n @ W))
-    return centre, np.clip(start + out * box, -limit, limit)
+        centre, box = found[0], np.minimum(np.where(cut, 1.5, 1) * box, limit / 2)
+    return found[0], found[1:]
 
 
 def redraw(weight: np.ndarray, resamples: int, rng) -> np.ndarray:
@@ -269,7 +285,7 @@ def measure(masks: MaskPoints, depths: Optional[DepthPoints]) -> dict:
 
     @lru_cache(maxsize=None)
     def half_fits(free: tuple):
-        return [fit(masks, free, (masks.half == h).astype(float)) for h in (0, 1)]
+        return [fit(masks, free, (masks.half == h).astype(float))[0] for h in (0, 1)]
 
     def gains(free: tuple, axis: str) -> dict:
         """What unseen clips lose when the rest is fitted again without `axis`."""
@@ -283,12 +299,16 @@ def measure(masks: MaskPoints, depths: Optional[DepthPoints]) -> dict:
     late = any(g[1] > 0 for g in found) and all(g[0] > 0 for g in found)
     extra = (LATE,) if late else ()
 
-    result: dict = {"axes": {}}
-    free = AXES
-    while free:
-        params, samples = fit(masks, (*free, *extra), everything, RESAMPLES)
-        both = np.stack([samples, fit(masks, (*free, LATE), everything, RESAMPLES)[1]])
-        (lo, hi), (lo_late, hi_late) = interval(both.swapaxes(0, 1)).swapaxes(0, 1)
+    def judge(free: tuple) -> tuple[float, dict]:
+        """(masks' score, {axis: what speaks for and against it}) of the fit
+        with only these axes free."""
+        params, samples = fit(masks, (*free, *extra), everything)
+        # An axis held at 0 isn't known to be 0, and the others make up for it:
+        # an interval spans the fit with all three free as well.
+        lo, hi = interval(samples)
+        lo, hi = np.minimum(lo, all_free[0]), np.maximum(hi, all_free[1])
+        lo_late, hi_late = interval(fit(masks, (*free, LATE), everything)[1])
+        axes = {}
         for axis in free:
             k = AXES.index(axis)
             gain = gains((*free, *extra), axis)
@@ -305,7 +325,7 @@ def measure(masks: MaskPoints, depths: Optional[DepthPoints]) -> dict:
                 why.append("interval includes 0")
             elif lo_late[k] <= 0 <= hi_late[k]:
                 why.append("a late image would explain it as well")
-            result["axes"][axis] = {
+            axes[axis] = {
                 "angle": float(params[k]),
                 "interval": [float(lo[k]), float(hi[k])],
                 "interval_if_late": [float(lo_late[k]), float(hi_late[k])],
@@ -313,22 +333,28 @@ def measure(masks: MaskPoints, depths: Optional[DepthPoints]) -> dict:
                 "gain": gain,
                 "why": why,
             }
-        if free == AXES:
-            result["image_late_ms"] = 1e3 * float(params[3]) if late else None
-        if not any(result["axes"][a]["why"] for a in free):
+        return masks.scores(params[None]).sum(), axes
+
+    params, samples = fit(masks, (*AXES, *extra), everything)
+    all_free = interval(samples)
+    result: dict = {
+        "axes": judge(AXES)[1],
+        "change": {},
+        "image_late_ms": 1e3 * float(params[3]) if late else None,
+    }
+    # Only an axis that holds while the others may move: alone, it could be
+    # standing in for one of them. Of those, the most that hold together.
+    able = [a for a in AXES if not result["axes"][a]["why"]]
+    for size in range(len(able), 0, -1):
+        judged = [judge(free) for free in combinations(able, size)]
+        hold = [j for j in judged if not any(a["why"] for a in j[1].values())]
+        if hold:
+            axes = max(hold, key=lambda j: j[0])[1]
+            result["axes"] |= axes
+            result["change"] = {a: axes[a]["angle"] for a in axes}
             break
-
-        # The axis that says least for itself goes first; the rest are refitted.
-        def strength(axis):
-            a = result["axes"][axis]
-            return -len(a["why"]), abs(a["angle"]) / np.ptp(a["interval"])
-
-        free = tuple(a for a in free if a != min(free, key=strength))
-    result["change"] = {a: result["axes"][a]["angle"] for a in free}
     if depths is not None:
-        params, samples = fit(
-            depths, (*AXES, *extra), np.ones(len(depths.n)), RESAMPLES
-        )
+        params, samples = fit(depths, (*AXES, *extra), np.ones(len(depths.n)))
         rows = np.column_stack([params, *interval(samples)])[:3].tolist()
         result["depth_alone"] = dict(zip(AXES, rows))
     return result
@@ -422,14 +448,18 @@ class _Clip:
         x0, y0 = np.maximum(uv.min(0) - pad, 0).astype(int)
         x1, y1 = (uv.max(0) + pad).astype(int)
         masks = self.read_masks(frame.cam_id, frame.camera_seq)
-        return *placed, (x0, y0, masks[y0:y1:2, x0:x1:2].copy())
+        near = [c for m in masks if (c := m[y0:y1:2, x0:x1:2]).any()]
+        if len(near) > 64:  # one bit each
+            log.warning("%s: %d masks near one object", frame.cam_id, len(near))
+            near = sorted(near, key=np.count_nonzero)[-64:]
+        crop = np.zeros(masks[0][y0:y1:2, x0:x1:2].shape, np.uint64)
+        for k, m in enumerate(near):
+            crop |= m.astype(np.uint64) << np.uint64(k)
+        return *placed, (x0, y0, crop)
 
     @lru_cache(maxsize=1)
-    def read_masks(self, cam_id: str, seq: int) -> np.ndarray:
-        """(H, W) uint64: bit k is set where mask k covers the pixel."""
-        records = self.masks.at(cam_id, seq)[:64]
-        masks = [self.masks.mask(r, seq) for r in records]
-        return sum(m.astype(np.uint64) << np.uint64(k) for k, m in enumerate(masks))
+    def read_masks(self, cam_id: str, seq: int) -> list[np.ndarray]:
+        return [self.masks.mask(r, seq) for r in self.masks.at(cam_id, seq)]
 
     def depth_view(self, frame, xyz, rng):
         """One image: static returns across it and its inverse depth."""
@@ -599,6 +629,7 @@ def run(
     calibration_file: Optional[str] = None,
     chunk_ids: Optional[list[str]] = None,
     out_dir: Optional[str] = None,
+    workers: Optional[int] = None,
 ) -> dict:
     """Score a calibration (the recording's own by default); write
     camera_angles.json and, if anything is to change, calibration_candidate.json."""
@@ -616,21 +647,31 @@ def run(
         },
         "cameras": {},
     }
-    for cam, (masks, depths) in collect(bag_id, calib, chunk_ids).items():
-        sides = [0, 0] if masks is None else np.bincount(masks.half, minlength=2)
-        result: dict = {"objects": [int(n) for n in sides], "change": {}}
-        if min(sides) < MIN_OBJECTS / 2:
-            result["not_enough"] = (
-                f"{sum(sides)} objects ({sides[0]} + {sides[1]} in the two halves); "
-                f"needs {MIN_OBJECTS // 2} in each"
-            )
-        else:
+    points = collect(bag_id, calib, chunk_ids)
+    results = report["cameras"]
+    # Spawned, not forked: numpy's threads don't survive a fork.
+    workers = workers or len(os.sched_getaffinity(0))
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(min(workers, len(points)), context) as pool:
+        jobs = {}
+        for cam in list(points):
+            masks, depths = points.pop(cam)
+            sides = [0, 0] if masks is None else np.bincount(masks.half, minlength=2)
+            results[cam] = {"objects": [int(n) for n in sides], "change": {}}
+            if min(sides) < MIN_OBJECTS / 2:
+                results[cam]["not_enough"] = (
+                    f"{sum(sides)} objects ({sides[0]} + {sides[1]} in the two "
+                    f"halves); needs {MIN_OBJECTS // 2} in each"
+                )
+                continue
             if depths is not None and len(set(depths.half)) < 2:
                 depths = None
-            result.update(measure(masks, depths))
-        report["cameras"][cam] = result
-        for line in _lines(cam, result):
-            log.info(line)
+            jobs[cam] = pool.submit(measure, masks, depths)
+        for cam, result in results.items():
+            if cam in jobs:
+                result.update(jobs[cam].result())
+            for line in _lines(cam, result):
+                log.info(line)
     out.mkdir(parents=True, exist_ok=True)
     (out / "camera_angles.json").write_text(json.dumps(report, indent=2) + "\n")
     candidate = out / "calibration_candidate.json"
@@ -683,7 +724,7 @@ def _lines(cam: str, result: dict):
             text += "  depth maps alone {:+.2f} [{:+.2f}, {:+.2f}]".format(
                 *result["depth_alone"][axis]
             )
-        why = ", ".join(c["why"])
+        why = ", ".join(c["why"]) or "doesn't hold without the others"
         yield text + (
             f"  CHANGE {change:+.2f}" if change is not None else f"  stays: {why}"
         )

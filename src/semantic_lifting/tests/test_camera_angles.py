@@ -4,7 +4,9 @@ angle put into the calibration must come out again, and nothing else."""
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -261,6 +263,38 @@ def test_a_turned_camera_is_turned_back(measured, axis):
     assert np.degrees(np.arccos((np.trace(left) - 1) / 2)) < 0.2
     assert np.array_equal(candidate.camera(CAM).K, K)
     assert np.array_equal(candidate.camera(CAM).ego_T_cam[:3, 3], EGO_T_CAM[:3, 3])
+
+
+def test_interval_reaches_along_a_ridge():
+    """Tilt and roll make up for each other: along that ridge the best roll
+    differs by 4 deg from object to object, so its mean over 40 is known to
+    +-1.2 deg, which is wider than the first box searched."""
+    own = np.random.default_rng(0).normal(0, 4.0, 40)
+    own -= own.mean()
+
+    class Ridge:
+        half, turn_s, n = np.arange(40) % 2, 0.1, np.ones(40)
+
+        def scores(self, params):
+            tilt, pan, roll, late, own_late = params.T
+            rest = (tilt + 0.3 * roll) ** 2 + pan**2 + late**2 + own_late**2
+            return -rest[:, None] - 0.01 * (roll[:, None] - own) ** 2
+
+        coarse = property(lambda self: self.scores(camera_angles._COARSE))
+
+    params, refits = camera_angles.fit(Ridge(), camera_angles.AXES, np.ones(40))
+    lo, hi = camera_angles.interval(refits)
+    half_width = 1.96 * own.std() / np.sqrt(40)
+    assert abs(params[2]) < 0.1 and abs(params[0]) < 0.05
+    assert (hi[2] - lo[2]) / 2 == pytest.approx(half_width, rel=0.15)
+
+
+def test_a_process_of_its_own_changes_no_digit(drive, monkeypatch):
+    monkeypatch.setenv("ARTIFACT_ROOT_URI", f"file://{drive}")
+    masks, _ = camera_angles.collect(BAG, Calibration.load(BAG))[CAM]
+    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn")) as pool:
+        there = pool.submit(camera_angles.measure, masks, None).result()
+    assert there == camera_angles.measure(masks, None)
 
 
 def test_too_few_vehicles_give_no_number(measured, monkeypatch):

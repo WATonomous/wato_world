@@ -120,13 +120,16 @@ recording's artifacts (or `--out`), `camera_angles.json` and, if a camera
 should change, `calibration_candidate.json`: the same calibration with only
 those cameras turned, and a note of what was changed and from what.
 `--calibration <file>` scores another calibration file on the same recording;
-`--chunks 0000,0001` reads only those. For example:
+`--chunks 0000,0001` reads only those; `--workers` sets how many cameras are
+fitted at once (default: one per processor; the results are the same). Reading
+11 clips takes two to three minutes and fitting a camera 30 to 70 seconds, with
+2.7 GB of memory at one worker. For example:
 
 ```
 PANO_WW: 56 + 57 objects
-  tilt -0.04 [-0.08, +0.01]  halves -0.09 / -0.00  ...  stays: no gain in the masks of unseen clips, ...
-  pan  -1.24 [-1.30, -1.18]  halves -1.24 / -1.26  ...  CHANGE -1.24
-  roll -2.59 [-2.79, -2.40]  halves -2.52 / -2.61  ...  CHANGE -2.59
+  tilt -0.05 [-0.09, +0.01]  halves -0.10 / -0.01  ...  stays: no gain in the masks of unseen clips, ...
+  pan  -1.24 [-1.31, -1.18]  halves -1.25 / -1.26  ...  CHANGE -1.24
+  roll -2.55 [-2.80, -2.33]  halves -2.53 / -2.59  ...  CHANGE -2.55
 ```
 
 Degrees about the camera's x (right), y (down) and z (forward), to add to the
@@ -139,10 +142,12 @@ time; their returns are moved to the image's time with the car's motion and
 their own. The recording is split into two halves (every other clip), an object
 in one of them only.
 
-**When it recommends a change.** Every axis must hold all of these; the weakest
-that doesn't is set back to 0, and the rest are fitted again:
+**When it recommends a change.** An axis must hold all of these, both while the
+other two may move and with those that don't hold set back to 0:
 
-- the 95% interval (objects redrawn) excludes 0;
+- the 95% interval (objects redrawn) excludes 0. It spans both fits: tilt and
+  roll can make up for each other, so it can be wide on a camera that sees its
+  objects on one side;
 - angles fitted on one half put more returns inside the masks of the other than
   a fit without this axis does, surely (95%);
 - and make the LiDAR agree better with the other half's depth maps, surely;
@@ -154,17 +159,22 @@ A camera needs 20 objects, 10 in each half; with fewer it prints `not enough`
 and no angle. Without depth maps nothing is recommended.
 
 **What it can find.** WATO's right calibration with one camera turned on
-purpose, 20 to 130 objects per camera: every error of 2° was found, and every
-1° error in tilt and pan; at 0.5°, pan always, tilt on 6 of 8 cameras. Roll is
-harder: 5 of 8 at 1°, 3 of 8 at 0.5°. What stayed after the correction was at
-most 0.25° in tilt and pan and 0.5° in roll. So "stays" does not mean the angle
-is right, only that nothing larger than that was seen.
+purpose, 20 to 130 objects per camera, found on so many of 8 cameras:
+
+| | 0.5° | 1° | 2° |
+|---|---:|---:|---:|
+| tilt | 5 | 8 | 8 |
+| pan | 5 | 7 | 8 |
+| roll | 3 | 5 | 7 |
+
+What stayed after a correction was at most 0.25° in tilt and pan and 0.5° in
+roll. So "stays" does not mean the angle is right, only that nothing larger
+could be shown.
 
 **What it can't.** It does not measure camera positions, focal lengths or the
 LiDAR's own mounting; if every camera asks for the same turn of the car, suspect
-the LiDAR. The interval for pan is a little too narrow (it holds the
-all-objects result 84–88% of the time, not 95%). Numbers behind all this:
-"WATO camera alignment" in
+the LiDAR. A wide interval on roll is real: several rolls fit equally well then.
+Numbers behind all this: "WATO camera alignment" in
 [the measurements](../../docs/semantic_lifting_measurements.md).
 
 **Using a candidate.** Read the table first: halves that agree, and an angle
