@@ -666,5 +666,23 @@ labels all made on 2026-12-24, SLF off:
 
 22 filled boxes go and 10 others come (a box refused by one track can be taken
 by the one it touches). None of them is on a labelled car: the change in recall
-is one frame, −0.02 [−0.06, 0.00]. The chunk's labels hold no people, so what
-the change does for them has to be measured on nuScenes.
+is one frame, −0.02 [−0.06, 0.00]. The chunk's labels hold no people.
+
+Both nuScenes scenes do. Detector boxes made on 2026-12-24 and switched on
+(`fusion_detector.enabled`, off in the nuScenes settings, where without them no
+gap is filled); masks older, on YOLO's boxes; nuScenes' labels interpolated to
+every frame, as its devkit does. A track's own object is the one most of its
+not filled boxes are on, and an object counts as found only by its own track.
+Points in % of the labelled boxes (110 objects), joint 95% intervals over
+objects:
+
+| | all | people and two-wheelers |
+|---|---:|---:|
+| found by its own track | 51.2 → 51.2, +0.01 [−0.12, +0.15] | 46.5 → 46.5, 0.00 [−0.19, +0.19] |
+| box of another object's track on it | 1.29 → 1.08, −0.21 [−0.35, −0.07] | 1.81 → 1.54, −0.27 [−0.47, −0.08] |
+| found by any box within 2 m | 52.5 → 52.3, −0.20 [−0.36, −0.04] | 48.3 → 48.1, −0.27 [−0.49, −0.06] |
+
+Tracks have 36 fewer boxes on another object (220 → 184) and 2 more on their
+own (8,699 → 8,701). The last row falls because a neighbour's track that jumped
+onto a person counts there as finding them. For vehicles alone too few objects
+differ to tell.
