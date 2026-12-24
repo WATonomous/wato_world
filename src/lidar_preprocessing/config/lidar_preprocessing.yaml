@@ -21,7 +21,8 @@ lidar_preprocessing:
   # this square (docs/lidar_preprocessing_measurements.md). 1.0 m is the
   # nuScenes devkit's remove_close default.
   remove_close_m: 1.0
-  # nuScenes sweeps carry no per-point times; synthesize from azimuth.
+  # nuScenes sweeps carry no per-point times; synthesize from azimuth. They
+  # only place the sensor here (points_at_stamp).
   synthesize_per_point_times: true
   require_patchwork: true
   allow_uncompensated_motion: false
@@ -47,9 +48,10 @@ lidar_preprocessing:
 
   # nuScenes conversions emit seconds.
   point_time_unit: "seconds"
-  # Unverified for nuScenes: camera trigger offsets only locate the cut
-  # angle, which a rotation's start and end share.
-  header_stamp_at: sweep_start
+  # nuScenes stamps a sweep at its end and has already moved its points there
+  # (docs/lidar_preprocessing_measurements.md, "When a return was fired").
+  header_stamp_at: sweep_end
+  points_at_stamp: true
 
   # ====================================================================
   # Step C — Patchwork++ (mirrors wato_monorepo perception/patchwork

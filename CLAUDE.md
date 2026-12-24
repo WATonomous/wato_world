@@ -189,6 +189,9 @@ doesn't load; the trim-bag end-to-end test skips).
   verdicts. frame_index stores no pose; projecting into an image uses
   `FrameIndex`'s `CameraFrame.world_T_ego`, looked up at the image's time, not
   the sweep's (up to 44 ms apart on WATO, 120 ms on nuScenes).
+  When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
+  every component. nuScenes' points are already at their sweep's stamp
+  (`points_at_stamp`), so that profile places them all by the stamp's pose.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be

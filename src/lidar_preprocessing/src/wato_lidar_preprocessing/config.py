@@ -15,6 +15,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from wato_common.sensor_model import SensorModel, SensorModelParams
+from wato_common.sweep_times import SweepClock
 
 
 class FrameSyncParams(BaseModel):
@@ -271,6 +272,12 @@ class ComponentConfig(BaseModel):
     # Unused when the sweep has real per-point times.
     header_stamp_at: Literal["sweep_start", "sweep_end"] = "sweep_start"
 
+    # The recording's points are no longer as the scanner took them: each was
+    # already moved to where it is seen from at the header stamp (nuScenes).
+    # They are then all placed by the stamp's pose, whenever they were fired;
+    # moving them again would smear them the other way.
+    points_at_stamp: bool = False
+
     # Step C — Patchwork++ parameters.
     patchwork: PatchworkParams = PatchworkParams()
 
@@ -311,14 +318,18 @@ class ComponentConfig(BaseModel):
             raise ValueError(f"dynamic_min_range_m must be >= 0, got {v}")
         return v
 
-    def point_time_scale_to_ns(self) -> float:
-        """Multiplier to convert t_offset_us values to nanoseconds."""
-        scales = {"seconds": 1e9, "microseconds": 1e3, "nanoseconds": 1.0}
-        if self.point_time_unit not in scales:
-            raise ValueError(
-                f"point_time_unit must be one of {list(scales)}, got {self.point_time_unit!r}"
-            )
-        return scales[self.point_time_unit]
+    def clock(self) -> SweepClock:
+        """When each return of a sweep was fired, under these settings."""
+        return SweepClock(
+            self.sensor_model.profile,
+            self.sensor_model.per_lidar,
+            self.header_stamp_at,
+            self.synthesize_per_point_times,
+            self.point_time_unit,
+            self.filter_nonfinite_points,
+            self.remove_close_m,
+            self.points_at_stamp,
+        )
 
     def build_sensor_model(self, lidar_id: Optional[str] = None) -> SensorModel:
         """The datasheet SensorModel for ``lidar_id`` (default: the rig's)."""
