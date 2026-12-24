@@ -212,12 +212,48 @@ near-road cell.
 - Each sweep is recorded 1.5 ms after its stamp, which a start-of-sweep stamp
   can't be. Together with the driver's `timestamp_first_packet: false`, that
   is why the WATO profile sets `header_stamp_at: sweep_end`.
-- **VLP-32C seam points.** The azimuth anchor is the cloud's first point. The
-  VLP-32C's lasers sit at slightly different horizontal angles, so a few points
-  of the first firing land just behind the anchor and are timed one rotation
-  late: ~0.5 % of `lidar_cc` points, ~40 cm off at WATO speeds. Unwrapping by
-  array position wasn't done because nuScenes clouds are ordered differently
-  (their last points wrap past the start angle) and it is unverified there.
+- **A sweep is more than a turn.** Clouds come every 50.43 ms and cover 363°, so
+  the first azimuth drifts 3.2° from sweep to sweep. See the next section.
+
+## When a return was fired
+
+A sweep without per-point times is timed from azimuth, counted from its first
+return. Until 2026-12-24 the azimuth was taken modulo a turn; it is now followed
+along the firing order (`wato_common.sweep_times`).
+
+- **July 7, VLP-32C.** The modulo dated the last 3° of each sweep 50 ms too early
+  (0.7 % of the returns) and those of the first firings whose lasers point behind
+  the first return 50 ms too late (0.4 %). In 42 sweeps of clip 0005, 1.18 % of
+  the returns moved, all of them these, by 0.76 m median and 0.91 m at 90 %; the
+  other 98.82 % are bit-identical. The sensor's `origin` moved by 1 mm median,
+  10 mm at most.
+- **They now lie where they belong.** Moved step by step from the old place to
+  the new and beyond, the static non-ground ones lie nearest to the static
+  returns of the six sweeps around exactly at the new place: median distance
+  0.200 m before and 0.085 m after in clip 0002 (32 sweeps), 0.224 m and 0.093 m
+  in 0005 (20 sweeps). Single sweeps can't tell: where the seam looks sideways at
+  something along the road, every place fits.
+- **VLS-128.** Its clouds carry their own times. Eight of them, placed on a
+  made-up drive at 15 m/s in a turn, are bit-identical to before.
+- **nuScenes stamps a sweep at its end.** At all 39 labelled instants of scene
+  0061 the six images lie 0 to 43 ms before the LiDAR's stamp, in the order the
+  beam passes the cameras.
+- **nuScenes' points are already at the stamp.** The 32 lasers of a firing share
+  one direction, so points moved afterwards show it: the direction then depends
+  on 1 / range. On 20 driving sweeps of scene 0061 the first firings were moved
+  by 45 ms of driving, the last by 1 ms, falling evenly in between (0.0 ms
+  everywhere on July 7); the authors say the same (arXiv 2512.02448, II-B).
+  Deskew moved them a second time, and from the wrong end. At 5 to 10 m/s the
+  true vehicle boxes hold 99.3 % of the best possible number of points with the
+  points left as they are, 96.4 % as they were placed before.
+- **nuScenes' order.** 1,084 firings of 32 returns, clockwise, in firing order.
+  Against that index the azimuth's times are 0.5 ms late in the median and 1.4 ms
+  at 99 %, the points' own move included; the modulo dated 1.55 % of them a turn
+  off. With both facts in the profile every point moved, by 0.11 m median and
+  0.28 m at 90 % (42 sweeps, 4.3 m/s median), and `origin` by 0.21 m median.
+
+The nuScenes numbers elsewhere in `docs/` were measured on the sweeps as they
+were placed before.
 
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 
