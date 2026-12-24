@@ -671,18 +671,21 @@ is one frame, −0.02 [−0.06, 0.00]. The chunk's labels hold no people.
 Both nuScenes scenes do. Detector boxes made on 2026-12-24 and switched on
 (`fusion_detector.enabled`, off in the nuScenes settings, where without them no
 gap is filled); masks older, on YOLO's boxes; nuScenes' labels interpolated to
-every frame, as its devkit does. A track's own object is the one most of its
+every frame, as its devkit does. The labels were first carried over the car
+into the pipeline's world: they come in a frame where the car rolls and
+pitches, and /odom, the pipeline's poses, has neither, so a label 30 m away
+stood up to 2 m too high or low. A track's own object is the one most of its
 not filled boxes are on, and an object counts as found only by its own track.
-Points in % of the labelled boxes (110 objects), joint 95% intervals over
-objects:
+Points in % of the labelled boxes (115 objects, 20,032 boxes), joint 95%
+intervals over objects:
 
 | | all | people and two-wheelers |
 |---|---:|---:|
-| found by its own track | 51.2 → 51.2, +0.01 [−0.12, +0.15] | 46.5 → 46.5, 0.00 [−0.19, +0.19] |
-| box of another object's track on it | 1.29 → 1.08, −0.21 [−0.35, −0.07] | 1.81 → 1.54, −0.27 [−0.47, −0.08] |
-| found by any box within 2 m | 52.5 → 52.3, −0.20 [−0.36, −0.04] | 48.3 → 48.1, −0.27 [−0.49, −0.06] |
+| found by its own track | 44.88 → 44.90, +0.01 [−0.12, +0.15] | 42.00 → 42.00, 0.00 [−0.19, +0.19] |
+| IoU ≥ 0.5 by its own track | 19.16 → 19.19, +0.03 [−0.02, +0.09] | 18.67 → 18.71, too few differ |
+| box of another object's track on it | 1.15 → 0.91, −0.24 [−0.45, −0.03] | 1.63 → 1.37, −0.25 [−0.45, −0.05] |
+| found by any box within 2 m | 46.04 → 45.81, −0.22 [−0.44, −0.01] | |
 
-Tracks have 36 fewer boxes on another object (220 → 184) and 2 more on their
-own (8,699 → 8,701). The last row falls because a neighbour's track that jumped
-onto a person counts there as finding them. For vehicles alone too few objects
-differ to tell.
+Tracks have 48 fewer boxes on another object (231 → 183) and 3 more on their
+own (8,991 → 8,994). The last row falls because a neighbour's track that jumped
+onto a person counts there as finding them.
