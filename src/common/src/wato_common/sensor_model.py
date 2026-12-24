@@ -5,8 +5,8 @@ uses. YAML picks a profile (per lidar_id on a mixed rig); it never states a
 physical constant. Two groups of fields live here:
 
 **Datasheet specs** — `beams`, `fov_up_deg`, `fov_down_deg`, `range_sigma_m`,
-`beam_divergence_rad`, `max_range_m`, `sweep_duration_ms`, `intensity_scale`,
-`rotation_dir`, `firing_cycle_us`. These are published numbers; a wrong value
+`beam_divergence_rad`, `max_range_m`, `sweep_duration_ms`, `rotation_dir`,
+`firing_cycle_us`. These are published numbers; a wrong value
 is a bug with a citable answer. Everything downstream reads them: deskew's
 azimuth-to-time synthesis, classify's log-odds constants and carve geometry,
 and IWU's spherical projection.
@@ -148,7 +148,6 @@ class SensorModel:
         beam_divergence_rad: full-angle beam divergence [rad].
         max_range_m:         max usable range [m]; also the carve compute guard.
         sweep_duration_ms:   one full rotation [ms]; azimuth→time synthesis.
-        intensity_scale:     divisor mapping raw intensity into [0, 1].
         rotation_dir:        spin direction seen from above.
         firing_cycle_us:     time for one full firing sequence of all
                              channels [µs]; with the spin rate it fixes the
@@ -170,7 +169,6 @@ class SensorModel:
     beam_divergence_rad: float
     max_range_m: float
     sweep_duration_ms: float
-    intensity_scale: float
     rotation_dir: Literal["cw", "ccw"]
     firing_cycle_us: float
     p_hit: float = _P_HIT
@@ -306,7 +304,6 @@ _PROFILES: dict[str, SensorModel] = {
         beam_divergence_rad=0.003,
         max_range_m=120.0,
         sweep_duration_ms=50.0,  # WATO runs the rig at ~20 Hz
-        intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,  # VLP-32C manual: 32 channels in 55.296 µs
         as_trained=_VLP32C_AS_TRAINED,
@@ -342,7 +339,6 @@ _PROFILES: dict[str, SensorModel] = {
         beam_divergence_rad=0.003,
         max_range_m=120.0,
         sweep_duration_ms=100.0,  # 600 rpm, the rate the sheet characterizes
-        intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,
         as_trained=_VLS128_AS_TRAINED,
@@ -358,7 +354,6 @@ _PROFILES: dict[str, SensorModel] = {
         beam_divergence_rad=0.003,
         max_range_m=100.0,
         sweep_duration_ms=50.0,
-        intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=55.296,  # VLP-16 manual: 16 firings + recharge, 55.296 µs
     ),
@@ -373,7 +368,6 @@ _PROFILES: dict[str, SensorModel] = {
         beam_divergence_rad=0.0028,
         max_range_m=80.0,
         sweep_duration_ms=50.0,
-        intensity_scale=255.0,
         rotation_dir="cw",
         firing_cycle_us=46.08,  # HDL-32E manual: 32 lasers in 46.08 µs
     ),

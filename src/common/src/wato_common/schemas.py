@@ -493,9 +493,6 @@ class MaskletRow(BaseModel):
     score: float
     frames_present: str  # JSON list[int] — camera_seq values where mask is present
     mask_path: str  # path to directory of per-frame mask PNG files
-    # Unused: rows written before masklet_embeddings.npz name a per-masklet
-    # mean embedding here; nothing reads it.
-    dino_feature_path: Optional[str] = None
     # detector + SAM2 fields
     raw_phrase: str = ""  # raw detector label before canonicalisation
     det_score: float = 0.0  # detector (× SAM2 mask) confidence
@@ -515,7 +512,6 @@ MASKLET_SCHEMA = pa.schema(
         pa.field("score", pa.float64()),
         pa.field("frames_present", pa.string()),
         pa.field("mask_path", pa.string()),
-        pa.field("dino_feature_path", pa.string()),
         pa.field("raw_phrase", pa.string()),
         pa.field("det_score", pa.float64()),
         pa.field("discovery_score", pa.float64()),
@@ -958,7 +954,6 @@ class TrackRow(DetectorColumns):
     confident: bool
     supporting_cam_ids: str = "[]"  # JSON list[str]
     supporting_masklet_ids: str = "[]"  # JSON list[str]
-    dino_feature_path: Optional[str] = None
 
 
 TRACK_SCHEMA = pa.schema(
@@ -982,7 +977,6 @@ TRACK_SCHEMA = pa.schema(
         pa.field("confident", pa.bool_()),
         pa.field("supporting_cam_ids", pa.string()),
         pa.field("supporting_masklet_ids", pa.string()),
-        pa.field("dino_feature_path", pa.string()),
         *_DETECTOR_FIELDS,
     ]
 )
