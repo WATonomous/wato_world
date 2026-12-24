@@ -68,17 +68,10 @@ from wato_common.chunk_spans import owned_windows, shared_spans
 from wato_common.eval import mot, symptoms
 from wato_common.eval.boxes import Tally, match_frame, tally_frame
 from wato_common.eval.instants import gt_by_time
+from wato_common.geometry.objects import CLASS_GROUP
 from wato_common.io.parquet_io import read_rows
 from wato_tracking.detections import FUSION_DETECTOR, LIFTED, instance_of
 
-CLASS_GROUPS = {
-    "car": "vehicle",
-    "truck": "vehicle",
-    "bus": "vehicle",
-    "pedestrian": "pedestrian",
-    "bicycle": "two_wheeler",
-    "motorcycle": "two_wheeler",
-}
 CAUSES = ("early_termination", "wrong_association")
 FLAGS = (
     "new_track_detector_only",
@@ -185,7 +178,7 @@ def switch_causes(
             dict(
                 t_ns=t,
                 gt=list(e["gt"]),
-                group=CLASS_GROUPS.get(gt_class.get(e["gt"]), "other"),
+                group=CLASS_GROUP.get(gt_class.get(e["gt"]), "other"),
                 previous_track=e["previous_track"],
                 track=e["track"],
                 cause=e["cause"],
