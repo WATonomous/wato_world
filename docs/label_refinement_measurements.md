@@ -847,6 +847,65 @@ Tracks can't say how much the axle itself slips: less always fits them better.
 0.05 m/s is given. Against 0.02 and 0.1 m/s the 141 turning cars of the eight
 chunks move by 2 mm or less in the median; 0.2 m/s moves them 3 to 5 mm.
 
+### Every measurement at its own time (2026-12-24)
+
+A frame's boxes were taken for the car's at the sweep's stamp. The laser passes
+it up to a sweep (50 ms) earlier, by a share that changes along the track as the
+sweeps start 3.2° further round each time. Where the start passes the car the
+lag jumps by a whole sweep: a car at 15 m/s jumped by 0.76 m. A frame's time is
+now when the laser passed the car, and each return and outline keeps its own.
+
+July 7 drive, the same noise values for every row. How far the box's end lies
+from the end of the returns, cars over 10 m/s, median / 90 % (m), 71 tracks:
+
+| | within 3 frames of a jump | 3 to 12 frames |
+|---|---|---|
+| everything at the stamp | 0.306 / 0.841 | 0.097 / 0.295 |
+| seam returns dated right, still at the stamp | 0.275 / 0.497 | |
+| own times, seam returns as they were | 0.100 / 0.776 | |
+| both | 0.051 / 0.147 | 0.050 / 0.142 |
+
+The likelihood of the measurements agrees: -2 log L falls by 4,487, and is
+lowest at the times themselves (scaled by 0.8 / 0.9 / 1 / 1.1 / 1.2: -4,359 /
+-4,473 / -4,487 / -4,398 / -4,099). A constant 25 ms gains 906. One time per
+frame, without each return its own, leaves the 90 % at a jump at 0.494 m. The
+mean time of a car's own returns places it better than the azimuth of the box's
+middle where the two differ (0.156 against 0.267 m from the detector's box).
+
+The cameras, which don't share the laser's clock, see the same. How far the
+returns lie from the outlines along the motion, as a share of speed x lag, 214
+tracks of eight chunks (95 % intervals over tracks):
+
+| | at the stamp | own times |
+|---|---|---|
+| returns | 0.86 [0.80, 0.91] | -0.08 [-0.14, -0.04] |
+| detector's boxes | 0.81 [0.75, 0.89] | -0.17 [-0.23, -0.09] |
+
+The images' own time after the stamp, corrected all along, has the same small
+share left (-0.10 +- 0.07 and -0.11 +- 0.09): it isn't the laser's time that is
+off. What it is, is not known; at 10 m/s across the view it is 4 to 9 cm between
+the two ends of a sweep.
+
+Chunk 0005's hand labels, which are drawn on the returns where the laser saw
+them, don't change, and nothing is lost in turns (over 0.7 overlap, as drawn):
+
+| boxes | at the stamp | own times | change |
+|---|---|---|---|
+| all, 5,804 | 29.5 % | 29.8 % | +0.3 [-0.3, 0.9] |
+| turns (1° or more), 1,750 | 38.5 % | 38.3 % | -0.2 [-1.4, 1.0] |
+| tight turns (3° or more), 460 | 25.9 % | 25.4 % | -0.4 [-1.7, 1.1] |
+
+A parked car is one pose, so no measurement of it is moved to another time.
+Before, its estimate had a speed nothing held at zero, which moved its outlines
+between the stamp and the image and could take up a camera's angle error. The
+257 labelled boxes of cars tracking calls parked (8 cars), only this changed,
+bottoms on the measured road: 6.6 % to 6.2 % over 0.7 [-1.3, 0.0] with the
+recording's camera angles. With the corrected ones (`calibration_rotfix_v3`)
+6.6 % to 5.4 % [-2.3, -0.3]: 3 of the 257 boxes are lost at 0.7, from
+0.701-0.708 to 0.699. The mean overlap goes from 0.580 to 0.578 and no car's
+position error changes by more than 2 mm. The clip says little about parked
+cars: only 2 of its 45 labelled ones stand still throughout.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

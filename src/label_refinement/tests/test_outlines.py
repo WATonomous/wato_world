@@ -120,12 +120,14 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         q = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * half
         c, s = np.cos(psi[i]), np.sin(psi[i])
         q += rng.normal(0, 0.02, q.shape)
-        hulls.append(xy[i] + q @ np.array([[c, s], [-s, c]]))
+        corners = xy[i] + q @ np.array([[c, s], [-s, c]])
+        hulls.append(np.column_stack([corners, np.zeros(4)]))
         normals.append(
             _outline(truth[i], psi[i], SIZE, 0.0, rng.normal(0, width_sigma))
         )
     trk = estimate.Track(
         t=t,
+        seen_dt=np.zeros(n),
         ego=np.zeros((n, 2)),
         det=det,
         hulls=hulls,
@@ -148,8 +150,7 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
 
 
 def _widths(trk, truth):
-    v = np.gradient(truth[:, :2], trk.t, axis=0)
-    return noise.widths(trk, truth[:, :3], SIZE, v)
+    return noise.widths(trk, truth[:, :3], SIZE)
 
 
 def test_the_jacobian_covers_the_outlines():

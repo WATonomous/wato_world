@@ -50,7 +50,7 @@ the same differences' correlation from one frame to the next along each track.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Callable, Sequence
 
 import numpy as np
@@ -110,18 +110,28 @@ def _memory(series: list[tuple[np.ndarray, np.ndarray]]) -> float:
     return float(-np.median(dt) / np.log(np.clip(rho, 1e-3, 1 - 1e-6)))
 
 
+def _velocity(trk: Track, xyh: np.ndarray) -> np.ndarray:
+    if len(trk.t) < 2:
+        return np.zeros((len(trk.t), 2))
+    return np.gradient(xyh[:, :2], trk.t, axis=0)
+
+
 def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     """{group: [(times, differences, returns), ...]} of the detector's faces less the
     returns' (or the ground's) along the track, each face its own series.
-    xyh, size: any reasonable box per frame, to tell seen faces from unseen."""
+    xyh, size: any reasonable box per frame, to tell seen faces from unseen, and
+    how fast the object goes."""
     seen = estimate.facing(trk, xyh, size)
+    velocity = _velocity(trk, xyh)
     side: dict[tuple[str, int], list[tuple[float, float, float]]] = {}
     for i, hull in enumerate(trk.hulls):
         if hull is None or not np.isfinite(trk.det[i, 0]):
             continue
         # Along the detector's own axes: a face is a plane across them.
         c, s = np.cos(trk.det[i, 3]), np.sin(trk.det[i, 3])
-        rel = hull - trk.det[i, :2]
+        rel = hull[:, :2] - trk.det[i, :2]
+        # Where they would be had the laser hit them when it passed the object.
+        rel += velocity[i] * (trk.seen_dt[i] - hull[:, 2:])
         u, v = c * rel[:, 0] + s * rel[:, 1], c * rel[:, 1] - s * rel[:, 0]
         flip = -1.0 if np.cos(trk.det[i, 3] - xyh[i, 2]) < 0 else 1.0
         for f, (sign, along) in enumerate(estimate.FACES):
@@ -164,7 +174,7 @@ class Widths:
         return self.along.sum(1) - 2
 
 
-def widths(trk: Track, xyh: np.ndarray, size: np.ndarray, velocity) -> Widths:
+def widths(trk: Track, xyh: np.ndarray, size: np.ndarray) -> Widths:
     o = trk.outlines
     keep = np.array(
         [
@@ -176,18 +186,20 @@ def widths(trk: Track, xyh: np.ndarray, size: np.ndarray, velocity) -> Widths:
     o = estimate.Outlines(*(getattr(o, f.name)[keep] for f in fields(o)))
     k = o.frame
     det = trk.det[k]
-    v = velocity[k]
+    v = _velocity(trk, xyh)[k]
+    since = replace(o, dt=o.dt - trk.seen_dt[k])  # the detector's box
     past = np.empty((len(k), 2))
     a, b = np.empty((len(k), 2)), np.empty((len(k), 2))
     for i in range(len(k)):
-        one = estimate.Outlines(*(getattr(o, f.name)[i : i + 1] for f in fields(o)))
+        one = estimate.Outlines(*(getattr(since, f.name)[i : i + 1] for f in fields(o)))
         h, a[i], b[i] = one.past(
             det[i : i + 1, :3], v[i : i + 1], det[i, 3:4], det[i, 4:], 0.0
         )
         past[i] = h[0]
     returns = np.empty((len(k), 2))
     for i, f in enumerate(k):
-        at = trk.hulls[f] + v[i] * o.dt[i] - o.origin[i, :2]
+        hull = trk.hulls[f]
+        at = hull[:, :2] + v[i] * (o.dt[i] - hull[:, 2:]) - o.origin[i, :2]
         # The outline's planes are near vertical: the returns' height is the
         # box's middle.
         z = det[i, 2] + det[i, 6] / 2 - o.origin[i, 2]
@@ -296,7 +308,7 @@ def _third_opinion(tracks):
     by_class: dict[str, list[Widths]] = {}
     for trk, y, size in tracks:
         if len(trk.outlines.frame) and len(trk.t) > 1:
-            w = widths(trk, y[:, :3], size, np.gradient(y[:, :2], trk.t, axis=0))
+            w = widths(trk, y[:, :3], size)
             if len(w.t):
                 by_class.setdefault(trk.cls, []).append(w)
     corners = {

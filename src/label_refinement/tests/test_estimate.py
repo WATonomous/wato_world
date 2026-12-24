@@ -26,6 +26,12 @@ NOISE = estimate.Noise(
 )  # fmt: skip
 
 
+def _at_once(xy):
+    """Returns the laser took the moment it passed the car."""
+    xy = np.asarray(xy, float)
+    return np.column_stack([xy, np.zeros(len(xy))])
+
+
 def _car(
     seed=0,
     t=None,
@@ -63,10 +69,11 @@ def _car(
             if abs(x - ego[0]) > hl:
                 side.append([x - np.sign(x - ego[0]) * hl, y + hw])
             side = np.array(side)
-            hulls[i] = side + rng.normal(0, 0.03, side.shape)
+            hulls[i] = _at_once(side + rng.normal(0, 0.03, side.shape))
             top[i], own[i] = size[2] + rng.normal(0, 0.03), rng.normal(0, 0.03)
     trk = estimate.Track(
         t=t,
+        seen_dt=np.zeros(n),
         ego=np.tile(np.asarray(ego, float), (n, 1)),
         det=det,
         hulls=hulls,
@@ -86,6 +93,10 @@ def _solve(trk, truth, offset=(0.4, -0.3, 0.05, 0.2), size=(3.5, 1.5, 1.4)):
 
 def test_the_jacobian_is_the_residuals_derivative():
     trk, truth = _car()
+    # Every measurement at a time of its own.
+    trk = replace(trk, seen_dt=np.linspace(-0.03, 0.02, len(truth)))
+    for hull in trk.hulls:
+        hull[:, 2] = np.linspace(0.01, 0.05, len(hull))
     y = np.zeros((len(truth), 6))
     y[:, :4] = truth + [0.3, 0.2, 0.1, 0.1]
     y[:, 2] += np.linspace(0, 0.8, len(y))
@@ -195,7 +206,7 @@ def test_a_parked_car_is_one_pose_whatever_side_is_seen():
         side = [[-12 - 2.25, 5.05], [-12 + 2.25, 5.05], [-12, 5.35]]
         if abs(e[0] + 12) > 2.25:
             side.append([-12 + np.sign(e[0] + 12) * 2.25, 6.95])
-        hulls.append(np.array(side))
+        hulls.append(_at_once(side))
     trk = replace(trk, ego=ego, hulls=hulls, still=True)
     start = np.tile(estimate.detector_median(trk)[0], (40, 1))
     sol = estimate.solve(trk, start, np.array([3.0, 1.2, 1.4]), NOISE)
@@ -234,7 +245,10 @@ def test_a_car_followed_from_behind_keeps_its_length():
     rng = np.random.default_rng(3)
     y = np.linspace(-0.95, 0.95, 30)
     hulls = [
-        np.column_stack([np.full(30, x - 2.25), 6 + y]) + rng.normal(0, 0.02, (30, 2))
+        _at_once(
+            np.column_stack([np.full(30, x - 2.25), 6 + y])
+            + rng.normal(0, 0.02, (30, 2))
+        )
         for x in truth[:, 0]
     ]
     trk = replace(
@@ -326,3 +340,59 @@ def test_too_few_frames_keep_the_starting_noise():
     assert got.sigma["seen"] == noise.START.sigma["seen"]
     assert got.reach == noise.START.reach
     assert len(sols) == 1
+
+
+def _swept(speed=14.0, sweep=0.05, n=60):
+    """A car driving +x past an ego, scanned by a laser that takes a sweep to
+    come round and whose sweeps, stamped at their end, start a little later on
+    the circle each time: (track, true x at the frames' times). The seam
+    crosses the car half way; there a frame holds the car's front from the
+    sweep's start and its rear from its end."""
+    trk, truth = _car(t=np.arange(n) * sweep, speed=speed, det_sigma=0.02)
+    # From 0 (at the stamp) to a sweep before it, and round again.
+    phase = (np.arange(n) - n / 2) / n * 1.2 + 0.5
+    stamps = trk.t
+    hulls, passed = [], []
+    corners = np.array([[-1, -1], [1, -1], [1, 1], [0, -0.7]]) * np.array(SIZE[:2]) / 2
+    for i in range(n):
+        lag = -sweep * np.full(4, phase[i] % 1)
+        if i in (n * 11 // 12 - 1, n * 11 // 12, n * 11 // 12 + 1):
+            lag = np.array([0.0, -sweep, -sweep, 0.0])
+        x = -12 + speed * (stamps[i] + lag)
+        hulls.append(
+            np.column_stack([corners + np.column_stack([x, np.full(4, 6.0)]), lag])
+        )
+        passed.append(lag.mean())
+    passed = np.array(passed)
+    t = estimate.frame_times(stamps + passed, stamps)
+    for i, h in enumerate(hulls):
+        h[:, 2] += stamps[i] - t[i]
+    det = trk.det.copy()
+    det[:, 0] += speed * passed
+    return replace(
+        trk, t=t, seen_dt=stamps + passed - t, det=det, hulls=hulls
+    ), -12 + speed * t
+
+
+def test_a_car_the_sweeps_seam_crosses_drives_straight_on():
+    trk, x = _swept()
+    truth = np.column_stack([x, np.full(len(x), 6.0), np.zeros((len(x), 2))])
+    sol = _solve(trk, truth)
+    assert np.abs(sol.state[:, 0] - x).max() < 0.06
+    assert sol.size[:2] == pytest.approx(SIZE[:2], abs=0.06)
+    # Every return taken for one of its sweep's stamp, the car jumps by the way
+    # it drives in a sweep, 0.7 m.
+    stamps = np.arange(len(x)) * 0.05
+    late = replace(
+        trk, t=stamps, seen_dt=0 * stamps, hulls=[_at_once(h[:, :2]) for h in trk.hulls]
+    )
+    was = _solve(late, truth).state[:, 0]
+    assert np.abs(was - np.polyval(np.polyfit(stamps, was, 1), stamps)).max() > 0.15
+
+
+def test_frames_that_hold_one_pass_of_the_laser_stay_in_order():
+    stamps = np.arange(4) * 0.1
+    # The second frame ends on the car, the third starts on it.
+    passed = np.array([0.0, 0.1, 0.1, 0.29])
+    t = estimate.frame_times(passed, stamps)
+    np.testing.assert_allclose(t, [0.0, 0.1, 0.15, 0.29])

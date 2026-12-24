@@ -7,6 +7,12 @@ size and path that explain all of them together (a maximum a posteriori
 estimate; for a fixed size, an iterated Kalman smoother), instead of deciding
 size, then position, then smoothing, each once.
 
+A frame's time is when the laser passed the car, not its sweep's stamp: a
+VLP-32C takes 50 ms to come round, and which part of a sweep holds the car
+changes along the track. Every measurement also keeps its own time, since a car
+at the seam between two sweeps is in one of them twice, a rotation apart: it is
+compared with the box moved by its velocity to that time.
+
 State: x, y, heading, bottom and velocity per frame, and one log l, w, h.
 Every source says where the box's six faces are, so a detector's box and the
 returns' extent are the same kind of measurement. Residuals, by the group
@@ -118,7 +124,7 @@ class Outlines:
 
     frame: np.ndarray  # (V,) int
     camera: np.ndarray  # (V,) int, which camera
-    dt: np.ndarray  # (V,)
+    dt: np.ndarray  # (V,) s, the image's time less the frame's (Track.t)
     origin: np.ndarray  # (V, 3)
     normals: np.ndarray  # (V, 2, 3)
 
@@ -154,10 +160,12 @@ class Track:
     """One track's measurements, one entry per frame in time order; NaN where
     a frame has none."""
 
-    t: np.ndarray  # (N,) s, strictly increasing
+    t: np.ndarray  # (N,) s, strictly increasing: frame_times()
+    seen_dt: np.ndarray  # (N,) s, when the laser passed the object, less t
     ego: np.ndarray  # (N, 2) the sensor's position
     det: np.ndarray  # (N, 7) x, y, bottom, heading, l, w, h
-    hulls: list[Optional[np.ndarray]]  # (M, 2) returns' BEV hull per frame
+    # (M, 3) x, y and time less t (s) of the returns' hull per frame.
+    hulls: list[Optional[np.ndarray]]
     n_returns: np.ndarray  # (N,) how many returns the hull is of
     top: np.ndarray  # (N,) the returns' highest z
     own_z: np.ndarray  # (N,) the observed box's bottom
@@ -184,6 +192,20 @@ class Solution:
     size: np.ndarray  # (3,) l, w, h
     view: View
     converged: bool
+
+
+def frame_times(passed: np.ndarray, stamps: np.ndarray) -> np.ndarray:
+    """(N,) increasing times for a track's states from when the laser passed it
+    in each frame and the frames' stamps, increasing too.
+
+    The passes themselves, unless two frames hold the same one (a sweep that
+    ends on the car, the next that starts on it): then the later state stands
+    half a sweep on. Nothing is lost by it: every measurement keeps its own
+    time and is compared with the state moved to it."""
+    t = np.array(passed, float)
+    for i in range(1, len(t)):
+        t[i] = max(t[i], t[i - 1] + (stamps[i] - stamps[i - 1]) / 2)
+    return t
 
 
 def _half_turn(a: np.ndarray) -> np.ndarray:
@@ -323,11 +345,14 @@ def residuals(
     s = np.exp(log_size)
     c, sn = np.cos(Y[:, _PSI]), np.sin(Y[:, _PSI])
 
-    def faces(source, k, u, v, reach):
+    def faces(source, k, u, v, dt, reach):
         """The four side faces of frames k from a point on each, (u, v) in the
-        box's axes ((K,) for one point, (K, 4) for one per face), and how far
-        beyond it the source's face lies."""
-        u, v = (np.broadcast_to(e.reshape(len(k), -1), (len(k), 4)) for e in (u, v))
+        axes of the box at the point's time, dt after the frame's ((K,) for one
+        point, (K, 4) for one per face), and how far beyond it the source's
+        face lies."""
+        u, v, dt = (
+            np.broadcast_to(e.reshape(len(k), -1), (len(k), 4)) for e in (u, v, dt)
+        )
         for f, (sign, along) in enumerate(FACES):
             j = 0 if along else 1
             e, o = (u[:, f], v[:, f]) if along else (v[:, f], u[:, f])
@@ -355,6 +380,8 @@ def residuals(
                         (0, _X): by * sign * d[0][m],
                         (0, _Y): by * sign * d[1][m],
                         (0, _PSI): by * sign * d[2][m],
+                        (0, _VX): by * sign * d[0][m] * dt[m, f],
+                        (0, _VY): by * sign * d[1][m] * dt[m, f],
                         j: -by * s[j] / 2,
                     },
                     16 * source + 8 * q + f,
@@ -369,13 +396,16 @@ def residuals(
 
     d = np.flatnonzero(np.isfinite(trk.det[:, 0]))
     if d.size:
-        ex, ey = trk.det[d, 0] - Y[d, _X], trk.det[d, 1] - Y[d, _Y]
+        dt = trk.seen_dt[d]
+        ex = trk.det[d, 0] - Y[d, _X] - Y[d, _VX] * dt
+        ey = trk.det[d, 1] - Y[d, _Y] - Y[d, _VY] * dt
         u, v = c[d] * ex + sn[d] * ey, -sn[d] * ex + c[d] * ey
         faces(
             _DETECTOR,
             d,
             u,
             v,
+            dt,
             np.stack([trk.det[d, 4]] * 2 + [trk.det[d, 5]] * 2, 1) / 2,
         )
         out.add("yaw", d, _half_turn(trk.det[d, 3] - Y[d, _PSI]), {(0, _PSI): -1.0}, 6)
@@ -383,18 +413,21 @@ def residuals(
         bottom(_DETECTOR, d, trk.det[d, 2])
     h = np.array([i for i, hull in enumerate(trk.hulls) if hull is not None], int)
     if h.size:
-        far = np.empty((h.size, 4, 2))  # the return furthest out on each face
+        # The return furthest out on each face of the box at its time, and that.
+        far = np.empty((h.size, 4, 3))
         for q, i in enumerate(h):
-            rel = trk.hulls[i] - Y[i, :2]
+            dt = trk.hulls[i][:, 2]
+            rel = trk.hulls[i][:, :2] - Y[i, :2] - Y[i, _VX : _VY + 1] * dt[:, None]
             uv = np.column_stack(
                 [
                     c[i] * rel[:, 0] + sn[i] * rel[:, 1],
                     c[i] * rel[:, 1] - sn[i] * rel[:, 0],
+                    dt,
                 ]
             )
             for f, (sign, along) in enumerate(FACES):
                 far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
-        faces(_RETURNS, h, far[:, :, 0], far[:, :, 1], np.zeros((h.size, 4)))
+        faces(_RETURNS, h, *np.moveaxis(far, 2, 0), np.zeros((h.size, 4)))
     k = np.flatnonzero(np.isfinite(trk.top))
     top(_RETURNS, k, trk.top[k])
     for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
