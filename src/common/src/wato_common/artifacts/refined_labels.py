@@ -1,6 +1,7 @@
 """label_refinement output: each track's refined box in every frame.
 
-Written by label_refinement; read by student_training and evaluation.
+Written by label_refinement; read by evaluation and ingest's debug-bag and
+annotate.
 
 On disk, per bag:
 

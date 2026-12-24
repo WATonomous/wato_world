@@ -45,8 +45,7 @@ set -euo pipefail
 
 SCRIPTS_DIR="${WATO_WORLD_DIR}/watod_scripts"
 
-# The implemented stages, in dependency order (open_vocab_discovery and
-# student_training are stubs).
+# The stages, in dependency order.
 STAGES=(ingest lidar_preprocessing detection_3d perception_2d semantic_lifting proposal_generation tracking label_refinement)
 
 usage() {

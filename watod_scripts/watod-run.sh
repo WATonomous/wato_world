@@ -50,8 +50,6 @@ case "${TARGET}" in
     proposal_generation)  SERVICE="proposal_generation";  PKG="wato_proposal_generation"  ;;
     tracking)             SERVICE="tracking";             PKG="wato_tracking"  ;;
     label_refinement)     SERVICE="label_refinement";     PKG="wato_label_refinement"  ;;
-    open_vocab_discovery) SERVICE="open_vocab_discovery"; PKG="wato_open_vocab_discovery" ;;
-    student_training)     SERVICE="student_training";     PKG="wato_student_training"  ;;
     *)
         echo "Unknown module: ${MODULE}" >&2
         exit 64
