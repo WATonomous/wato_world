@@ -1,7 +1,7 @@
-"""Voxel-key packing constants shared by both DDA kernels.
+"""Voxel-key packing constants of the DDA kernel.
 
-Mirrors voxel.py's AXIS_BITS so the Numba kernel, the Python parity kernel,
-and the rest of the pipeline all agree on the int64 key encoding.
+Mirrors voxel.py's AXIS_BITS so the kernels, the tests' Python reference and
+the rest of the pipeline all agree on the int64 key encoding.
 """
 
 AXIS_BITS = 20

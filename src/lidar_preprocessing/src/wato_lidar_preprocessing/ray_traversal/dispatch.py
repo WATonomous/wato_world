@@ -20,12 +20,7 @@ try:
     import numba.types as _nbtypes
     from ._numba_kernel import (
         _accumulate_cov_numba,
-        _apply_global_map_boost_numba,
-        _build_normal_dicts_numba,
-        _build_shield_numba,
-        _extract_arrays_numba,
         _extract_cov_numba,
-        _update_sweep_numba,
     )
     from . import _sharded_kernel
 
@@ -57,29 +52,6 @@ def _require_numba() -> None:
         raise ImportError(_MISSING_NUMBA_MSG)
 
 
-def make_log_odds_dicts() -> tuple:
-    """Return (log_odds, n_obs, n_hits) as Numba typed dicts.
-
-    Hard-fails with ImportError if numba is not installed, instead of
-    returning plain dicts that would cause the pipeline to silently run
-    ~10^4× slower on real data.
-    """
-    _require_numba()
-    log_odds = numba.typed.Dict.empty(
-        key_type=_nbtypes.int64,
-        value_type=_nbtypes.float32,
-    )
-    n_obs = numba.typed.Dict.empty(
-        key_type=_nbtypes.int64,
-        value_type=_nbtypes.int32,
-    )
-    n_hits = numba.typed.Dict.empty(
-        key_type=_nbtypes.int64,
-        value_type=_nbtypes.int32,
-    )
-    return log_odds, n_obs, n_hits
-
-
 def make_cov_dicts() -> tuple:
     """Return (cnt, sx, sy, sz, sxx, syy, szz, sxy, sxz, syz) typed dicts for
     per-voxel surface-normal estimation. cnt is int32; the rest are float64."""
@@ -90,15 +62,6 @@ def make_cov_dicts() -> tuple:
         for _ in range(9)
     ]
     return (cnt, *floats)
-
-
-def make_normal_dicts() -> tuple:
-    """Return (nx, ny, nz) typed dicts (int64 -> float32) for the carve gate."""
-    _require_numba()
-    return tuple(
-        numba.typed.Dict.empty(key_type=_nbtypes.int64, value_type=_nbtypes.float32)
-        for _ in range(3)
-    )
 
 
 def accumulate_cov(
@@ -172,23 +135,11 @@ def _normal_arrays(cov_dicts: tuple, min_pts: int) -> tuple:
     )
 
 
-def compute_normals(cov_dicts: tuple, min_pts: int = 3) -> tuple:
-    """Per-voxel surface normal (smallest-eigenvector of the return covariance)
-    as (nx, ny, nz) dicts. Only planar voxels with >= min_pts returns get a
-    normal; the rest are omitted (the carve gate treats them as carvable).
-    """
-    _require_numba()
-    nx, ny, nz = make_normal_dicts()
-    if len(cov_dicts[0]) == 0:
-        return nx, ny, nz
-    keys, nxa, nya, nza, valid = _normal_arrays(cov_dicts, min_pts)
-    _build_normal_dicts_numba(keys, nxa, nya, nza, valid, nx, ny, nz)
-    return nx, ny, nz
-
-
 def compute_normal_table(cov_dicts: tuple, min_pts: int = 3) -> tuple:
-    """compute_normals' normals as ShardedLogOdds' shared table
-    (keys, nx, ny, nz); an empty table disables the incidence gate."""
+    """Per-voxel surface normal (smallest eigenvector of the return covariance)
+    as ShardedLogOdds' shared table (keys, nx, ny, nz). Only planar voxels with
+    >= min_pts returns get a normal; the carve gate treats the rest as
+    carvable. An empty table disables the gate."""
     _require_numba()
     if len(cov_dicts[0]) == 0:
         return _empty_normal_table()
@@ -217,153 +168,11 @@ def _capacity(n: int) -> int:
     return cap
 
 
-def update_sweep_log_odds(
-    sweep_origin: np.ndarray,
-    endpoints: np.ndarray,
-    is_ground: np.ndarray | None,
-    chunk_origin: np.ndarray,
-    voxel_size: float,
-    margin_m: float,
-    max_length_m: float,
-    log_odds,
-    n_obs,
-    n_hits,
-    l_occ: float,
-    l_free: float,
-    d_star: float,
-    normal_dicts: tuple | None = None,
-    grazing_cos: float = 0.0,
-    shield=None,
-) -> None:
-    """Plumb a single sweep through the Numba DDA kernel.
-
-    margin_m: carve stop-distance [m]. d_star: range-credibility crossover [m].
-    normal_dicts: (nx, ny, nz) from compute_normals — occupied voxels grazed by
-    the ray (|ray·n| < grazing_cos) are not carved. None disables the gate.
-    shield: from build_hit_shield — voxels this sweep's rays must not carve.
-    None disables it. Log-odds accumulate unclamped (order-independent).
-    """
-    _require_numba()
-    if is_ground is None:
-        ig = np.zeros(len(endpoints), dtype=np.bool_)
-    else:
-        ig = np.asarray(is_ground, dtype=np.bool_)
-    if normal_dicts is None:
-        nx, ny, nz = make_normal_dicts()
-    else:
-        nx, ny, nz = normal_dicts
-    if shield is None:
-        shield = make_shield_dict()
-    _update_sweep_numba(
-        float(sweep_origin[0]),
-        float(sweep_origin[1]),
-        float(sweep_origin[2]),
-        endpoints.astype(np.float64),
-        ig,
-        float(chunk_origin[0]),
-        float(chunk_origin[1]),
-        float(chunk_origin[2]),
-        float(voxel_size),
-        float(margin_m),
-        float(max_length_m),
-        log_odds,
-        n_obs,
-        n_hits,
-        float(l_occ),
-        float(l_free),
-        float(d_star),
-        nx,
-        ny,
-        nz,
-        float(grazing_cos),
-        shield,
-    )
-
-
-def make_shield_dict():
-    """Empty shield (int64 voxel key -> uint8) for update_sweep_log_odds."""
-    _require_numba()
-    return numba.typed.Dict.empty(key_type=_nbtypes.int64, value_type=_nbtypes.uint8)
-
-
-def build_hit_shield(hit_keys: np.ndarray):
-    """Shield for one frame: every voxel within one voxel of a hit voxel.
-
-    hit_keys: voxel keys of the frame's non-ground returns, from every
-    scanner in the frame. A voxel holding part of a surface (foliage, a pole,
-    an edge) is also partly free, so a ray clearing the free part would carve
-    it; the one-voxel margin also absorbs sub-voxel registration error
-    between the frame's scanners.
-    """
-    shield = make_shield_dict()
-    if hit_keys.size:
-        _build_shield_numba(np.ascontiguousarray(hit_keys, dtype=np.int64), shield)
-    return shield
-
-
-def apply_global_map_boost(
-    hit_keys: np.ndarray,
-    hit_r_star: np.ndarray,
-    l_occ_boost: float,
-    log_odds,
-) -> None:
-    """Global-map prior boost for endpoints matched in the global static map.
-
-    For each unique voxel key the sweep hit, take the max r_star across the
-    sweep's hits and add `l_occ_boost * max_r_star` to that voxel's
-    log_odds.
-
-    Only touches log_odds — n_hits stays backed by real sweep returns so
-    the has_hits gate isn't bypassed by the prior.
-    """
-    _require_numba()
-    if hit_keys.size == 0:
-        return
-    unique_keys, inv = np.unique(hit_keys, return_inverse=True)
-    max_r_star = np.zeros(len(unique_keys), dtype=np.float32)
-    np.maximum.at(max_r_star, inv, hit_r_star.astype(np.float32))
-    _apply_global_map_boost_numba(
-        unique_keys.astype(np.int64),
-        max_r_star,
-        float(l_occ_boost),
-        log_odds,
-    )
-
-
-def extract_log_odds_arrays(
-    log_odds,
-    n_obs,
-    n_hits,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Convert the three typed dicts to sorted numpy arrays.
-
-    Returns (unique_keys, lo_vals, n_obs_vals, n_hits_vals) sorted by key.
-    """
-    _require_numba()
-    n = len(log_odds)
-    if n == 0:
-        return (
-            np.empty(0, dtype=np.int64),
-            np.empty(0, dtype=np.float32),
-            np.empty(0, dtype=np.int32),
-            np.empty(0, dtype=np.int32),
-        )
-    keys_buf = np.empty(n, dtype=np.int64)
-    lo_buf = np.empty(n, dtype=np.float32)
-    n_obs_buf = np.empty(n, dtype=np.int32)
-    n_hits_buf = np.empty(n, dtype=np.int32)
-    _extract_arrays_numba(
-        log_odds, n_obs, n_hits, keys_buf, lo_buf, n_obs_buf, n_hits_buf
-    )
-    order = np.argsort(keys_buf)
-    return keys_buf[order], lo_buf[order], n_obs_buf[order], n_hits_buf[order]
-
-
 class ShardedLogOdds:
-    """The log-odds grid of update_sweep_log_odds, ray-traced on n_shards
-    threads. Each shard owns the voxels whose key hashes to it and walks every
-    ray, so each voxel sees its updates in the single-threaded order and the
-    grid is bit-identical to the typed-dict path (_sharded_kernel)."""
+    """The log-odds grid, ray-traced on n_shards threads. Each shard owns the
+    voxels whose key hashes to it and walks every ray, so each voxel sees its
+    updates in the single-threaded order and the grid is bit-identical
+    whatever the shard count (_sharded_kernel)."""
 
     def __init__(self, n_shards: int):
         _require_numba()
@@ -405,9 +214,13 @@ class ShardedLogOdds:
         normal_table: tuple,
         grazing_cos: float,
     ) -> None:
-        """One frame's sweeps, in order: update_sweep_log_odds on each, with
-        the frame's hit shield (hit_keys: its unique non-ground voxel keys;
-        empty = no shield) and the normals' incidence gate."""
+        """One frame's sweeps, in order, with the frame's hit shield and the
+        normals' incidence gate.
+
+        margin_m: carve stop-distance [m]. d_star: range-credibility crossover
+        [m]. hit_keys: the frame's unique non-ground voxel keys, from every
+        scanner in it; empty = no shield. normal_table: compute_normal_table's.
+        """
         if not sweep_endpoints:
             return
         endpoints = np.ascontiguousarray(
@@ -456,7 +269,10 @@ class ShardedLogOdds:
     def apply_global_map_boost(
         self, hit_keys: np.ndarray, hit_r_star: np.ndarray, l_occ_boost: float
     ) -> None:
-        """apply_global_map_boost on this grid: log-odds only."""
+        """Global-map prior boost for endpoints matched in the global static
+        map: per unique voxel the sweep hit, l_occ_boost × the largest r_star
+        of its hits. Only log-odds: n_hits stays backed by real sweep returns,
+        so the prior can't bypass the has_hits gate."""
         if hit_keys.size == 0:
             return
         unique_keys, inv = np.unique(hit_keys, return_inverse=True)
@@ -477,8 +293,7 @@ class ShardedLogOdds:
         self._each_shard(run)
 
     def arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """(unique_keys, lo, n_obs, n_hits) sorted by key, as
-        extract_log_odds_arrays."""
+        """(unique_keys, lo, n_obs, n_hits) sorted by key."""
         parts = []
         for keys, lo, n_obs, n_hits, _ in self._state:
             used = keys != _sharded_kernel.EMPTY
