@@ -47,6 +47,11 @@ class TopicMap(BaseModel):
     # compares the two and records each correction `pose` left out. Unset, or
     # missing from the bag, `pose` can't be checked for steps and ingest warns.
     pose_corrected: Optional[str] = None
+    # tf2_msgs/TFMessage topic with full poses of `ego_frame`, in the frame
+    # `pose` is in, for a `pose` stream recorded level (roll and pitch exactly
+    # 0): each pose takes its lean from the full poses around it. Such a stream
+    # without this topic is refused (pose_lean.py, README "Poses").
+    pose_lean: Optional[str] = None
     # tf2_msgs/TFMessage topic carrying the rigid sensor extrinsics (usually
     # /tf_static); read once at bag scope.  Like `info`, only needed when
     # calibration comes from the bag.
@@ -86,6 +91,9 @@ class PoseRequirements(BaseModel):
     # samples is a pose jump (loop closure, INS reset), not motion
     # (interval_drop_reason pose_jump_*).
     max_speed_mps: float = Field(gt=0)
+    # With `topics.pose_lean`: two full poses further apart than this don't
+    # give the lean between them, and ingest aborts.
+    max_lean_bracket_ms: Optional[float] = Field(default=None, gt=0)
 
 
 class IngestConfig(BaseModel):
@@ -101,6 +109,17 @@ class IngestConfig(BaseModel):
     topics: TopicMap
     ego_frame: str
     quality_thresholds: dict[str, float]
+
+    @model_validator(mode="after")
+    def _lean_needs_its_bracket(self) -> "IngestConfig":
+        if (self.topics.pose_lean is None) != (
+            self.pose_requirements.max_lean_bracket_ms is None
+        ):
+            raise ValueError(
+                "topics.pose_lean and pose_requirements.max_lean_bracket_ms go "
+                "together: set both or neither"
+            )
+        return self
 
 
 def load_config(path: str) -> IngestConfig:

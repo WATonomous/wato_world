@@ -17,7 +17,7 @@ Pose topic only, read-only.
 
 | Recording | Topic | Distinct-pose spacing | Dense fraction | Checks |
 |---|---|---|---|---|
-| nuScenes mini | `/odom` | 20 ms median, 45 ms max | 1.0 | pass (`ingest.yaml`) |
+| nuScenes mini | `/odom` | 20 ms median, 45 ms max | 1.0 | pass (`ingest.yaml`); level, so its lean comes from `/tf` ("What nuScenes' `/odom` lacks") |
 | `ring_road_corrected_part1` | `/world_modeling/slam/odometry` | 100 ms median, 175 ms max | 1.0 (every chunk) | pass; its largest step, 4.45 m in 100 ms, trips `max_speed_mps` — cause not verifiable without the bag |
 | `ring_road_corrected_0-001` | `/world_modeling/slam/odometry` | 100 ms median | 1.0 | pass; largest step 2.46 m in 100 ms, a stamping artifact (section 1 below) |
 | `ring_road_corrected_0-001` | `/world_modeling/liso/odometry` | 50 ms median, 202 ms max | 1.0 | pass; no jumps |
@@ -253,6 +253,32 @@ whether a scan is stamped at its start or its end.
 - The `ring_road_July` bags pass the pose checks on NovAtel but can't be
   ingested: they record no camera images (only `/camera_pano_nw/camera_info`)
   and no `lidar_nw` messages.
+
+## What nuScenes' `/odom` lacks
+
+The converted nuScenes bags carry the car's pose twice: `/odom` at 50 Hz, whose
+roll, pitch and z are exactly 0 on every message, and `/tf` (`map` →
+`base_link`) at the annotated samples, 2 Hz, with the rotation in full.
+Measured 2026-12-24 on scenes 0061 (the car drives 91 m) and 1100 (it stands):
+
+- **They are one pose.** At the 37 and 38 `/tf` poses that `/odom` surrounds
+  they agree to 4 mm and 0.03° of yaw.
+- **The lean matters.** It reaches 3.7°: a point 30 m away stands up to 2 m too
+  high or low. In 0061 it changes on the way, so parked things move up and down
+  in a level world. How far the bottom of a parked object's label travels over
+  its life, median / 90% (151 objects seen at six samples or more):
+
+  | world | 0061 | 1100 (6 objects) |
+  |---|---:|---:|
+  | level, as `/odom` has it | 1.42 / 2.82 m | 0.14 / 0.24 m |
+  | with the lean (`topics.pose_lean`) | 0.44 / 0.90 m | 0.05 / 0.06 m |
+  | with the lean, and the climb added up from the pitch | 0.40 / 0.66 m | 0.07 / 0.10 m |
+
+  The last row isn't used: nuScenes keeps z at 0, and its labels with it.
+- **2 Hz is enough.** Each `/tf` lean guessed from the ones before and after it,
+  1 s apart, is off by 0.10° in roll and 0.13° in pitch (median; at most 0.45°
+  and 0.72°) in 0061. Ingest interpolates over 0.5 s; `max_lean_bracket_ms`
+  allows that 1 s.
 
 ## Camera time vs sweep time
 
