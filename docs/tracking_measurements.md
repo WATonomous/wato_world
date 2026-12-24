@@ -645,3 +645,47 @@ Its tracks there (`eval_tracks.py`, every class), before → `gaps`:
   `min_tracks`, so confirmation decided there.
 - Letting low-scored boxes also start tracks, judged by `existence`, was
   prototyped: about 0.1 points of recall, not worth the tracks.
+
+### A filled box touches the track's own place (2026-12-24)
+
+`gaps` took any leftover box within the association's gate (2 m between
+centres, or by GIoU) of where the track should be. That reaches the next lane,
+so a hidden car or person could take its neighbour's box and jump there and
+back. Now box and place must touch (their footprints overlap); there is no new
+number or setting.
+
+Labelled WATO chunk (2026-07-07 bag, chunk 0005, 45 labelled cars, step-free
+poses). Masks from SAM 3, camera angles measured from the recording, one
+lifted instance per object (pull request 60); proposals, tracks and refined
+labels all made on 2026-12-24, SLF off:
+
+| | tracks | filled frames, kept tracks | unmatched refined boxes | IDSW | recall | IoU ≥ 0.5 | IoU ≥ 0.7 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gate alone | 69 | 336 | 1,043 | 4 | 92.7 | 86.2 | 43.5 |
+| must touch | 69 | 324 | 1,032 | 4 | 92.6 | 86.2 | 43.5 |
+
+22 filled boxes go and 10 others come (a box refused by one track can be taken
+by the one it touches). None of them is on a labelled car: the change in recall
+is one frame, −0.02 [−0.06, 0.00]. The chunk's labels hold no people.
+
+Both nuScenes scenes do. Detector boxes made on 2026-12-24 and switched on
+(`fusion_detector.enabled`, off in the nuScenes settings, where without them no
+gap is filled); masks older, on YOLO's boxes; nuScenes' labels interpolated to
+every frame, as its devkit does. The labels were first carried over the car
+into the pipeline's world: they come in a frame where the car rolls and
+pitches, and /odom, the pipeline's poses, has neither, so a label 30 m away
+stood up to 2 m too high or low. A track's own object is the one most of its
+not filled boxes are on, and an object counts as found only by its own track.
+Points in % of the labelled boxes (115 objects, 20,032 boxes), joint 95%
+intervals over objects:
+
+| | all | people and two-wheelers |
+|---|---:|---:|
+| found by its own track | 44.88 → 44.90, +0.01 [−0.12, +0.15] | 42.00 → 42.00, 0.00 [−0.19, +0.19] |
+| IoU ≥ 0.5 by its own track | 19.16 → 19.19, +0.03 [−0.02, +0.09] | 18.67 → 18.71, too few differ |
+| box of another object's track on it | 1.15 → 0.91, −0.24 [−0.45, −0.03] | 1.63 → 1.37, −0.25 [−0.45, −0.05] |
+| found by any box within 2 m | 46.04 → 45.81, −0.22 [−0.44, −0.01] | |
+
+Tracks have 48 fewer boxes on another object (231 → 183) and 3 more on their
+own (8,991 → 8,994). The last row falls because a neighbour's track that jumped
+onto a person counts there as finding them.

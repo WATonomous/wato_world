@@ -74,8 +74,10 @@ step; then the chunks' tracks are linked and judged:
   last (ByteTrack's second association, over the whole chunk): boxes beside an
   object already labelled there go (the circle NMS above), the rest match one
   to one, with the association's cost and gate, to where each track was between
-  its boxes before and after. A filled frame is neither strong nor confident,
-  and such a box never starts a track, lengthens one or replaces its box.
+  its boxes before and after, and only where box and place touch: the gate alone
+  reaches the next lane, so a hidden car or person took its neighbour's box. A
+  filled frame is neither strong nor confident, and such a box never starts a
+  track, lengthens one or replaces its box.
 - **Linking across chunks** (below): a chunk's track and the next chunk's
   that agree in their shared span are one track of the bag.
 - **Motion state**, over the whole linked track, one frame per instant, by

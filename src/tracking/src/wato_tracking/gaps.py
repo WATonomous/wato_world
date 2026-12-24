@@ -10,7 +10,8 @@ track missed, and never starts a track, moves one or takes another's frame.
 A box beside an object already labelled in its frame is that object seen twice
 (config `duplicates`). The rest are matched one to one to the tracks missing
 that frame, at the place between their boxes before and after it, with the
-tracker's own cost and gate.
+tracker's own cost and gate, and only where the two touch: the gate alone also
+reaches the car in the next lane, whose box a hidden car's track would take.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import numpy as np
 
 from wato_common.artifacts.proposals import FUSED, Proposal
 from wato_common.schemas import Box3D
-from wato_common.tracking import AssociationGates, associate
+from wato_common.tracking import AssociationGates, associate, iou_bev
 from wato_tracking import detections
 from wato_tracking.config import AssociationConfig, DuplicatesConfig, GapsConfig
 from wato_tracking.detections import FUSION_DETECTOR, DetFrame, Detection
@@ -118,9 +119,12 @@ def fill(
             for k, obs in enumerate(tracks)
             if k not in at[t] and obs[0].frame.t_ns < t < obs[-1].frame.t_ns
         ]
-        matches, _, _ = associate(
-            [d.box for d in dets], [between(tracks[k], t) for k in missing], gates
-        )
+        places = [between(tracks[k], t) for k in missing]
+        apart = np.array(
+            [[iou_bev(d.box, place) == 0 for place in places] for d in dets],
+            dtype=bool,
+        ).reshape(len(dets), len(places))
+        matches, _, _ = associate([d.box for d in dets], places, gates, forbidden=apart)
         for i, j in matches:
             obs = tracks[missing[j]]
             n = int(np.searchsorted([o.frame.t_ns for o in obs], t))
