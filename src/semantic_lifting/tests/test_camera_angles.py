@@ -4,9 +4,7 @@ angle put into the calibration must come out again, and nothing else."""
 from __future__ import annotations
 
 import json
-import multiprocessing
 import os
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -303,12 +301,20 @@ def test_a_fit_that_does_not_settle_says_so(caplog):
     assert f"{CAM}: a fit did not settle" in caplog.text
 
 
-def test_a_process_of_its_own_changes_no_digit(drive, monkeypatch):
+def test_the_number_of_workers_changes_no_digit(drive, monkeypatch, tmp_path):
     monkeypatch.setenv("ARTIFACT_ROOT_URI", f"file://{drive}")
+    # As on a machine that sets nothing: run() itself must keep the math of a
+    # camera to one thread, since how threads share it can move the last digits.
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
     masks, _ = camera_angles.collect(BAG, Calibration.load(BAG))[CAM]
-    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn")) as pool:
-        there = pool.submit(camera_angles.measure, masks, None).result()
-    assert there == camera_angles.measure(masks, None)
+    two = {CAM: (masks, None), "CAM_TWIN": (masks, None)}
+    monkeypatch.setattr(camera_angles, "collect", lambda *_: dict(two))
+    alone, both = (
+        camera_angles.run(BAG, out_dir=str(tmp_path), workers=n)["cameras"]
+        for n in (1, 2)
+    )
+    assert alone == both
+    assert alone[CAM] == alone["CAM_TWIN"]
 
 
 def test_too_few_vehicles_give_no_number(measured, monkeypatch):
