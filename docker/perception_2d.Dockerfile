@@ -1,5 +1,6 @@
-# Perception 2D — GroundingDINO or YOLO26 detector + SAM2 video tracker (segment+track)
-# + Depth Anything V2 + DINOv2 ReID.
+# Perception 2D — YOLO26, GroundingDINO or SAM 3 boxes, SAM 2.1 masklets with
+# DAM4SAM's memory (stock SAM 2 optional), Depth Anything V2 depth, optional
+# DINOv2 descriptors.
 # Heaviest GPU component — budget several hundred GPU-hours per hour of bag.
 #
 # Defines `source` and `dependencies` build stages. The full image

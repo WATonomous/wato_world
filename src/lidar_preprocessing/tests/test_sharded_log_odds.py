@@ -3,9 +3,10 @@
 The sharded grid splits voxels over threads by key and keeps each voxel's
 updates in the single-threaded order, and both do the same float64 arithmetic,
 rounded to float32 at the same steps. So its log-odds, observation and hit
-counts must equal _update_sweep_python's exactly, whatever the shard count, with every gate on: range weighting, the carve margin, over-length
-rays, ground endpoints, the frame's hit shield, the incidence gate and the
-two-pass global-map boost.
+counts must equal _update_sweep_python's exactly, whatever the shard count,
+with every gate on: range weighting, the carve margin, over-length rays, ground
+endpoints, the frame's hit shield, the incidence gate and the two-pass
+global-map boost.
 """
 
 from __future__ import annotations

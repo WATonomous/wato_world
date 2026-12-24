@@ -1,7 +1,7 @@
 [project]
 name = "wato-world-perception-2d"
 version = "0.1.0"
-description = "2D perception pass: YOLO26, GroundingDINO or SAM 3 boxes, SAM2 masklets, Depth Anything V2 depth, optional DINOv2 descriptors."
+description = "2D perception pass: YOLO26, GroundingDINO or SAM 3 boxes, SAM 2.1 masklets with DAM4SAM's memory (stock SAM 2 optional), Depth Anything V2 depth, optional DINOv2 descriptors."
 requires-python = ">=3.11"
 dependencies = [
     "wato-world-common",

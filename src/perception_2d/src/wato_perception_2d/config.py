@@ -1,10 +1,11 @@
 """Pydantic config for perception_2d, sourced from perception_2d.yaml.
 
 A per-keyframe box detector (``detection.backend``: YOLO26, GroundingDINO or SAM 3)
-feeds SAM2's video predictor, which tracks each box into a masklet. The class
-vocabulary comes from ``discovery.backend``: ``fixed`` (the closed-set
-taxonomy) or ``florence2`` (open-vocab phrases, GroundingDINO only). DINOv2
-embeddings are extracted per masklet for the downstream ``tracking`` component.
+feeds SAM 2.1 with DAM4SAM's memory (or stock SAM 2: ``segmentation.backend``),
+which tracks each box into a masklet. The class vocabulary comes from
+``discovery.backend``: ``fixed`` (the closed-set taxonomy) or ``florence2``
+(open-vocab phrases, GroundingDINO only). DINOv2 descriptors per masklet are off
+by default; only ``tracking``'s ``appearance``, also off by default, reads them.
 """
 
 from __future__ import annotations
