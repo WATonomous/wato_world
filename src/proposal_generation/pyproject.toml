@@ -1,7 +1,7 @@
 [project]
 name = "wato-world-proposal-generation"
 version = "0.1.0"
-description = "Multimodal proposal generation with LiDAR detection, Segment-Lift-Fit, and fusion."
+description = "3D box proposals per frame from moving LiDAR clusters, lifted camera masks and optional BEVFusion boxes, fused."
 requires-python = ">=3.11"
 dependencies = [
     "wato-world-common",
