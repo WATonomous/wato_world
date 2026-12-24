@@ -115,5 +115,35 @@ def viz_cmd(
                 click.echo(f"could not open automatically; open {written.resolve()}")
 
 
+@main.command("camera-angles")
+@click.option("--bag", "bag_id", required=True, help="bag_id to measure.")
+@click.option(
+    "--calibration",
+    "calibration_file",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Score this calibration file instead of the recording's own.",
+)
+@click.option("--chunks", default=None, help="Only these chunk_ids, comma-separated.")
+@click.option(
+    "--out",
+    "out_dir",
+    default=None,
+    help="Output directory. Default: camera_angles/ in the recording's artifacts.",
+)
+def camera_angles_cmd(
+    bag_id: str, calibration_file: str | None, chunks: str | None, out_dir: str | None
+) -> None:
+    """Measure each camera's tilt, pan and roll error; changes no calibration."""
+    from wato_semantic_lifting import camera_angles
+
+    camera_angles.run(
+        bag_id,
+        calibration_file=calibration_file,
+        chunk_ids=chunks.split(",") if chunks else None,
+        out_dir=out_dir,
+    )
+
+
 if __name__ == "__main__":
     main()

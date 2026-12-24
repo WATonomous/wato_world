@@ -160,142 +160,82 @@ both claim (whole chunk, after the visibility change).
 - Result: 692 instances from 883 voting masklets; 108 span cameras (up to 6)
   and carry 69% of labeled points.
 
-## WATO camera alignment (July 7 bag, 2026-11-03)
+## WATO camera alignment
 
-`sensors_2026_07_07_23_01_24_2_with_eidos_mcap`, all 11 chunks. No
-production calibration was changed by any of this.
+Camera angles are measured with `./watod run semantic_lifting camera-angles`
+(README, "Check camera angles"). What is true now:
 
-**What the recorded calibration is.** All eight cameras are 1280 × 1024,
-rectified (`K = CameraInfo.P[:3,:3]`, no distortion; the raw focal lengths
-differ by 14–25 px, so substituting raw `K` would undo the rectification).
-The TF mounts are an ideal ring: yaw in exact multiples of 45°, roll −90°,
-pitch 0°, centres 0.24068 m from the ring centre and 1.977 m above
-`base_footprint`: nominal, not measured. Lifting's transform order and
-image-time pose were checked, and the audit's projection matches
-production's pixel for pixel (a regression test). Camera recording time
-minus header time is 23–26 ms (LiDAR 0.9–1.2 ms); that is latency, not an
-exposure-time bias, and is not used as a correction.
+- **July 7 uses `calibration_rotfix_v3`** (sha256 `00c37ec0…`), v2 with six
+  cameras turned. It is not in the repository.
+- **Recordings since 2026-11-24 still carry v2's angles** in `/tf_static`, so
+  their cameras are off by about the July 7 row below. They need their own
+  measurement: their LiDAR is another one, mounted anew
+  (`docs/sensor_setup.md`).
+- Positions are nominal: an ideal ring, centres 0.24 m from its middle and
+  1.977 m above `base_footprint`, yaw in steps of 45°. Nobody measured them.
 
-**The mask-containment audit** (`calibration_audit`, below) fits per-camera
-rotation (±3°), translation (±0.30 m), principal point (±40 px) and focal
-scale (0.95–1.05) to 2,000 (track, image) views, the points inside each
-original observed box held fixed with their supporting masks, track ids
-split 70 / 30 by hash. Validation cars, median containment recorded →
-rotation fit:
+**Why v2 was wrong.** Its angles came from matching image features between
+frames against the car's motion. Near-straight driving hardly constrains a
+rotation that way, and on nuScenes scene-0061 the method preferred a roll that
+isn't there. Two cameras never got a fit: WW was left as mounted, and how NW's
+angles were chosen isn't recorded. v2 was far better than the mount's nominal
+angles (May 30, 6,998 views: share of an object's returns inside its mask 0.401
+→ 0.775), which hid what was left.
 
-| Camera | Views / tracks | Median containment | Mean track gain [95% bootstrap] |
+**How v3 was measured.** By hand, before this command, from clips 0000–0003 and
+0007–0010: LiDAR clusters and detector boxes in the masks, and LiDAR brightness
+against the image; checked on 0004–0006, also in the depth maps.
+
+**The command against it.** Degrees to add, tilt / pan / roll, with the 95%
+interval; "–" is no recommendation. May 30 is `may_30_ring_road_test_5_3`,
+clips 0000–0006, where the other five cameras have too few objects.
+
+| Camera | v3 − v2 | July 7 scored with v2 | May 30 scored with v2 |
+|---|---|---|---|
+| NN | – / −0.26 / – | – / −0.22 [−0.25, −0.19] / – | not enough |
+| NE | −1.29 / – / +1.10 | −1.44 [−1.50, −1.37] / – / +1.61 [+1.34, +1.84] | not enough |
+| EE | −0.98 / −0.17 / – | −0.98 [−1.06, −0.89] / – / – | not enough |
+| SE | +0.44 / +0.22 / +0.51 | – / – / – | not enough |
+| SS | – | – | not enough |
+| SW | +0.21 / – / – | +0.27 [+0.24, +0.30] / – / – | +0.35 [+0.31, +0.40] / – / −0.41 [−0.56, −0.29] |
+| WW | – / −1.30 / −2.80 | – / −1.24 [−1.30, −1.18] / −2.59 [−2.79, −2.40] | – / −1.08 [−1.14, −1.00] / −2.48 [−2.80, −2.08] |
+| NW | – | – | – |
+
+Scored with v3, July 7 gets no recommendation on any camera.
+
+**Known errors.** v3 on July 7 with one camera turned on purpose (after its
+points were read, so choosing the objects isn't tested); found on so many of 8
+cameras:
+
+| | 0.5° | 1° | 2° |
 |---|---:|---:|---:|
-| PANO_EE | 45 / 29 | 0.500 → 0.525 | −0.003 [−0.019, +0.015] |
-| PANO_NE | 57 / 25 | 0.590 → 0.547 | −0.028 [−0.065, +0.006] |
-| PANO_NN | 69 / 39 | 0.421 → 0.490 | +0.061 [+0.013, +0.106] |
-| PANO_NW | 83 / 53 | 0.637 → 0.667 | −0.009 [−0.042, +0.023] |
-| PANO_SE | 40 / 13 | 0.488 → 0.405 | −0.092 [−0.180, −0.016] |
-| PANO_SS | 84 / 22 | 0.849 → 0.905 | +0.080 [+0.023, +0.133] |
-| PANO_SW | 86 / 37 | 0.635 → 0.740 | +0.026 [−0.032, +0.076] |
-| PANO_WW | 65 / 35 | 0.671 → 0.705 | −0.002 [−0.048, +0.039] |
+| tilt | 6 | 8 | 8 |
+| pan | 8 | 8 | 8 |
+| roll | 3 | 5 | 8 |
 
-Only NN and SS passed (≥ 20 tracks, mean gain ≥ 0.02, positive lower bound):
-all 529 validation car views 0.606 → 0.628 median; the earlier 400-view
-measurement 0.70 → 0.73, still short of nuScenes' 0.85. Translations ran to
-the search bound and intrinsic fits hurt validation, so neither was kept.
-Image-time offsets (−200 to +200 ms, parked tracks while the ego moved)
-had 0–6 validation views per camera: no offset is supported. Through the
-actual lifter, the share of a mask's own returns voted for rose 0.45 → 0.51
-(NN) and 0.64 → 0.68 (SS); refit, the four moving cars whose SLF fits
-were accepted both times stayed too tall (median 2.68 → 2.48 m).
+At most 0.23° was left in tilt and pan and 0.47° in roll. On SS, 4 of the 9 runs
+also recommended a tilt nobody had put in.
 
-**An independent check finds a larger error.** Matching SIFT features
-between image pairs and fitting one constant rotation per camera to the
-epipolar geometry the ego motion predicts (no masks, labels or boxes;
-chunks 0008–0010 held out):
+**How many objects.** How often the 95% interval from n objects, drawn 40 times
+on each of five cameras, holds the all-objects result:
 
-| Camera | Held-out pairs | Median epipolar error, px | Optical rotation vector x / y / z, ° |
-|---|---:|---:|---|
-| NN | 19 | 1.242 → 0.532 | −2.667 / +2.021 / −0.017 |
-| NE | 15 | 2.733 → 0.505 | −2.907 / +1.520 / +0.081 |
-| EE | 14 | 2.975 → 0.696 | −0.568 / +2.640 / −2.075 |
-| SE | 15 | 1.563 → 0.543 | +1.821 / +1.869 / −0.098 |
-| SS | 16 | 0.770 → 0.460 | +1.383 / +0.782 / −0.010 |
-| SW | 15 | 0.889 → 0.641 | +1.400 / +1.112 / +1.165 |
-| WW | 15 | 2.951 → 0.576 | +0.921 / +0.044 / +2.140 |
-| NW | 15 | 0.862 → 0.535 | −2.456 / +1.426 / −0.123 |
+| n | 6 | 10 | 15 | 20 | 30 | 40 |
+|---|---:|---:|---:|---:|---:|---:|
+| tilt | 86% | 92% | 93% | 96% | 92% | 96% |
+| pan | 78% | 85% | 88% | 84% | 86% | 88% |
+| roll | 84% | 90% | 96% | 94% | 96% | 98% |
 
-(`ego_T_cam_new.R = ego_T_cam.R @ Exp(rotvec)`, optical x right, y down,
-z forward.) For NN, applying its estimate to a moving SUV whose returns
-LiDAR preprocessing selected on its own (no camera) raised the returns
-inside its mask from 0.7% to 89% over 14 held-out views. Replaying the
-actual lifter and `lifted.proposals()` on chunk 0005 PANO_NN image 50 (masks,
-depth and fitting held fixed), the car mask beside the signpost claims 16
-returns of that SUV instead of 0, 7 returns nearer than 15 m instead of 38,
-and its box grows from a 0.63 × 0.17 m column to 3.65 × 1.17 m; the two near
-cars lose their > 20 m background claims (65 → 0, 37 → 0). On chunk 0004's
-seven car targets, projected-box / mask IoU goes 0.300 → 0.693; over 165 NN
-views, 0.346 → 0.634.
+So 20 is the least the command accepts, and pan's interval is somewhat too
+narrow, mostly from SS.
 
-The two audits disagree: the independent NN rotation *lowers* the
-containment proxy (0.421 → 0.088), because that proxy's correspondences came
-from labels made with the old calibration (in NN50 they hold the foreground
-column, not the car). Containment on label-derived points therefore can't
-accept or reject a physical calibration. Nor is the epipolar fit a
-certification: it depends on ego poses and exposure timing, near-straight
-driving constrains rotation weakly, and on nuScenes scene-0061 it preferred a
-spurious roll. With all eight estimates, a frozen-input SLF refit accepted 1
-of 5 cars (the other four missed the gain or residual gates; none was
-relaxed).
+**The detector's own calibration hardly matters.** Boxes made with v2 instead of
+v3, same masks (clip 0005), move the recommended angles by at most 0.04°. With
+one clip an axis at the edge of a rule can still pass once and fail once.
 
-**Where this leaves it.** WATO's camera orientations are likely off by
-2-3°, NN's most clearly, and that misassigns points during lifting. A fix
-is a measured calibration supplied as data for this rig (with depth refit
-and every downstream stage rerun), not a default: the fitted rotations don't
-belong in generic code. The rotations adopted since are below. The
-epipolar estimates came from a local diagnostic that isn't in the
-repository; `calibration_audit` is.
-
-```bash
-python -m wato_semantic_lifting.calibration_audit \
-    sensors_2026_07_07_23_01_24_2_with_eidos_mcap --canonical-lidar lidar_cc \
-    --cache <dir>/cache --out <dir> [--candidate <calibration.json>] \
-    [--check-min-inside 0.85]
-```
-
-### Adopted: `calibration_rotfix_v2` (2026-11-15)
-
-This is a temporary rotation patch, not a certified calibration (its own
-`checks.notes`). The file is `calibration_rotfix_v2.json`, sha256
-`7b8eaf4c…`. It is not in the repository: it sits under the gitignored
-`data/artifacts/calibration_backend/`. Against the bag's recorded
-`/tf_static` calibration it changes camera rotations only (`ego_T_cam.R @
-Exp(rotvec)`). Positions, intrinsics and the LiDAR are unchanged:
-
-| Camera | Optical rotation vector x / y / z, ° | Source |
-|---|---|---|
-| NN, NE, EE, SE, SS, SW | as in the epipolar table above | the epipolar estimates |
-| NW | −1.40 / +1.85 / +0.95 (epipolar: −2.456 / +1.426 / −0.123) | not recorded |
-| WW | 0 | unchanged |
-
-How NW's rotation was chosen is recorded neither in the repository nor beside
-the file. The July 7 bag's `calibration.json` is this file, and its runs
-since use it (`docs/research/lidar_verified_lifting.md`,
-`docs/tracking_measurements.md`). From 2026-11-24 the car's `/tf_static`
-carries the same rotations relative to `lidar_cc` (`docs/sensor_setup.md`).
-
-**Held-out check** on `may_30_ring_road_test_5_3_with_eidos_mcap`. The file
-was built from the July 7 bag (its `calibration_version`) on 2026-11-15, and
-this recording was first prepared on 2026-11-21. Camera-independent
-objects were projected into perception_2d's masks: Step F's lidar_mos
-clusters, and BEVFusion vehicle boxes scoring ≥ 0.5. Each view's non-ground in-box points come from the
-image's first paired sweep, moved to the image's time. Containment is the
-share of the in-image points inside the best mask; IoU is that mask's box
-against the points' box. Means over 6,998 views, with a 95% bootstrap over
-2 s blocks:
-
-| | recorded | v2 | v2 − recorded |
-|---|---:|---:|---|
-| containment | 0.401 | 0.775 | +0.374 [+0.333, +0.418] |
-| box IoU | 0.302 | 0.533 | +0.232 [+0.207, +0.259] |
-
-Every changed camera improves, on lidar_mos objects alone too; WW is
-identical. The gain grows with range: +0.29 under 15 m, +0.50 beyond 30 m.
-The script and its output (`objcheck8.py`, `summ8.py`,
-`may30_v2run.parquet`) are in `pipeline_runs/may_30_ring_road_test_5_3/cal/`
-beside this checkout, not in the repository.
+**Still uncertain.** Roll to about 0.5°: on NE the command and v3 differ by that
+much, yet neither finds anything left when v3 is scored. Pan by 0.2–0.3° if images are stamped
+late. SE's v3 angles: the command measures +0.29 / +0.18 / +0.48 but can't
+confirm any of them. The depth maps alone agree on every large error but read tilt 0.1–0.4°
+higher than the masks on May 30, so they only check, never fit.
+nuScenes 0061 and 1100 get no recommendation, but have at most 21 objects per
+camera, so that says little.

@@ -105,30 +105,88 @@ the world frame, with a slider over the chunk's sweeps in time order. The page
 is `wato_common.viz.point_cloud_html`, the same viewer as lidar_preprocessing's
 `viz`.
 
-## Check camera alignment
+## Check camera angles
 
-`python -m wato_semantic_lifting.calibration_audit <bag_id> --cache <directory>
---out <directory> [--canonical-lidar lidar_cc]` runs an offline parameter sweep
-against fixed observed track returns and their own masks. It needs tracking
-artifacts as well as lifting's inputs. It separates training and validation
-by linked track ID and tests camera rotation, translation, intrinsics and
-image-pose time offsets. `--evaluate-only` scores the recorded calibration;
-`--candidate <json>` scores an authored one. `--check-min-inside <fraction>`
-fails when validation car containment remains below the requested threshold.
+Measures how far each camera's tilt, pan and roll are off, from a recording the
+pipeline has processed through perception_2d (masks and depth maps) and
+detection_3d:
 
-The output includes an **experimental** authored calibration with only the
-rotation candidates supported by separate tracks, plus full per-camera
-scores. It leaves source calibration and labels intact. Mask containment is
-a proxy, so a candidate still needs independent validation; depth fitting and
-downstream stages must be rerun before a production calibration change.
+```bash
+./watod run semantic_lifting camera-angles --bag <bag_id>
+```
 
-Audit caches include the sampling/model version. Caches predating shared
-lens-aware geometry are rejected; choose a new cache directory to resample.
-WATO results and limitations: "WATO camera alignment" in
-[the measurements](../../docs/semantic_lifting_measurements.md). Its
-correspondences come from existing labels, so they can preserve a wrong
-surface association: an independent image/ego-motion check found a larger
-NN error that this containment proxy scores as worse.
+It changes nothing. It prints a table and writes, to `camera_angles/` in the
+recording's artifacts (or `--out`), `camera_angles.json` and, if a camera
+should change, `calibration_candidate.json`: the same calibration with only
+those cameras turned, and a note of what was changed and from what.
+`--calibration <file>` scores another calibration file on the same recording;
+`--chunks 0000,0001` reads only those. For example:
+
+```
+PANO_WW: 56 + 57 objects
+  tilt -0.04 [-0.08, +0.01]  halves -0.09 / -0.00  ...  stays: no gain in the masks of unseen clips, ...
+  pan  -1.24 [-1.30, -1.18]  halves -1.24 / -1.26  ...  CHANGE -1.24
+  roll -2.59 [-2.79, -2.40]  halves -2.52 / -2.61  ...  CHANGE -2.59
+```
+
+Degrees about the camera's x (right), y (down) and z (forward), to add to the
+calibration: the angle, its 95% interval, each half of the recording fitted
+alone, the angles the depth maps give alone (information only), and the verdict.
+
+**How it measures.** The angles that put the most of each object's LiDAR
+returns inside its best mask. Objects are the detector's boxes, followed over
+time; their returns are moved to the image's time with the car's motion and
+their own. The recording is split into two halves (every other clip), an object
+in one of them only.
+
+**When it recommends a change.** Every axis must hold all of these; the weakest
+that doesn't is set back to 0, and the rest are fitted again:
+
+- the 95% interval (objects redrawn) excludes 0;
+- angles fitted on one half put more returns inside the masks of the other than
+  a fit without this axis does, surely (95%);
+- and make the LiDAR agree better with the other half's depth maps, surely;
+- an image stamped late would not explain it as well: while the car drives,
+  that looks like a pan;
+- it is at least two pixels (0.11° on WATO): pictures are read at every second.
+
+A camera needs 20 objects, 10 in each half; with fewer it prints `not enough`
+and no angle. Without depth maps nothing is recommended.
+
+**What it can find.** WATO's right calibration with one camera turned on
+purpose, 20 to 130 objects per camera: every error of 2° was found, and every
+1° error in tilt and pan; at 0.5°, pan always, tilt on 6 of 8 cameras. Roll is
+harder: 5 of 8 at 1°, 3 of 8 at 0.5°. What stayed after the correction was at
+most 0.25° in tilt and pan and 0.5° in roll. So "stays" does not mean the angle
+is right, only that nothing larger than that was seen.
+
+**What it can't.** It does not measure camera positions, focal lengths or the
+LiDAR's own mounting; if every camera asks for the same turn of the car, suspect
+the LiDAR. The interval for pan is a little too narrow (it holds the
+all-objects result 84–88% of the time, not 95%). Numbers behind all this:
+"WATO camera alignment" in
+[the measurements](../../docs/semantic_lifting_measurements.md).
+
+**Using a candidate.** Read the table first: halves that agree, and an angle
+well above what the tool resolves. Then, in the ingest container
+(`./watod -t ingest_dev`):
+
+```bash
+python3 -m wato_ingest freeze-calibration --bag-id <bag_id> \
+    --from-file /data/artifacts/raw/<bag_id>/camera_angles/calibration_candidate.json
+```
+
+This replaces the recording's `calibration.json`, so keep a copy. The masks and
+the LiDAR stages don't depend on camera angles; the rest is made again, each
+with the recording's profile config:
+
+```bash
+./watod run perception_2d depth --bag <bag_id> --config <config>
+./watod run detection_3d --bag <bag_id> --config <config> --force
+./watod pipeline --bag <bag_id> --profile <profile> --from semantic_lifting --force semantic_lifting
+```
+
+Run `camera-angles` again afterwards: it should find nothing left to change.
 
 ## Inputs
 
