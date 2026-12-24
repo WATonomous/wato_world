@@ -160,6 +160,81 @@ both claim (whole chunk, after the visibility change).
 - Result: 692 instances from 883 voting masklets; 108 span cameras (up to 6)
   and carry 69% of labeled points.
 
+## One object, one instance (2026-12-24)
+
+The question: with corrected camera angles some cars got a second track. Where
+does the second one come from, and which evidence says two masklets are one
+thing?
+
+Two causes, both in how masklets were merged. The cameras disagreed about a
+pickup's class (car in one, truck in the next), and only one class merged. And
+one camera tracked an object twice, or a masklet slid onto a neighbour that had
+its own; two masklets of one camera never merged. The better angles made both
+visible: before, the second masklet's points often fell beside the car.
+
+Now classes of one kind merge, and two masks of one kind and camera with IoU
+> 0.5 are one thing in that image (`duplicates.py`).
+
+Tracks on chunk 0005 of the July 7 bag, corrected angles, scored against its 43
+labelled cars after label_refinement (95% paired intervals of the change):
+
+| | before | now |
+|---|---:|---:|
+| identity switches | 46 | 4 |
+| labelled instants found | 92.7% | 92.7% |
+| IoU ≥ 0.5 | 86.3% | 86.2% [−0.6, +0.5] |
+| IoU ≥ 0.7 | 44.2% | 43.5% [−2.3, +0.2] |
+| class right | 97.8% | 100% |
+
+The change at 0.7 is one car, a pickup: its box goes from 5.25 to 5.45 m where
+the label has 5.37, and its share over 0.7 from 62 to 48%.
+
+On chunks 0004–0006 with the older angles, 2 cars had two tracks and now none
+has. nuScenes (tracks before refinement):
+
+| | 0061 before | 0061 now | 1100 before | 1100 now |
+|---|---:|---:|---:|---:|
+| identity switches | 8 | 9 | 5 | 4 |
+| instants found | 291 | 291 | 354 | 352 |
+| HOTA | 0.361 | 0.361 | 0.649 | 0.652 |
+
+**Why 0.5.** Above it a mask matches at most one of several disjoint masks
+(Panoptic Quality). SAM 3's tracker suppresses at 0.7. Of 30 random mask pairs
+whose overlap never passes 0.7, none was two separate objects. Most matched
+overlaps are far above either value: 63% over 0.9 on chunk 0005.
+
+**Which one is kept.** The one that was there first; the visitor stays marked
+until an image shows the two apart. Ending the mark when IoU merely drops under
+0.5 swapped the two on scene 1100, after a single image at 0.34. Where the
+dropped mask has returns on a labelled object (chunk 0005 and both nuScenes
+scenes), 640 of 640 are on the kept mask's object. In one pair the kept mask
+also covers a second car while the dropped one covers one.
+
+**Merges.** Every merge the change adds was looked at in the images, and in the
+returns where images don't settle it:
+
+| | merges | one object | can't tell |
+|---|---:|---:|---:|
+| July 7, 0004 | 12 | 9 | 3 |
+| July 7, 0005 | 23 | 21 | 2 |
+| July 7, 0006 | 7 | 7 | 0 |
+| nuScenes 0061 | 16 | 16 | 0 |
+| nuScenes 1100 | 2 | 2 | 0 |
+
+0005's two have 3–4 returns. 0004's three are two people walking shoulder to
+shoulder whose masks cover both; the pair was one track before too.
+
+**Cost.** About 10% of all masks are dropped as a second one on their object (5–16%
+by chunk, nuScenes included). The mask stage spends its time on them all the
+same.
+
+**Still there**
+
+- A dropped mask can hold the return that made a box: two instants of one
+  object on 1100 have 3–4 returns left where a box needs 5.
+- A mask over two cars, or two people, is still one object's.
+- No recording measured has a pickup with a trailer.
+
 ## WATO camera alignment (July 7 bag, 2026-11-03)
 
 `sensors_2026_07_07_23_01_24_2_with_eidos_mcap`, all 11 chunks. No

@@ -6,7 +6,13 @@ shared points first, each box in at most one pair. A pair becomes one box fit
 to both boxes' points (config box_fit's fit for its class), with the lifted
 box's class; with a size gate, a pair
 whose union is too big for that class is no pair (ClassSizeGate: no one
-object of the class holds both). A pair under a deformable class is then
+object of the class holds both). Of the boxes left over, a class-less
+lidar_mos box and a lifted box are a pair too when one detector box holds more
+than half of each one's points: LiDAR can see a car's side move while the mask
+covers its bonnet, and the two share nothing but the car. More than half can
+lie in only one of several boxes that don't overlap, and a person beside the
+car keeps their own box though the detector's reaches a few of their points.
+A pair under a deformable class is then
 extended to its class mean (deformable.class_box), as its lifted box was. A box no other source
 matched is fused on its own, class-less if it has no class, so every object
 either source found has a fused row.
@@ -30,7 +36,7 @@ from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import Frame
 from wato_common.artifacts.proposals import FUSED, Proposal
 from wato_common.tracking import fit_bev_box
-from wato_common.geometry.objects import ClassSizeGate
+from wato_common.geometry.objects import ClassSizeGate, same_kind
 from wato_proposal_generation.boxes import SourceBox, proposal
 from wato_proposal_generation.config import (
     BoxFitConfig,
@@ -87,8 +93,10 @@ def match(
     fp: Optional[FramePoints] = None,
     size_gate: Optional[ClassSizeGate] = None,
     box_fit: Optional[BoxFitConfig] = None,
+    detector: Optional[list[SourceBox]] = None,
 ) -> list[tuple[int, int]]:
-    """(mos index, lifted index) pairs, one to one. With ``size_gate`` (and
+    """(mos index, lifted index) pairs, one to one: those that share enough
+    points, then those one of the ``detector``'s boxes joins. With ``size_gate`` (and
     the frame's points ``fp``), a pair whose union fit (``box_fit``'s for the
     lifted box's class) is too big for that class is no pair: no one object
     of that class holds both boxes' points."""
@@ -97,9 +105,50 @@ def match(
         if fp is None:
             raise ValueError("match needs the frame's points to gate pair unions")
         admissible = _union_fits(mos, lifted, fp, size_gate, box_fit)
-    return _pairs(
+    pairs = _pairs(
         [m.members for m in mos], [f.members for f in lifted], cfg, admissible
     )
+    return pairs + _joined_by_detector(mos, lifted, detector or [], pairs, admissible)
+
+
+def _mostly_in(box: SourceBox, other: SourceBox) -> bool:
+    """Whether more than half of the box's points are the other's too."""
+    return 2 * int((box.members & other.members).sum()) > int(box.members.sum())
+
+
+def _joined_by_detector(
+    mos: list[SourceBox],
+    lifted: list[SourceBox],
+    detector: list[SourceBox],
+    pairs: list[tuple[int, int]],
+    admissible: Optional[Callable[[int, int], bool]],
+) -> list[tuple[int, int]]:
+    """Pairs among the boxes ``pairs`` leaves over: a class-less mos box and a
+    lifted box that each have most of their points in one detector box of the
+    lifted box's kind, most points in that box first. A mos box the camera
+    classed is not one: its points say what it is."""
+    left_m = [i for i, m in enumerate(mos) if m.proposal.cls is None]
+    left_m = [i for i in left_m if i not in {p for p, _ in pairs}]
+    left_f = [j for j in range(len(lifted)) if j not in {p for _, p in pairs}]
+    held = []
+    for d in detector:
+        ms = [i for i in left_m if _mostly_in(mos[i], d)]
+        fs = [
+            j
+            for j in left_f
+            if same_kind(lifted[j].proposal.cls, d.proposal.cls)
+            and _mostly_in(lifted[j], d)
+        ]
+        for i in ms:
+            for j in fs:
+                if admissible is None or admissible(i, j):
+                    union = mos[i].members | lifted[j].members
+                    held.append((-int((union & d.members).sum()), i, j))
+    out: list[tuple[int, int]] = []
+    for _, i, j in sorted(held):
+        if all(i != a and j != b for a, b in out):
+            out.append((i, j))
+    return out
 
 
 def _union_fits(
@@ -169,7 +218,7 @@ def fuse(
     deformable: Optional[DeformableConfig] = None,
     box_fit: Optional[BoxFitConfig] = None,
 ) -> list[Proposal]:
-    pairs = match(mos, lifted, cfg, fp, size_gate, box_fit)
+    pairs = match(mos, lifted, cfg, fp, size_gate, box_fit, detector)
     means = class_means(size_gate)
     matched_m = {i for i, _ in pairs}
     matched_f = {j for _, j in pairs}

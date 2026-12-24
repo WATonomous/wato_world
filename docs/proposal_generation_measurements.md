@@ -647,3 +647,16 @@ Tried and dropped:
 - The same evidence as a witness in the existence model
   (`docs/tracking_measurements.md`, "Whole-track existence"): 17 hedge boxes
   left, but recall −2.5 points [−5.7, −0.3], two real labelled cars gone.
+
+## Two halves of a car, one detector box (2026-12-24)
+
+The question: a class-less moving cluster on a car's side or roof and a lifted
+box on its bonnet share too few points to pair, and became two objects. Does one
+detector box holding both say they are one?
+
+The pair joins when a detector box of the lifted box's kind holds more than half
+of each one's points. On chunks 0004–0006 of the July 7 bag, and 0005 again with
+corrected angles, it joins 27 boxes of 11 instances; each instance was looked at in
+the images and is one vehicle. The detector's scores there go down to 0.24, so the test
+is on the points, not the score. No join on nuScenes scene 1100. No test of a
+pickup with a trailer: none was recorded.

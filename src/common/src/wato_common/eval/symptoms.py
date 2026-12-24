@@ -79,6 +79,7 @@ from wato_common.eval.boxes import (
 )
 from wato_common.eval.instants import box_of, gt_by_time, labelled_instants
 from wato_common.io.parquet_io import read_rows
+from wato_common.geometry.objects import CLASS_GROUP
 from wato_common.schemas import Box3D
 from wato_common.tracking.boxes import bev_inside_fraction
 
@@ -87,19 +88,10 @@ BACKGROUND_M = DISTANCE_THRESHOLDS_M[-1]
 # A heading this far from the truth points nearer the object's back than its
 # front: the definition of a flip, not a tuned cut.
 FLIP_DEG = 90.0
-# DetZero's class groups (Waymo's Vehicle / Pedestrian / Cyclist) over this
-# pipeline's taxonomy, and its track-merge thresholds: BEV overlap over the
+# DetZero's track-merge thresholds per class group: BEV overlap over the
 # box's own area (PJLab-ADG/DetZero, tk_model_cfgs/waymo_detzero_track.yaml
 # TRACK_MERGE.CLASS_THRESHOLD; track_manager.py overlap_track_merge).
-CLASS_GROUP = {
-    "car": "vehicle",
-    "truck": "vehicle",
-    "bus": "vehicle",
-    "pedestrian": "pedestrian",
-    "bicycle": "cyclist",
-    "motorcycle": "cyclist",
-}
-OVERLAP_THRESHOLD = {"vehicle": 0.5, "pedestrian": 0.4, "cyclist": 0.4}
+OVERLAP_THRESHOLD = {"vehicle": 0.5, "pedestrian": 0.4, "two_wheeler": 0.4}
 # Detections weaker than the car's own confidence_threshold (proposal_generation's
 # fusion_detector.min_score) are no reference for a box's front.
 REFERENCE_MIN_SCORE = 0.08

@@ -1,23 +1,22 @@
 """Per-camera-frame inputs to lifting, built once and shared across sweeps.
 
 A camera frame is paired with every sweep it is nearest to (~4.9 sweeps per
-frame on the 3-LiDAR WATO rig), so pooled depth and independent mask crops are
-cached instead of being re-read for every sweep. Each object retains only its
-bounding rectangle, avoiding one full-image allocation per cached hypothesis.
+frame on the 3-LiDAR WATO rig), so pooled depth is cached instead of being
+re-read for every sweep. The masks are the chunk's, already without repeated
+ones (duplicates.py), each kept as its bounding rectangle.
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Optional
+from typing import Mapping, Optional
 
 import numpy as np
 
 from wato_common.artifact_store import depth_2d_path, local_path
 from wato_common.artifacts import ArtifactFormatError, depth
 from wato_common.artifacts.frame_index import CameraFrame
-from wato_common.artifacts.masklets import MaskletIndex
 from wato_semantic_lifting.visibility import pooled_occluder
 
 
@@ -56,6 +55,29 @@ class MaskClaim:
         out[inside] = self.pixels[vi[inside] - self.y0, ui[inside] - self.x0]
         return out
 
+    def iou(self, other: "MaskClaim") -> float:
+        """Pixel IoU of two masks of one image; 0 when both are empty."""
+        x0, y0 = max(self.x0, other.x0), max(self.y0, other.y0)
+        x1 = min(self.x0 + self.pixels.shape[1], other.x0 + other.pixels.shape[1])
+        y1 = min(self.y0 + self.pixels.shape[0], other.y0 + other.pixels.shape[0])
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        a, b = (
+            m.pixels[y0 - m.y0 : y1 - m.y0, x0 - m.x0 : x1 - m.x0]
+            for m in (self, other)
+        )
+        both = int(np.count_nonzero(a & b))
+        either = np.count_nonzero(self.pixels) + np.count_nonzero(other.pixels) - both
+        return both / either if either else 0.0
+
+
+@dataclass(frozen=True)
+class ImageMasks:
+    """One image's masks, in table order."""
+
+    shape: tuple[int, int]  # (H, W) of the image they were decoded from
+    claims: tuple[MaskClaim, ...]
+
 
 @dataclass(frozen=True)
 class FrameData:
@@ -79,17 +101,16 @@ class FrameCache:
         self,
         bag_id: str,
         chunk_id: str,
-        masklets: MaskletIndex,
+        masks: Mapping[tuple[str, int], ImageMasks],
         *,
         neighborhood: int,
         max_frames: int,
     ):
         self.bag_id = bag_id
         self.chunk_id = chunk_id
-        self.masklets = masklets
+        self.masks = masks  # (cam_id, camera_seq) -> its masks
         self.neighborhood = neighborhood
         self.max_frames = max_frames
-        self._label_of = {r.masklet_id: i for i, r in enumerate(masklets.records)}
         self._cache: OrderedDict[tuple[str, int], Optional[FrameData]] = OrderedDict()
         self.n_no_depth = 0  # distinct frames with masklets but no depth artifact
 
@@ -107,30 +128,24 @@ class FrameCache:
         return data
 
     def _load(self, ref: CameraFrame) -> Optional[FrameData]:
-        records = self.masklets.at(ref.cam_id, ref.camera_seq)
-        if not records:
+        masks = self.masks.get((ref.cam_id, ref.camera_seq))
+        if masks is None:
             return None
         frame = depth.read_frame(self.bag_id, self.chunk_id, ref.cam_id, ref.camera_seq)
         if frame is None:
             self.n_no_depth += 1
             return None
-        masks = []
-        for record in records:
-            # Decode and crop one PNG at a time; neither the cache nor loading
-            # this frame needs all hypotheses as full-resolution arrays.
-            mask = self.masklets.mask(record, ref.camera_seq)
-            if mask.shape != frame.depth_m.shape:
-                raise ArtifactFormatError(
-                    local_path(
-                        depth_2d_path(
-                            self.bag_id, self.chunk_id, ref.cam_id, ref.camera_seq
-                        )
-                    ),
-                    f"depth {frame.depth_m.shape} and mask {mask.shape} differ "
-                    f"for {ref.cam_id} frame {ref.camera_seq}",
-                )
-            masks.append(MaskClaim.from_mask(self._label_of[record.masklet_id], mask))
+        if masks.shape != frame.depth_m.shape:
+            raise ArtifactFormatError(
+                local_path(
+                    depth_2d_path(
+                        self.bag_id, self.chunk_id, ref.cam_id, ref.camera_seq
+                    )
+                ),
+                f"depth {frame.depth_m.shape} and mask {masks.shape} differ "
+                f"for {ref.cam_id} frame {ref.camera_seq}",
+            )
         return FrameData(
             occluder_m=pooled_occluder(frame.depth_m, self.neighborhood),
-            masks=tuple(masks),
+            masks=masks.claims,
         )

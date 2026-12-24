@@ -13,7 +13,8 @@ used; the points are already world-registered, so they are projected with the
 camera's pose at the frame's own time through the shared
 [camera model](../../docs/camera_geometry_contract.md), with full K and the
 stored image's lens model. Visibility (below) is evaluated once per point and
-camera; every independent mask covering a visible return supplies a claim,
+camera; every independent mask covering a visible return supplies a claim
+(one per object: see Instances),
 weighted by its masklet's `det_score`. No image-area or logit winner erases
 competing claims. `lifted_candidates` stores every distinct point-instance
 pair, merging duplicate claims when masklets from different cameras represent
@@ -31,9 +32,8 @@ claims' own pixels, so every claim is in its instance's frustum, and only for
 instances with claims somewhere in the chunk. On WATO it is about 1.2–2× the
 claims.
 
-Frame caching stores each independent mask as its cropped bounding rectangle,
-with its image-pixel origin. PNGs are loaded and cropped one at a time; the
-cache does not retain a full-resolution image array for every hypothesis.
+Each mask is decoded once per chunk and kept as its cropped bounding rectangle
+with its image-pixel origin, ~0.35 GB for a 30 s, eight-camera chunk.
 
 `lifted_labels` remains a provisional unique-label view for visualization and
 existing consumers. It selects the strongest `det_score` claim per point and
@@ -47,21 +47,39 @@ mask covering the road, reaches onto the road around an object. On the WATO rig
 they would otherwise be 22% of labels, almost all on the road surface itself
 (`docs/semantic_lifting_measurements.md`, "Ground").
 
-**Instances.** Before votes are resolved, one object's masklets are merged
-across cameras into one instance (`instances.py`): two same-class masklets
-from different cameras merge when they claim at least 20 of the same visible
-points over the chunk, ≥ 30% of the smaller one's claims where they overlap,
-and stay within 5 m of each other (median, and for every pair in the group)
-in the sweeps where both claim points. A merge is also refused when the group
-would hold two masklets one camera saw in the same frame. On the WATO rig 69%
-of labeled points end up on a multi-camera instance. Instance quality is
-bounded by masklet quality: a masklet that drifts onto another object still
-claims what it covers. Same-camera overlaps provide no cross-camera merging
-evidence. Every instance with candidate support appears in the instance table,
+**Instances.** An object is one instance however many masklets it has. Two
+instances of one object take turns (only the one with more points is boxed in
+each frame), and tracking follows two objects. What two masklets are is decided
+on where they are, their class being an opinion about it: classes of one kind
+merge (car / truck / bus; bicycle / motorcycle; any other class is a kind of
+its own), and the instance takes the class with the most image votes, weighted
+by `det_score`. Kinds never merge: a person in front of a car, or on a bicycle,
+covers the same points and is another object.
+
+- **One camera** (`duplicates.py`, before lifting). perception_2d can track one
+  object twice in a camera, or a masklet drifts onto a neighbour that has its
+  own. Each camera's images are gone through in time order; two masks of one
+  kind with IoU > 0.5 are one thing in that image (above 0.5 a mask matches at
+  most one of several disjoint masks, Panoptic Quality), and the masklet that
+  moved there is dropped until an image shows the two apart. What it covered
+  before and after stays its own. Two masklets that match in every image both
+  are in merge. The mask stage still tracks such objects twice; how many masks
+  this drops is logged per chunk and measured in
+  `docs/semantic_lifting_measurements.md` ("One object, one instance").
+- **Across cameras** (`instances.py`). Two masklets merge when they claim at
+  least 20 of the same visible points over the chunk, ≥ 30% of the smaller
+  one's claims where they overlap, and stay within 5 m of each other (median,
+  and for every pair in the group) in the sweeps where both claim points. A
+  merge is refused when the group would hold two masklets one camera saw in the
+  same image, unless they are that object tracked twice.
+
+Instance quality is bounded by masklet quality: a masklet that drifts onto
+another object still claims what it covers, and a mask over two cars is one
+object's. Every instance with candidate support appears in the instance table,
 including hypotheses that win no provisional labels.
 
-Candidate `confidence` compares that candidate's class score with the strongest
-other class: `own / (own + other)`, or 1 with no other class. Each camera
+A masklet votes for its instance's class. Candidate `confidence` compares that
+candidate's class score with the strongest other class: `own / (own + other)`, or 1 with no other class. Each camera
 contributes at most its strongest masklet score for a given class, so additional
 same-class masks do not inflate evidence. This remains class agreement, not
 calibrated reliability or same-class identity certainty. Provisional label

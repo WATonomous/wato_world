@@ -33,6 +33,26 @@ CLASS_MEAN_SIZE_M: dict[str, tuple[float, float, float]] = {
     "motorcycle": (2.11, 0.77, 1.47),
 }
 
+# Which kind of thing each class names: DetZero's class groups (Waymo's Vehicle /
+# Pedestrian / Cyclist) over this pipeline's taxonomy. Classes of one kind are
+# opinions about one object: a pickup is a car to one camera and a truck to the
+# next. One table for lifting, fusion and the evals.
+CLASS_GROUP: dict[str, str] = {
+    "car": "vehicle",
+    "truck": "vehicle",
+    "bus": "vehicle",
+    "pedestrian": "pedestrian",
+    "bicycle": "two_wheeler",
+    "motorcycle": "two_wheeler",
+}
+
+
+def same_kind(a: str, b: str) -> bool:
+    """Whether two classes can be two opinions about one object. Kinds never
+    mix: a person in front of a car, or on a bicycle, covers the same points
+    and is another object. A class without a group is a kind of its own."""
+    return CLASS_GROUP.get(a, a) == CLASS_GROUP.get(b, b)
+
 
 class ClassSizeGate(BaseModel):
     """OpenBox's too-large gate (NeurIPS 2025; boxgen/openbox_boxgen/

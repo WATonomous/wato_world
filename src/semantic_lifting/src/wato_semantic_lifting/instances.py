@@ -1,20 +1,34 @@
-"""Cross-camera instances: one object's masklets merged into one instance.
+"""Instances: one object's masklets merged into one, within and across cameras.
 
 perception_2d tracks objects per camera, and cross-camera identity is only
 assigned by `tracking`, which runs after lifting — but proposal_generation
 groups LiDAR points by lifted instance to fit one box per object, so a car
-seen by two cameras must be one instance here. The evidence is geometric:
-two masklets from different cameras that both claim the same visible LiDAR
-points are looking at the same surface.
+seen by two cameras, or tracked twice by one, must be one instance here.
+Otherwise its two instances take turns: only the one with more points is boxed
+in each frame, and tracking follows each as an object of its own.
 
-A pair merges when, over the chunk, they share at least min_shared_points
-points and those are at least min_shared_fraction of the smaller masklet's
-claims in the sweeps where they overlap — so a road-sized mask that touches a
-car at its edge (a few of the car's points) doesn't absorb it. Only masklets
-of one class merge. Strongest pairs go first, and a merge is refused if the
-group would then hold two masklets that are different objects:
+What two masklets are is decided on where they are. Their class is an opinion
+about the object, not evidence that there are two: a pickup is a car to one
+camera and a truck to the next. So classes of one kind (same_kind)
+merge, and the instance's class is voted (instance_class). Kinds never mix:
+a person in front of a car, or on a bicycle, covers the same points and is
+another object.
 
-- two masklets one camera saw in the same frame;
+- Across cameras the evidence is geometric: two masklets that claim the same
+  visible LiDAR points are looking at the same surface. A pair merges when,
+  over the chunk, they share at least min_shared_points points and those are
+  at least min_shared_fraction of the smaller masklet's claims in the sweeps
+  where they overlap — so a road-sized mask that touches a car at its edge (a
+  few of the car's points) doesn't absorb it.
+- Within a camera a second mask on one object is dropped image by image before
+  lifting (duplicates.py). Two masklets whose masks matched in every image that
+  has both are one object, so what is left of them merges.
+
+Same-camera duplicates go first, then the strongest cross-camera pairs, and a
+merge is refused if the group would then hold two masklets that are different
+objects:
+
+- two masklets one camera saw in the same image that are not duplicates;
 - two masklets whose claimed points are, at the median over the sweeps where
   both claim some, more than max_separation_m apart. A SAM2 masklet can drift
   from one object onto another (perception_2d's track-ending problem); without
@@ -24,11 +38,13 @@ group would then hold two masklets that are different objects:
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+from typing import Collection
 
 import numpy as np
 
 from wato_common.artifacts.masklets import MaskletRecord
+from wato_common.geometry.objects import same_kind
 from wato_semantic_lifting.voting import Votes
 
 
@@ -87,56 +103,54 @@ def _separation_m(co: CoClaims, a: int, b: int) -> float:
 def merge_masklets(
     records: list[MaskletRecord],
     co: CoClaims,
+    duplicates: Collection[tuple[int, int]],
     *,
     min_shared_points: int,
     min_shared_fraction: float,
     max_separation_m: float,
 ) -> np.ndarray:
     """(L,) int64: each masklet's instance, as the index of the group's
-    masklet with the smallest masklet_id (a lone masklet is its own)."""
-    parent = list(range(len(records)))
-    # Per group root: its members, and camera -> frames they cover.
-    members = [[i] for i in range(len(records))]
-    frames = [{r.cam_id: set(r.frames_present)} for r in records]
+    masklet with the smallest masklet_id (a lone masklet is its own).
+    duplicates: the same-camera pairs that are one object, ascending."""
+    frames = [set(r.frames_present) for r in records]
 
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    def two_objects(p: int, q: int) -> bool:
+        if records[p].cam_id == records[q].cam_id and frames[p] & frames[q]:
+            return (min(p, q), max(p, q)) not in duplicates
+        return _separation_m(co, p, q) > max_separation_m
 
-    candidates = sorted(
+    across = sorted(
         (
             pair
             for pair, n in co.shared.items()
             if n >= min_shared_points
             and n >= min_shared_fraction * co.smaller_claim[pair]
-            and records[pair[0]].cls == records[pair[1]].cls
         ),
         key=lambda pair: (-co.shared[pair], pair),
     )
-    for a, b in candidates:
-        ra, rb = root(a), root(b)
-        if ra == rb:
+    group = list(range(len(records)))  # each masklet's group, by one member
+    members = {i: [i] for i in group}
+    for a, b in sorted(duplicates) + across:
+        ga, gb = group[a], group[b]
+        if ga == gb or not same_kind(records[a].cls, records[b].cls):
             continue
-        fa, fb = frames[ra], frames[rb]
-        if any(cam in fb and seqs & fb[cam] for cam, seqs in fa.items()):
+        if any(two_objects(p, q) for p in members[ga] for q in members[gb]):
             continue
-        if any(
-            _separation_m(co, p, q) > max_separation_m
-            for p in members[ra]
-            for q in members[rb]
-        ):
-            continue
-        parent[rb] = ra
-        members[ra].extend(members[rb])
-        for cam, seqs in fb.items():
-            fa.setdefault(cam, set()).update(seqs)
+        for q in members[gb]:
+            group[q] = ga
+        members[ga] += members.pop(gb)
 
-    groups: dict[int, list[int]] = {}
-    for i in range(len(records)):
-        groups.setdefault(root(i), []).append(i)
     instance = np.empty(len(records), dtype=np.int64)
-    for members in groups.values():
-        instance[members] = min(members, key=lambda i: records[i].masklet_id)
+    for ms in members.values():
+        instance[ms] = min(ms, key=lambda i: records[i].masklet_id)
     return instance
+
+
+def instance_class(records: list[MaskletRecord], instance: np.ndarray) -> list[str]:
+    """Each masklet's instance's class: every image's mask is a vote, weighted
+    by its masklet's det_score (ties: the first in alphabetical order)."""
+    votes: dict[int, Counter[str]] = defaultdict(Counter)
+    for r, inst in zip(records, instance.tolist()):
+        votes[inst][r.cls] += max(r.det_score, 1e-3) * len(r.frames_present)
+    winner = {i: max(sorted(v), key=v.__getitem__) for i, v in votes.items()}
+    return [winner[i] for i in instance.tolist()]
