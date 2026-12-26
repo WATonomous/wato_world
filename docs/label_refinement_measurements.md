@@ -933,6 +933,50 @@ No clear difference in overlap. Standing cars go from 100 to 95.4 % over 0.7, on
 too few cars to judge. Against the labels as drawn: over 0.5 86.9 to 86.8 %
 [-0.8, +0.7], average overlap 62.9 to 63.1 % [-0.7, +1.1].
 
+### The roof from the beams (2026-12-26)
+
+The highest return lies below a roof by however far apart the beams are, and the
+detector's box is 6 cm too tall near by and 1 cm more every 13 m. Vehicles came
+out 10 cm too high in the middle. The beams that pass just over a vehicle and
+those that come back from it bracket its roof instead (`roof.py`), and the
+detector's top and bottom count less how far they sit from the bag's own roofs
+and ground, a straight line in range each.
+
+Chunk 0005, noise measured on the chunk itself, against "Both together" above:
+
+| | both together | + roof | + detector's bottom |
+|---|---|---|---|
+| height less the published one, median of 28 cars | +10.6 cm | -3.7 cm | -2.1 cm [-3.5, -0.1] |
+| mean error of a car's height, without sign | 10.3 cm | 5.5 cm | 3.7 cm |
+| cars whose height is off by over 10 cm | 15 | 4 | 2 |
+| average overlap (reference of "Both together") | 79.6 % | 82.0 % | 82.0 % |
+| over 0.7 | 89.8 % | 92.7 % | 92.4 % |
+| bottom from frame to frame, beyond 35 m, mean | 1.15 cm | 1.28 cm | 1.40 cm |
+| the same, nearer | 1.23 cm | 1.42 cm | 1.48 cm |
+
+Overlap is up by 2.4 points [+0.9, +3.9], moving cars' by as much [+0.8, +3.9],
+over 0.7 by 2.6 [-2.7, +7.9]; over 0.5 stays (98.2 to 98.1 %). Against the
+labels as drawn nothing is clear: average overlap 63.1 to 62.7 % [-2.0, +1.0],
+over 0.5 86.8 to 86.0 % [-3.5, +1.8].
+
+**On road nobody measured vehicles still stand too high.** A top held in place
+moves the bottom instead where no ground says where that is. Four cars showed it
+with the roof alone, 18 cm too high at the bottom in the middle. The detector's
+bottom is itself 13 to 25 cm too high on them; the line, which is what it is
+off by on the bag's cars over measured ground, takes 8 cm of that away and
+leaves 11 cm. We had asked for 9 cm or less, and it fails that. Looked at only
+after that run: the nearest road the laser measured is 8 to 18 m from those four
+cars, so nothing the pipeline has says where theirs is. Nothing changes for them
+by a rule of its own.
+
+The bottom moves 2.5 mm more from frame to frame beyond 35 m. Whether it got
+worse was asked beforehand without a size; the limit since is 5 mm.
+
+The chance that a beam comes back from below the roof is set, 0.9, as is that
+from above it, 0.002. The first between 0.7 and 0.97 moves the median height
+from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second between 0.0005 and 0.01 moves neither (under a
+millimetre, 82.0 %).
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

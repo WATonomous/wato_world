@@ -104,8 +104,8 @@ REAR_AXLE = 0.284
 SLIP = 0.05
 # The chance that a beam comes back from the vehicle, below its roof and above
 # it. Below, windows let some through; above, a rail or an antenna stops a few.
-# Between 0.7 and 0.97 and between 0.0005 and 0.01 the roofs stay where they are
-# (docs/label_refinement_measurements.md, "The roof from the beams").
+# From 0.7 to 0.97 the heights move by 1.4 cm, from 0.0005 to 0.01 by under a
+# millimetre (docs/label_refinement_measurements.md, "The roof from the beams").
 HIT_BELOW, HIT_ABOVE = 0.9, 0.002
 
 
