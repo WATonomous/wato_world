@@ -191,6 +191,9 @@ doesn't load; the trim-bag end-to-end test skips).
   When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
   every component. nuScenes' points are already at their sweep's stamp
   (`points_at_stamp`), so that profile places them all by the stamp's pose.
+  A track's row carries its sweep's stamp, but its box, refined or not, is where
+  the laser saw the object, up to a sweep earlier; label_refinement's estimate
+  times its frames by that.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be

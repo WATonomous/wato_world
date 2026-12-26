@@ -7,6 +7,12 @@ size and path that explain all of them together (a maximum a posteriori
 estimate; for a fixed size, an iterated Kalman smoother), instead of deciding
 size, then position, then smoothing, each once.
 
+A frame's time is when the laser passed the car, not its sweep's stamp: a
+VLP-32C takes 50 ms to come round, and which part of a sweep holds the car
+changes along the track. Every measurement also keeps its own time, since a car
+at the seam between two sweeps is in one of them twice, a rotation apart: it is
+compared with the box moved by its velocity to that time.
+
 State: x, y, heading, bottom and velocity per frame, and one log l, w, h.
 Every source says where the box's six faces are, so a detector's box and the
 returns' extent are the same kind of measurement. Residuals, by the group
@@ -28,9 +34,11 @@ whose error scale (Noise) they share:
                  shifts an outline and doesn't widen it
   acc            constant velocity, its change a white-noise acceleration
                  (Bar-Shalom), so a gap of any length costs what it should
-  slip           velocity across the heading: wheels don't go sideways. It
-                 vanishes at standstill, where velocity says nothing about
-                 heading. Not for a person
+  slip           the rear axle's speed across the heading: wheels don't go
+                 sideways, and only the rear ones always point along the car.
+                 The box's middle, which the state is, swings out ahead of it in
+                 a turn, by its distance from the axle times the turn rate
+                 (Granstrom, Baum & Reuter 2017). Not for a person
   turn, climb    random walks of the heading and the bottom
   size           log size about the class mean
 
@@ -74,12 +82,21 @@ _DETECTOR, _RETURNS, _GROUND = range(3)
 MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
 MODEL = ("acc", "slip", "turn", "climb", "size")
 GROUPS = MEASURED + MODEL
+# From a car's middle back to its rear axle, of its length: the median of 1,258
+# vehicles of model years 2020-2022 in Transport Canada's Canadian Vehicle
+# Specifications (5 to 95 %: 0.263 to 0.320).
+# They hold cars, vans and pickups; trucks and buses get the same.
+REAR_AXLE = 0.284
+# How fast the rear axle goes sideways (m/s): its tires' own slip. Tracks don't
+# show it; from 0.02 to 0.1 it moves their boxes by millimetres.
+SLIP = 0.05
 
 
 @dataclass(frozen=True)
 class Noise:
     """sigma: each group's scale, in its residual's unit (m, rad; acc in
-    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, size in log).
+    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, given: SLIP;
+    size in log).
     memory_s: the time constant a measured group's error decays with."""
 
     sigma: dict[str, float]
@@ -107,7 +124,7 @@ class Outlines:
 
     frame: np.ndarray  # (V,) int
     camera: np.ndarray  # (V,) int, which camera
-    dt: np.ndarray  # (V,)
+    dt: np.ndarray  # (V,) s, the image's time less the frame's (Track.t)
     origin: np.ndarray  # (V, 3)
     normals: np.ndarray  # (V, 2, 3)
 
@@ -143,10 +160,12 @@ class Track:
     """One track's measurements, one entry per frame in time order; NaN where
     a frame has none."""
 
-    t: np.ndarray  # (N,) s, strictly increasing
+    t: np.ndarray  # (N,) s, strictly increasing: frame_times()
+    seen_dt: np.ndarray  # (N,) s, when the laser passed the object, less t
     ego: np.ndarray  # (N, 2) the sensor's position
     det: np.ndarray  # (N, 7) x, y, bottom, heading, l, w, h
-    hulls: list[Optional[np.ndarray]]  # (M, 2) returns' BEV hull per frame
+    # (M, 3) x, y and time less t (s) of the returns' hull per frame.
+    hulls: list[Optional[np.ndarray]]
     n_returns: np.ndarray  # (N,) how many returns the hull is of
     top: np.ndarray  # (N,) the returns' highest z
     own_z: np.ndarray  # (N,) the observed box's bottom
@@ -159,11 +178,34 @@ class Track:
 
 
 @dataclass(frozen=True)
+class View:
+    """What a whole solve takes as given, so its objective doesn't jump."""
+
+    seen: np.ndarray  # (N, 4) facing()
+    driven_m: np.ndarray  # (N - 1,) from each frame to the next
+    front: float  # 1 where the state's heading points forwards, -1 backwards
+
+
+@dataclass(frozen=True)
 class Solution:
     state: np.ndarray  # (N, 6)
     size: np.ndarray  # (3,) l, w, h
-    seen: np.ndarray  # (N, 4) facing()
+    view: View
     converged: bool
+
+
+def frame_times(passed: np.ndarray, stamps: np.ndarray) -> np.ndarray:
+    """(N,) increasing times for a track's states from when the laser passed it
+    in each frame and the frames' stamps, increasing too.
+
+    The passes themselves, unless two frames hold the same one (a sweep that
+    ends on the car, the next that starts on it): then the later state stands
+    half a sweep on. Nothing is lost by it: every measurement keeps its own
+    time and is compared with the state moved to it."""
+    t = np.array(passed, float)
+    for i in range(1, len(t)):
+        t[i] = max(t[i], t[i - 1] + (stamps[i] - stamps[i - 1]) / 2)
+    return t
 
 
 def _half_turn(a: np.ndarray) -> np.ndarray:
@@ -282,21 +324,35 @@ def facing(trk: Track, xyh: np.ndarray, size: np.ndarray) -> np.ndarray:
     )
 
 
+def view(trk: Track, xyh: np.ndarray, size: np.ndarray) -> View:
+    # A state's heading is known modulo pi. The detector's boxes know their
+    # front: over a track it is one side, whichever way the car drives.
+    ahead = np.nansum(np.cos(trk.det[:, 3] - xyh[:, 2]))
+    return View(
+        facing(trk, xyh, size),
+        np.hypot(*np.diff(xyh[:, :2], axis=0).T),
+        -1.0 if ahead < 0 else 1.0,
+    )
+
+
 def residuals(
-    trk: Track, Y: np.ndarray, log_size: np.ndarray, seen: np.ndarray, noise: Noise
+    trk: Track, Y: np.ndarray, log_size: np.ndarray, view: View, noise: Noise
 ) -> Residuals:
-    """Every residual at a state, unscaled. seen: facing(), fixed for a whole
-    solve so its objective doesn't jump."""
+    """Every residual at a state, unscaled."""
+    seen = view.seen
     n = len(trk.t)
     out = _Rows(n, trk.still)
     s = np.exp(log_size)
     c, sn = np.cos(Y[:, _PSI]), np.sin(Y[:, _PSI])
 
-    def faces(source, k, u, v, reach):
+    def faces(source, k, u, v, dt, reach):
         """The four side faces of frames k from a point on each, (u, v) in the
-        box's axes ((K,) for one point, (K, 4) for one per face), and how far
-        beyond it the source's face lies."""
-        u, v = (np.broadcast_to(e.reshape(len(k), -1), (len(k), 4)) for e in (u, v))
+        axes of the box at the point's time, dt after the frame's ((K,) for one
+        point, (K, 4) for one per face), and how far beyond it the source's
+        face lies."""
+        u, v, dt = (
+            np.broadcast_to(e.reshape(len(k), -1), (len(k), 4)) for e in (u, v, dt)
+        )
         for f, (sign, along) in enumerate(FACES):
             j = 0 if along else 1
             e, o = (u[:, f], v[:, f]) if along else (v[:, f], u[:, f])
@@ -324,6 +380,8 @@ def residuals(
                         (0, _X): by * sign * d[0][m],
                         (0, _Y): by * sign * d[1][m],
                         (0, _PSI): by * sign * d[2][m],
+                        (0, _VX): by * sign * d[0][m] * dt[m, f],
+                        (0, _VY): by * sign * d[1][m] * dt[m, f],
                         j: -by * s[j] / 2,
                     },
                     16 * source + 8 * q + f,
@@ -338,13 +396,16 @@ def residuals(
 
     d = np.flatnonzero(np.isfinite(trk.det[:, 0]))
     if d.size:
-        ex, ey = trk.det[d, 0] - Y[d, _X], trk.det[d, 1] - Y[d, _Y]
+        dt = trk.seen_dt[d]
+        ex = trk.det[d, 0] - Y[d, _X] - Y[d, _VX] * dt
+        ey = trk.det[d, 1] - Y[d, _Y] - Y[d, _VY] * dt
         u, v = c[d] * ex + sn[d] * ey, -sn[d] * ex + c[d] * ey
         faces(
             _DETECTOR,
             d,
             u,
             v,
+            dt,
             np.stack([trk.det[d, 4]] * 2 + [trk.det[d, 5]] * 2, 1) / 2,
         )
         out.add("yaw", d, _half_turn(trk.det[d, 3] - Y[d, _PSI]), {(0, _PSI): -1.0}, 6)
@@ -352,18 +413,21 @@ def residuals(
         bottom(_DETECTOR, d, trk.det[d, 2])
     h = np.array([i for i, hull in enumerate(trk.hulls) if hull is not None], int)
     if h.size:
-        far = np.empty((h.size, 4, 2))  # the return furthest out on each face
+        # The return furthest out on each face of the box at its time, and that.
+        far = np.empty((h.size, 4, 3))
         for q, i in enumerate(h):
-            rel = trk.hulls[i] - Y[i, :2]
+            dt = trk.hulls[i][:, 2]
+            rel = trk.hulls[i][:, :2] - Y[i, :2] - Y[i, _VX : _VY + 1] * dt[:, None]
             uv = np.column_stack(
                 [
                     c[i] * rel[:, 0] + sn[i] * rel[:, 1],
                     c[i] * rel[:, 1] - sn[i] * rel[:, 0],
+                    dt,
                 ]
             )
             for f, (sign, along) in enumerate(FACES):
                 far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
-        faces(_RETURNS, h, far[:, :, 0], far[:, :, 1], np.zeros((h.size, 4)))
+        faces(_RETURNS, h, *np.moveaxis(far, 2, 0), np.zeros((h.size, 4)))
     k = np.flatnonzero(np.isfinite(trk.top))
     top(_RETURNS, k, trk.top[k])
     for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
@@ -403,15 +467,6 @@ def residuals(
                     64 + int(camera),
                 )
 
-    if not trk.slips and not trk.still:
-        k = np.arange(n)
-        vx, vy = Y[:, _VX], Y[:, _VY]
-        out.add(
-            "slip",
-            k,
-            -sn * vx + c * vy,
-            {(0, _VX): -sn, (0, _VY): c, (0, _PSI): -c * vx - sn * vy},
-        )
     if n > 1 and not trk.still:
         k = np.arange(n - 1)
         dt = np.diff(trk.t)
@@ -437,6 +492,34 @@ def residuals(
         for g, p in (("turn", _PSI), ("climb", _Z)):
             step = (Y[1:, p] - Y[:-1, p]) / root
             out.add(g, k, step, {(1, p): 1 / root, (0, p): -1 / root})
+        if not trk.slips:
+            # The axle's way from one frame to the next, across the mean of
+            # their headings: nothing on a straight or an arc. A heading that
+            # wanders in between takes it aside by an integrated Brownian
+            # bridge, of variance (way * turn)^2 dt / 12.
+            wander = view.driven_m / dt * noise.sigma["turn"]
+            slip = noise.sigma["slip"]
+            by = slip / np.sqrt(slip**2 + wander**2 * dt / 12) / dt
+            mid = (Y[1:, _PSI] + Y[:-1, _PSI]) / 2
+            half = (Y[1:, _PSI] - Y[:-1, _PSI]) / 2
+            cm, sm = np.cos(mid), np.sin(mid)
+            dx, dy = np.diff(Y[:, _X]), np.diff(Y[:, _Y])
+            axle = view.front * REAR_AXLE * s[0]
+            along = (cm * dx + sm * dy) / 2
+            out.add(
+                "slip",
+                k,
+                by * (cm * dy - sm * dx - 2 * axle * np.sin(half)),
+                {
+                    (1, _X): -by * sm,
+                    (0, _X): by * sm,
+                    (1, _Y): by * cm,
+                    (0, _Y): -by * cm,
+                    (1, _PSI): -by * (along + axle * np.cos(half)),
+                    (0, _PSI): -by * (along - axle * np.cos(half)),
+                    0: -by * 2 * axle * np.sin(half),
+                },
+            )
     for j in range(3):
         out.add(
             "size",
@@ -484,15 +567,15 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
         Y[:, _VX] = np.gradient(start[:, 0], trk.t)
         Y[:, _VY] = np.gradient(start[:, 1], trk.t)
     ls = np.log(size)
-    seen = facing(trk, start, size)
-    res = residuals(trk, Y, ls, seen, noise).innovations(trk.t, noise)
+    at = view(trk, start, size)
+    res = residuals(trk, Y, ls, at, noise).innovations(trk.t, noise)
     w, cost = _weights(res, noise)
     damp, converged = 1e-3, False
     for _ in range(60):
         step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
         Y2 = Y + step[:-3].reshape(-1, _K)  # a still track's one step for all
         ls2 = ls + np.clip(step[-3:], -0.5, 0.5)
-        res2 = residuals(trk, Y2, ls2, seen, noise).innovations(trk.t, noise)
+        res2 = residuals(trk, Y2, ls2, at, noise).innovations(trk.t, noise)
         w2, cost2 = _weights(res2, noise)
         if cost2 <= cost:
             gain = cost - cost2
@@ -505,7 +588,7 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
             damp *= 8
             if damp > 1e8:
                 break
-    return Solution(Y, np.exp(ls), seen, converged)
+    return Solution(Y, np.exp(ls), at, converged)
 
 
 def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROUPS):
@@ -513,7 +596,7 @@ def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROU
     estimate's own uncertainty, its robust weight): what noise.py re-measures
     the scales from. The variance, a solve per residual, is of `groups` only
     (NaN elsewhere)."""
-    raw = residuals(trk, sol.state, np.log(sol.size), sol.seen, noise)
+    raw = residuals(trk, sol.state, np.log(sol.size), sol.view, noise)
     res = raw.innovations(trk.t, noise)
     w, _ = _weights(res, noise)
     H = _factor(res.J, w, 0.0)

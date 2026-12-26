@@ -132,6 +132,23 @@ once, everything that measured it.
 - **Errors that stay.** A detector box 0.3 m too long is so again 50 ms later,
   so 100 frames are not 100 looks: each source's error on each face fades over
   a measured time, and an outlying box is discounted (Student's t).
+- **Everything at its own time.** A sweep takes 50 ms (VLP-32C) or 100 ms
+  (VLS-128) to fire, and which part of it holds a car changes along a track. A
+  frame's time is therefore when the laser passed the car: the mean time of its
+  own returns, or of the return nearest in azimuth to the box's middle where it
+  has none. Each return and each outline keeps its own time and is compared
+  with the box moved there by its velocity, since a car at the seam between two
+  sweeps is in one of them twice, a rotation apart. The times are the raw
+  sweep's, by the settings lidar_preprocessing recorded (`wato_common.sweep_times`).
+  **The written box is where the laser saw the car**, in the row of the frame's
+  `reference_timestamp_ns`: at 14 m/s up to 0.7 m from where the car is at that
+  instant, as are the sweep's own points. A parked car has no velocity, so
+  nothing of it is moved.
+- **Wheels don't go sideways,** at the rear axle: in a turn a box's middle
+  moves out ahead of its heading, by several degrees in a tight one. The rear axle is
+  0.284 of the length behind the middle (Transport Canada's vehicle
+  specifications), behind the front that most of the detector's boxes give, so
+  a reversing car is right too.
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
   disagree about it, and the motion's by expectation-maximization. The
@@ -260,6 +277,8 @@ that half only.
 Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.tracks`), the world sweeps
 (`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
+for the estimate ingest's raw sweeps, whose returns' times the world sweeps don't
+keep (`wato_common.sweep_times`),
 for the parked pool semantic_lifting's `lifted_instances.parquet` and
 `lifted_candidates` (`wato_common.artifacts.lifted_labels` /
 `lifted_candidates`), and
