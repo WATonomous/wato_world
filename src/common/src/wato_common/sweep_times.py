@@ -12,13 +12,18 @@ Two things follow, and they are kept apart:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Any, Mapping
 
 import numpy as np
 
-from wato_common.artifacts.lidar_sweeps import RawSweep
+from wato_common.artifact_store import chunk_root, lidar_sweeps_path, local_path
+from wato_common.artifacts import ArtifactFormatError
+from wato_common.artifacts.lidar_sweeps import RawSweep, read_raw
 from wato_common.geometry import close_to_sensor
+from wato_common.io.parquet_io import read_rows
+from wato_common.manifest import component_manifest_name
 from wato_common.sensor_model import SensorModel, get_sensor_model
 
 POINT_TIME, AZIMUTH = "point_time", "azimuth"
@@ -87,6 +92,38 @@ class SweepClock:
                 f"got {self.point_time_unit!r}"
             )
 
+    @classmethod
+    def recorded(cls, bag_id: str, chunk_id: str) -> "SweepClock":
+        """The settings the chunk's sweeps were deskewed with, from the
+        manifest of the run that did it."""
+        name = component_manifest_name("lidar_preprocessing")
+        path = local_path(f"{chunk_root(bag_id, chunk_id)}/{name}")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                made = json.load(fh)["made_from"]["outputs"]["settings"]
+            return cls._of(made)
+        except (FileNotFoundError, KeyError, TypeError) as exc:
+            raise ArtifactFormatError(
+                path,
+                "doesn't say how the sweeps were timed "
+                f"({type(exc).__name__}: {exc}); re-run lidar_preprocessing",
+            ) from exc
+
+    @classmethod
+    def _of(cls, settings: Mapping[str, Any]) -> "SweepClock":
+        per = "sensor_model.per_lidar."
+        return cls(
+            settings["sensor_model.profile"],
+            {k[len(per) :]: v for k, v in settings.items() if k.startswith(per)},
+            settings["header_stamp_at"],
+            settings["synthesize_per_point_times"],
+            settings["point_time_unit"],
+            settings["filter_nonfinite_points"],
+            settings["remove_close_m"],
+            # Records older than the setting: its default, as made_from takes it.
+            settings.get("points_at_stamp", False),
+        )
+
     def sensor(self, lidar_id: str) -> SensorModel:
         return get_sensor_model(self.per_lidar.get(lidar_id, self.profile))
 
@@ -144,3 +181,47 @@ class SweepClock:
         """At which time's pose each return's point is to be placed, less the
         sweep's stamp, from when it was fired."""
         return np.zeros_like(offsets_ns) if self.points_at_stamp else offsets_ns
+
+
+class SweepTimes:
+    """When the returns of a chunk's world sweeps were fired."""
+
+    def __init__(self, clock: SweepClock, rows: list[dict[str, Any]]) -> None:
+        self._clock = clock
+        self._rows = {r["sweep_id"]: r for r in rows}
+
+    @classmethod
+    def load(cls, bag_id: str, chunk_id: str) -> "SweepTimes":
+        return cls(
+            SweepClock.recorded(bag_id, chunk_id),
+            read_rows(lidar_sweeps_path(bag_id, chunk_id)),
+        )
+
+    def sensor(self, sweep_id: int) -> SensorModel:
+        """The scanner that made the sweep."""
+        return self._clock.sensor(self._rows[sweep_id]["lidar_id"])
+
+    def fired_ns(self, sweep_id: int, n_points: int) -> np.ndarray:
+        """(n_points,) int64: the time of each return of the world sweep, which
+        holds n_points."""
+        row = self._rows[sweep_id]
+        try:
+            raw = read_raw(row["lidar_path"])
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"no raw sweep at {row['lidar_path']}: its returns' times are "
+                "read from it; re-run ingest"
+            ) from exc
+        keep = self._clock.kept(raw)
+        if keep.sum() != n_points:
+            raise ArtifactFormatError(
+                row["lidar_path"],
+                f"gives {keep.sum()} returns where the world sweep has {n_points}; "
+                "re-run lidar_preprocessing",
+            )
+        if not n_points:
+            return np.zeros(0, np.int64)
+        offset, _ = self._clock.offsets_ns(
+            raw, keep, row["lidar_id"], row["has_point_time"]
+        )
+        return row["header_timestamp_ns"] + np.rint(offset).astype(np.int64)

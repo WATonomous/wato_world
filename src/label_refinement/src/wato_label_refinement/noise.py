@@ -22,13 +22,18 @@ for each of them (Grubbs 1948; the "three-cornered hat" of clock comparison).
 In an image, all three say how wide the object is across the view: the mask,
 the detector's box and the returns. `shares` solves for each source's variance
 on each kind of face from every such image. Each scale is then the square root
-of its source's share of the difference. What the camera can't see (top,
+of its source's share of the difference. What the camera can't see (the
 bottom), or a recording with too few outlines, is split evenly: neither source
-is presumed the better one.
+is presumed the better one. The detector's bottom also sits too high, by more
+the further off it is: that line in range (Noise.detector_bottom) comes out of
+its difference from the ground first.
 
 The class's corner radius is measured with them: a rounded box shows it by how
 much more of the detector's box sticks out of the outline seen from a corner
 than from the side.
+
+The top has a reference of its own, the laser beams that pass over a vehicle
+(roof.py): the detector's is measured against the estimate's, below.
 
 On a face the sensor isn't in front of, the returns stop short by an amount
 that falls as there are more of them: the difference's scale is fit as a power
@@ -36,12 +41,17 @@ of their number, the detector is given its share of what is left at the most
 returns, and the returns the whole difference.
 
 **Motion and size: expectation-maximization** with the measurement scales held
-(Shumway & Stoffer 1982): a track's acceleration, slip, turn and climb, its
+(Shumway & Stoffer 1982): a track's acceleration, turn and climb, its
 heading error, and its size's spread about the class mean are
 
     sigma_g^2 <- mean over g's residuals of (weight * r^2 + var(r))
 
-under the current estimate, var(r) that estimate's own uncertainty.
+under the current estimate, var(r) that estimate's own uncertainty. The
+detector's top is measured the same way, with how far it sits above the roof,
+a line in range (Noise.detector_top), from the tracks some beam crossed: the
+top of any other is the detector's own, and agrees with whatever line there is.
+Its bottom's line follows in the same rounds, from the tracks that stand on
+measured ground somewhere.
 
 Scales are Student's t scales with estimate.NU degrees of freedom, as the
 estimate uses them. memory_s is how long an error is remembered: the decay of
@@ -50,7 +60,7 @@ the same differences' correlation from one frame to the next along each track.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Callable, Sequence
 
 import numpy as np
@@ -59,11 +69,15 @@ from scipy.optimize import nnls
 from wato_label_refinement import estimate
 from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution, Track
 
-BY_DIFFERENCE = ("seen", "top", "bottom")
+BY_DIFFERENCE = ("seen", "bottom")
 UNSEEN = ("end", "side")
 OUTLINE = ("width", "bearing")
-# By expectation-maximization: the rest.
-EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE))
+# By expectation-maximization: the rest, but for the slip, which is given.
+EXPECTED = tuple(
+    g
+    for g in GROUPS
+    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip", estimate.ROOF)
+)
 # Where the search starts, and the scale of whatever a recording's tracks are
 # too few to measure: chunks 0004 and 0006 of a WATO drive's own
 # (docs/label_refinement_measurements.md, "Whole-track estimate"), measured the
@@ -71,12 +85,14 @@ EXPECTED = tuple(g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLIN
 START = Noise(
     sigma=dict(
         seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
-        width=0.14, bearing=0.10, acc=0.39, slip=0.026, turn=0.034, climb=0.074, size=0.097,
+        width=0.14, bearing=0.10, acc=0.39, slip=estimate.SLIP, turn=0.034, climb=0.074, size=0.097,
     ),
     memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
     reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),
     returns_seen=0.11,
     corner_m={},
+    detector_top=(0.10, 0.005),
+    detector_bottom=(0.03, 0.0015),
 )  # fmt: skip
 # Too few differences to pool a variance from; the start's scale stays.
 _MIN_COUNT = 30
@@ -108,18 +124,29 @@ def _memory(series: list[tuple[np.ndarray, np.ndarray]]) -> float:
     return float(-np.median(dt) / np.log(np.clip(rho, 1e-3, 1 - 1e-6)))
 
 
+def _velocity(trk: Track, xyh: np.ndarray) -> np.ndarray:
+    if len(trk.t) < 2:
+        return np.zeros((len(trk.t), 2))
+    return np.gradient(xyh[:, :2], trk.t, axis=0)
+
+
 def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     """{group: [(times, differences, returns), ...]} of the detector's faces less the
-    returns' (or the ground's) along the track, each face its own series.
-    xyh, size: any reasonable box per frame, to tell seen faces from unseen."""
+    returns' along the track, each face its own series; the bottom's are less
+    the ground's, with the range in place of the returns.
+    xyh, size: any reasonable box per frame, to tell seen faces from unseen, and
+    how fast the object goes."""
     seen = estimate.facing(trk, xyh, size)
+    velocity = _velocity(trk, xyh)
     side: dict[tuple[str, int], list[tuple[float, float, float]]] = {}
     for i, hull in enumerate(trk.hulls):
         if hull is None or not np.isfinite(trk.det[i, 0]):
             continue
         # Along the detector's own axes: a face is a plane across them.
         c, s = np.cos(trk.det[i, 3]), np.sin(trk.det[i, 3])
-        rel = hull - trk.det[i, :2]
+        rel = hull[:, :2] - trk.det[i, :2]
+        # Where they would be had the laser hit them when it passed the object.
+        rel += velocity[i] * (trk.seen_dt[i] - hull[:, 2:])
         u, v = c * rel[:, 0] + s * rel[:, 1], c * rel[:, 1] - s * rel[:, 0]
         flip = -1.0 if np.cos(trk.det[i, 3] - xyh[i, 2]) < 0 else 1.0
         for f, (sign, along) in enumerate(estimate.FACES):
@@ -130,14 +157,10 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     out: dict[str, list] = {g: [] for g in (*BY_DIFFERENCE, *UNSEEN)}
     for (g, _), rows in side.items():
         out[g].append(tuple(np.array(rows).T))
-    for g, d in (
-        ("top", trk.det[:, 2] + trk.det[:, 6] - trk.top),
-        ("bottom", trk.det[:, 2] - trk.own_z),
-        ("bottom", trk.det[:, 2] - trk.ground_z),
-    ):
-        ok = np.isfinite(d)
-        if ok.any():
-            out[g].append((trk.t[ok], d[ok], trk.n_returns[ok]))
+    d = trk.det[:, 2] - trk.ground_z
+    ok = np.isfinite(d)
+    if ok.any():
+        out["bottom"].append((trk.t[ok], d[ok], trk.range_m[ok]))
     return out
 
 
@@ -162,7 +185,7 @@ class Widths:
         return self.along.sum(1) - 2
 
 
-def widths(trk: Track, xyh: np.ndarray, size: np.ndarray, velocity) -> Widths:
+def widths(trk: Track, xyh: np.ndarray, size: np.ndarray) -> Widths:
     o = trk.outlines
     keep = np.array(
         [
@@ -174,18 +197,20 @@ def widths(trk: Track, xyh: np.ndarray, size: np.ndarray, velocity) -> Widths:
     o = estimate.Outlines(*(getattr(o, f.name)[keep] for f in fields(o)))
     k = o.frame
     det = trk.det[k]
-    v = velocity[k]
+    v = _velocity(trk, xyh)[k]
+    since = replace(o, dt=o.dt - trk.seen_dt[k])  # the detector's box
     past = np.empty((len(k), 2))
     a, b = np.empty((len(k), 2)), np.empty((len(k), 2))
     for i in range(len(k)):
-        one = estimate.Outlines(*(getattr(o, f.name)[i : i + 1] for f in fields(o)))
+        one = estimate.Outlines(*(getattr(since, f.name)[i : i + 1] for f in fields(o)))
         h, a[i], b[i] = one.past(
             det[i : i + 1, :3], v[i : i + 1], det[i, 3:4], det[i, 4:], 0.0
         )
         past[i] = h[0]
     returns = np.empty((len(k), 2))
     for i, f in enumerate(k):
-        at = trk.hulls[f] + v[i] * o.dt[i] - o.origin[i, :2]
+        hull = trk.hulls[f]
+        at = hull[:, :2] + v[i] * (o.dt[i] - hull[:, 2:]) - o.origin[i, :2]
         # The outline's planes are near vertical: the returns' height is the
         # box's middle.
         z = det[i, 2] + det[i, 6] / 2 - o.origin[i, 2]
@@ -294,7 +319,7 @@ def _third_opinion(tracks):
     by_class: dict[str, list[Widths]] = {}
     for trk, y, size in tracks:
         if len(trk.outlines.frame) and len(trk.t) > 1:
-            w = widths(trk, y[:, :3], size, np.gradient(y[:, :2], trk.t, axis=0))
+            w = widths(trk, y[:, :3], size)
             if len(w.t):
                 by_class.setdefault(trk.cls, []).append(w)
     corners = {
@@ -327,11 +352,14 @@ def measure(
     measures twice, or motion no track shows."""
     sigma, memory = dict(start.sigma), dict(start.memory_s)
     corners, share, views = _third_opinion(tracks)
-    returns_seen = start.returns_seen
+    returns_seen, below = start.returns_seen, start.detector_bottom
     found = [disagreements(t, y[:, :3], s) for t, y, s in tracks]
     for g in BY_DIFFERENCE:
         series = [x for d in found for x in d[g]]
         if sum(len(x[1]) for x in series) >= _MIN_COUNT:
+            if g == "bottom":
+                below = _line(np.concatenate([np.array(x[:0:-1]).T for x in series]))
+                series = [(t, d - below[0] - below[1] * r, r) for t, d, r in series]
             scale = _t_scale(np.concatenate([x[1] for x in series]))
             part = share.detector[g] if share and g == "seen" else 0.5
             sigma[g] = scale * float(np.sqrt(part))
@@ -359,7 +387,14 @@ def measure(
         memory[g] = _memory(
             _clip([(t, d / (np.exp(a) * m**b)) for t, d, m in series], 1.0)
         )
-    noise = Noise(sigma, memory, reach, returns_seen, corners)
+    given = dict(reach=reach, returns_seen=returns_seen, corner_m=corners)
+    noise = Noise(
+        sigma,
+        memory,
+        **given,
+        detector_top=start.detector_top,
+        detector_bottom=below,
+    )
     sols: list[Solution] = []
     for _ in range(rounds):
         parts = list(map_(_expect, [(t, y, s, noise) for t, y, s in tracks]))
@@ -376,16 +411,44 @@ def measure(
             sigma[g] = max(float(np.sqrt(sum(s for s, _, _ in stats) / count)), 1e-3)
             if g in MEASURED:
                 memory[g] = _memory(_clip([x for _, _, x in stats], sigma[g]))
-        change = max(abs(np.log(sigma[g] / noise.sigma[g])) for g in GROUPS)
-        noise = Noise(sigma, memory, reach, returns_seen, corners)
+        above, up = _follow(noise.detector_top, [p[2]["top"] for p in parts])
+        below, down = _follow(noise.detector_bottom, [p[2]["bottom"] for p in parts])
+        change = max(
+            up / sigma["top"],
+            down / sigma["bottom"],
+            *(abs(np.log(sigma[g] / noise.sigma[g])) for g in sigma),
+        )
+        noise = Noise(sigma, memory, **given, detector_top=above, detector_bottom=below)
         if change < tolerance:
             break
     return noise, sols
 
 
-def _expect(args) -> tuple[Solution, dict]:
-    """One track's estimate, and per group (sum of expected squared
-    innovations, count, (times, errors))."""
+def _line(points: np.ndarray) -> tuple[float, float]:
+    """(a, b) of y ~ a + b * range from (range, y) rows; b is 0 where every
+    range is the same."""
+    x, y = points.T
+    if np.ptp(x) == 0:
+        return float(_robust_line(np.ones((len(y), 1)), y)[0]), 0.0
+    a, b = _robust_line(np.column_stack([np.ones(len(y)), x]), y)
+    return float(a), float(b)
+
+
+def _follow(line: tuple[float, float], parts: Sequence[np.ndarray]):
+    """(line moved by what it leaves of the frames' (range, error), how far it
+    moved at most over those ranges, m)."""
+    left = np.concatenate(parts)
+    if len(left) < _MIN_COUNT:
+        return line, 0.0
+    a, b = _line(left)
+    ends = np.percentile(left[:, 0], [5, 95])
+    return (line[0] + a, line[1] + b), float(np.abs(a + b * ends).max())
+
+
+def _expect(args) -> tuple[Solution, dict, dict]:
+    """One track's estimate, per group (sum of expected squared innovations,
+    count, (times, errors)), and what noise's lines leave of the detector's top
+    and bottom, _off."""
     trk, start, size, noise = args
     sol = estimate.solve(trk, start, size, noise)
     raw, res, var, robust = estimate.spread(trk, sol, noise, EXPECTED)
@@ -400,4 +463,25 @@ def _expect(args) -> tuple[Solution, dict]:
             int(m.sum()),
             (trk.t[raw.frame[m]], raw.r[m]),
         )
-    return sol, out
+    return sol, out, _off(trk, sol, noise)
+
+
+def _off(trk: Track, sol: Solution, noise: Noise) -> dict[str, np.ndarray]:
+    """{"top", "bottom": (range, error) rows of the detector's face against the
+    estimate's}: none where only the detector says where that face is."""
+    seen = np.isfinite(trk.det[:, 2])
+    z, x = sol.state[seen, 3], trk.range_m[seen]
+    top = trk.det[seen, 2] + trk.det[seen, 6] - z - sol.size[2]
+    out = {}
+    for face, off, line, known in (
+        ("top", top, noise.detector_top, len(trk.roof.frame) > 0),
+        (
+            "bottom",
+            trk.det[seen, 2] - z,
+            noise.detector_bottom,
+            np.isfinite(trk.ground_z).any(),
+        ),
+    ):
+        rows = np.column_stack([x, off - line[0] - line[1] * x])
+        out[face] = rows if known else rows[:0]
+    return out

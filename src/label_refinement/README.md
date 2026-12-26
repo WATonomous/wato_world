@@ -103,11 +103,11 @@ estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
 - **Measurements.** The detector's box beside each frame's row
-  (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
-  the ground where some was measured under it, and the outlines of its masks.
-  Each says where some of the box's faces are. Only confident frames' boxes and
-  returns measure; the path carries the box through the others, and across
-  gaps of any length.
+  (`TrackFrame.detector`), the returns on the frame's box, the ground where some
+  was measured under it, the laser beams that passed over it, and the outlines
+  of its masks. Each says where some of the box's faces are. Only confident
+  frames' boxes and returns measure; the path carries the box through the
+  others, and across gaps of any length.
 - **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
   starts and ends across an image, at the image's own time: two planes the box
   must touch. A mask cut by the image, against another mask or in two pieces
@@ -115,6 +115,17 @@ once, everything that measured it.
   rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
   class with under 300 usable images has no radius, and its outlines aren't
   used.
+- **The roof** (`roof.py`). The highest return is below the roof by however far
+  apart the beams are, and the detector's box is too tall, more so further out.
+  The beams bracket it instead: one that came back from the vehicle's middle
+  says the top is above it, one that came back from behind the vehicle that the
+  top is below. A return before the vehicle, none at all, or one near it that
+  isn't on its observed box (a branch, a wall close behind) says nothing. Below
+  the roof a beam hits 9 times in 10 (windows let some through), above it 2 in
+  1000. This is where the top is, not how high the vehicle is: with a wrong
+  bottom under it, the bottom moves. The detector's top counts less how far it
+  sits above the bag's roofs, a straight line in range, so it decides only for
+  a vehicle no beam passed over.
 - **Parked.** A track tracking calls parked is the same estimate with one pose
   for every frame and no motion. As the ego passes, the returns show one side
   and then another; that drift is each face's own error, not a path. It starts
@@ -124,17 +135,37 @@ once, everything that measured it.
   not the track's, here and in the parked pool above, nor is one Step B found
   moving a parked track's: a cyclist riding past stretched a parked car's box
   by 1.9 m on a synthetic scene.
-- **Bottoms.** A frame's own bottom counts only where ground was measured under
-  its box; elsewhere it is the grid repeating a distant cell.
+- **Bottoms.** The ground measured under the box, and the detector's bottom less
+  how far that sits above such ground on the bag's tracks, a straight line in
+  range. The observed box's own bottom isn't asked: over measured ground it was
+  set on it, and elsewhere its lowest return is only somewhere above.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
   the steps above, which also give the front.
 - **Errors that stay.** A detector box 0.3 m too long is so again 50 ms later,
   so 100 frames are not 100 looks: each source's error on each face fades over
   a measured time, and an outlying box is discounted (Student's t).
+- **Everything at its own time.** A sweep takes 50 ms (VLP-32C) or 100 ms
+  (VLS-128) to fire, and which part of it holds a car changes along a track. A
+  frame's time is therefore when the laser passed the car: the mean time of its
+  own returns, or of the return nearest in azimuth to the box's middle where it
+  has none. Each return and each outline keeps its own time and is compared
+  with the box moved there by its velocity, since a car at the seam between two
+  sweeps is in one of them twice, a rotation apart. The times are the raw
+  sweep's, by the settings lidar_preprocessing recorded (`wato_common.sweep_times`).
+  **The written box is where the laser saw the car**, in the row of the frame's
+  `reference_timestamp_ns`: at 14 m/s up to 0.7 m from where the car is at that
+  instant, as are the sweep's own points. A parked car has no velocity, so
+  nothing of it is moved.
+- **Wheels don't go sideways,** at the rear axle: in a turn a box's middle
+  moves out ahead of its heading, by several degrees in a tight one. The rear axle is
+  0.284 of the length behind the middle (Transport Canada's vehicle
+  specifications), behind the front that most of the detector's boxes give, so
+  a reversing car is right too.
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
-  disagree about it, and the motion's by expectation-maximization. The
+  disagree about it, the detector's top's against the beams and its bottom's
+  against the ground, and the motion's by expectation-maximization. The
   outlines, a third opinion, say whose error the disagreement is (on the July 7
   drive the returns' for 90-95% of it); without enough of them it is split
   evenly. A scale too few frames measure keeps that of the July 7 drive's
@@ -260,6 +291,8 @@ that half only.
 Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.tracks`), the world sweeps
 (`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
+for the estimate ingest's raw sweeps, whose returns' times the world sweeps don't
+keep (`wato_common.sweep_times`),
 for the parked pool semantic_lifting's `lifted_instances.parquet` and
 `lifted_candidates` (`wato_common.artifacts.lifted_labels` /
 `lifted_candidates`), and

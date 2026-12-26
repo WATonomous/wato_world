@@ -110,6 +110,7 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
     psi = 0.25 * t * turning + seed
     v = np.column_stack([np.cos(psi), np.sin(psi)]) * 4
     xy = [18.0, 4.0] + np.vstack([[0, 0], np.cumsum(v[:-1] * 0.1, 0)])
+    xy += estimate.REAR_AXLE * SIZE[0] * v / 4  # the rear axle drives along the heading
     truth = np.column_stack([xy, psi, np.zeros(n)])
     size = SIZE + rng.normal(0, det_sigma, (n, 3)) * [1, 1, 0]
     det = np.column_stack([xy, np.zeros(n), psi, size])
@@ -119,19 +120,19 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         q = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * half
         c, s = np.cos(psi[i]), np.sin(psi[i])
         q += rng.normal(0, 0.02, q.shape)
-        hulls.append(xy[i] + q @ np.array([[c, s], [-s, c]]))
+        corners = xy[i] + q @ np.array([[c, s], [-s, c]])
+        hulls.append(np.column_stack([corners, np.zeros(4)]))
         normals.append(
             _outline(truth[i], psi[i], SIZE, 0.0, rng.normal(0, width_sigma))
         )
     trk = estimate.Track(
         t=t,
+        seen_dt=np.zeros(n),
         ego=np.zeros((n, 2)),
         det=det,
         hulls=hulls,
         n_returns=np.full(n, 100.0),
-        top=SIZE[2] + rng.normal(0, 0.03, n),
-        own_z=rng.normal(0, 0.03, n),
-        ground_z=np.full(n, np.nan),
+        ground_z=rng.normal(0, 0.03, n),
         size_mean=np.array([4.63, 1.97, 1.74]),
         slips=False,
         cls="car",
@@ -147,8 +148,7 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
 
 
 def _widths(trk, truth):
-    v = np.gradient(truth[:, :2], trk.t, axis=0)
-    return noise.widths(trk, truth[:, :3], SIZE, v)
+    return noise.widths(trk, truth[:, :3], SIZE)
 
 
 def test_the_jacobian_covers_the_outlines():
@@ -158,11 +158,11 @@ def test_the_jacobian_covers_the_outlines():
     start = replace(noise.START, corner_m={"car": CORNER})
     y = np.column_stack([truth + [0.3, 0.2, 0.1, 0.1], np.full((6, 2), 3.0)])
     ls = np.log(SIZE * 1.1)
-    seen = estimate.facing(trk, y, np.exp(ls))
+    at = estimate.view(trk, y, np.exp(ls))
     v = np.r_[y.ravel(), ls]
 
     def r(v):
-        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], seen, start)
+        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], at, start)
 
     assert (r(v).group == estimate.GROUPS.index("width")).sum() == 6
     d = np.random.default_rng(0).normal(size=v.size)
@@ -201,17 +201,19 @@ def test_the_outlines_say_whose_error_a_disagreement_is(who):
 
 def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
     trk, truth = _car(short=0.8)
-    trk.det[:, 4] += 0.5
+    trk.det[:, 4] += 0.1  # by as much as the returns, they would cancel
     # Boxes and returns this wrong need a drive whose noise says they can be.
     start = estimate.Noise(
         sigma=dict(
             seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-            width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+            width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10, size=0.29,
         ),
         memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
         reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
         returns_seen=0.08,
         corner_m={"car": CORNER},
+        detector_top=(0.0, 0.0),
+        detector_bottom=(0.0, 0.0),
     )  # fmt: skip
     size = np.array([3.7, 1.5, 1.5])
     blind = estimate.solve(

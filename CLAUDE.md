@@ -51,8 +51,9 @@ for Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
-single pose, from the detector's boxes, the returns, the masks' outlines and
-the ground, with noise measured from how they disagree; then SLF's box shape and heading fit per
+single pose, from the detector's boxes, the returns, the beams over its
+roof, the masks' outlines and the ground, with noise measured from how they
+disagree; then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
@@ -191,6 +192,9 @@ doesn't load; the trim-bag end-to-end test skips).
   When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
   every component. nuScenes' points are already at their sweep's stamp
   (`points_at_stamp`), so that profile places them all by the stamp's pose.
+  A track's row carries its sweep's stamp, but its box, refined or not, is where
+  the laser saw the object, up to a sweep earlier; label_refinement's estimate
+  times its frames by that.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be

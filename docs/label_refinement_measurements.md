@@ -814,6 +814,169 @@ Tried and kept: counting a frame's own bottom only where ground was measured
 under it. Without that rule 0005-53 stood on a cell from elsewhere, 0.5 m low,
 and fell to 12 %; no other group moved.
 
+### Wheels don't go sideways, at the rear axle (2026-12-24)
+
+The rule held at the box's middle, which swings out ahead of the heading in a
+turn, so boxes were turned into it. It now holds at the rear axle, 0.284 of the
+length behind the middle: the median of 1,258 vehicles of model years 2020-2022
+in Transport Canada's Canadian Vehicle Specifications (5 to 95 %: 0.263 to
+0.320). Those are cars, vans and pickups; trucks and buses get the same.
+
+The path's direction less the heading, against length x turn rate / speed, has
+slope 0 where the rule holds at the middle and 0.28 at the rear axle. July 7
+drive, equal noise values, only the rule changed (95 % intervals over cars):
+
+| | middle | rear axle |
+|---|---|---|
+| our boxes, chunk 0005 | 0.02 [0.01, 0.04] | 0.27 [0.21, 0.30] |
+| the detector's heading less ours, chunk 0005 | -0.24 [-0.29, -0.19] | 0.03 [-0.02, 0.07] |
+| our boxes, 227 cars of eight other chunks | 0.02 [0.01, 0.03] | 0.30 [0.29, 0.31] |
+
+Against 0005's hand labels as drawn, boxes over 0.7 overlap:
+
+| boxes | middle | rear axle | change |
+|---|---|---|---|
+| tight turns (middle's course 3° or more off), 470 | 15.7 % | 25.5 % | +9.8 [1.0, 21.8] |
+| turns (1° or more), 1,772 | 34.9 % | 38.0 % | +3.1 [0.0, 7.3] |
+| no turn, 4,032 | 26.0 % | 25.7 % | -0.3 [-1.2, 0.5] |
+| all, 5,804 | 28.7 % | 29.5 % | +0.8 [-0.6, 2.5] |
+
+Clear in tight turns, within the noise over all cars, no clear loss anywhere.
+
+Tracks can't say how much the axle itself slips: less always fits them better.
+0.05 m/s is given. Against 0.02 and 0.1 m/s the 141 turning cars of the eight
+chunks move by 2 mm or less in the median; 0.2 m/s moves them 3 to 5 mm.
+
+### Every measurement at its own time (2026-12-24)
+
+A frame's boxes were taken for the car's at the sweep's stamp. The laser passes
+it up to a sweep (50 ms) earlier, by a share that changes along the track as the
+sweeps start 3.2° further round each time. Where the start passes the car the
+lag jumps by a whole sweep: a car at 15 m/s jumped by 0.76 m. A frame's time is
+now when the laser passed the car, and each return and outline keeps its own.
+
+July 7 drive, the same noise values for every row. How far the box's end lies
+from the end of the returns, cars over 10 m/s, median / 90 % (m), 71 tracks:
+
+| | within 3 frames of a jump | 3 to 12 frames |
+|---|---|---|
+| everything at the stamp | 0.306 / 0.841 | 0.097 / 0.295 |
+| seam returns dated right, still at the stamp | 0.275 / 0.497 | |
+| own times, seam returns as they were | 0.100 / 0.776 | |
+| both | 0.051 / 0.147 | 0.050 / 0.142 |
+
+The likelihood of the measurements agrees: -2 log L falls by 4,487, and is
+lowest at the times themselves (scaled by 0.8 / 0.9 / 1 / 1.1 / 1.2: -4,359 /
+-4,473 / -4,487 / -4,398 / -4,099). A constant 25 ms gains 906. One time per
+frame, without each return its own, leaves the 90 % at a jump at 0.494 m. The
+mean time of a car's own returns places it better than the azimuth of the box's
+middle where the two differ (0.156 against 0.267 m from the detector's box).
+
+The cameras, which don't share the laser's clock, see the same. How far the
+returns lie from the outlines along the motion, as a share of speed x lag, 214
+tracks of eight chunks (95 % intervals over tracks):
+
+| | at the stamp | own times |
+|---|---|---|
+| returns | 0.86 [0.80, 0.91] | -0.08 [-0.14, -0.04] |
+| detector's boxes | 0.81 [0.75, 0.89] | -0.17 [-0.23, -0.09] |
+
+The images' own time after the stamp, corrected all along, has the same small
+share left (-0.10 +- 0.07 and -0.11 +- 0.09): it isn't the laser's time that is
+off. What it is, is not known; at 10 m/s across the view it is 4 to 9 cm between
+the two ends of a sweep.
+
+Chunk 0005's hand labels, which are drawn on the returns where the laser saw
+them, don't change, and nothing is lost in turns (over 0.7 overlap, as drawn):
+
+| boxes | at the stamp | own times | change |
+|---|---|---|---|
+| all, 5,804 | 29.5 % | 29.8 % | +0.3 [-0.3, 0.9] |
+| turns (1° or more), 1,750 | 38.5 % | 38.3 % | -0.2 [-1.4, 1.0] |
+| tight turns (3° or more), 460 | 25.9 % | 25.4 % | -0.4 [-1.7, 1.1] |
+
+A parked car is one pose, so no measurement of it is moved to another time.
+Before, its estimate had a speed nothing held at zero, which moved its outlines
+between the stamp and the image and could take up a camera's angle error. The
+257 labelled boxes of cars tracking calls parked (8 cars), only this changed,
+bottoms on the measured road: 6.6 % to 6.2 % over 0.7 [-1.3, 0.0] with the
+recording's camera angles. With the corrected ones (`calibration_rotfix_v3`)
+6.6 % to 5.4 % [-2.3, -0.3]: 3 of the 257 boxes are lost at 0.7, from
+0.701-0.708 to 0.699. The mean overlap goes from 0.580 to 0.578 and no car's
+position error changes by more than 2 mm. The clip says little about parked
+cars: only 2 of its 45 labelled ones stand still throughout.
+
+### Both together on chunk 0005 (2026-12-26)
+
+The hand labels stand 12 to 14 cm off the points on the faces the scanner sees,
+so a box that fits the car scores as wrong against them. This reference takes
+from a label only which car it is and its heading: the size is the published one
+of the car's model (28 cars), the bottom the measured road, and the place where
+the laser hit its near end and side, on one smooth path per car. Bumper returns
+end 7 cm inside the published length, door returns at the published width,
+measured on cars seen from both sides. Of their boxes 205 are left out because a
+sweep's start is on the car, and 1,145 because no road was measured under them
+(left out after a first scoring, which had the labels' own bottoms there); 2,985
+of 26 cars are scored.
+
+Main against both commits, all else equal, joint 95 % intervals over the cars:
+
+| | main | both | change |
+|---|---|---|---|
+| found | 99.4 % | 99.4 % | |
+| average overlap | 78.9 % | 79.6 % | +0.6 [-0.2, +1.5] |
+| over 0.7 | 88.4 % | 89.8 % | +1.4 [-2.2, +5.1] |
+| over 0.7, moving | 87.9 % | 89.6 % | +1.7 [-2.1, +5.5] |
+| median heading error in a turn | 2.6° | 2.0° | |
+
+No clear difference in overlap. Standing cars go from 100 to 95.4 % over 0.7, on
+too few cars to judge. Against the labels as drawn: over 0.5 86.9 to 86.8 %
+[-0.8, +0.7], average overlap 62.9 to 63.1 % [-0.7, +1.1].
+
+### The roof from the beams (2026-12-26)
+
+The highest return lies below a roof by however far apart the beams are, and the
+detector's box is 6 cm too tall near by and 1 cm more every 13 m. Vehicles came
+out 10 cm too high in the middle. The beams that pass just over a vehicle and
+those that come back from it bracket its roof instead (`roof.py`), and the
+detector's top and bottom count less how far they sit from the bag's own roofs
+and ground, a straight line in range each.
+
+Chunk 0005, noise measured on the chunk itself, against "Both together" above:
+
+| | both together | + roof | + detector's bottom |
+|---|---|---|---|
+| height less the published one, median of 28 cars | +10.6 cm | -3.7 cm | -2.1 cm [-3.5, -0.1] |
+| mean error of a car's height, without sign | 10.3 cm | 5.5 cm | 3.7 cm |
+| cars whose height is off by over 10 cm | 15 | 4 | 2 |
+| average overlap (reference of "Both together") | 79.6 % | 82.0 % | 82.0 % |
+| over 0.7 | 89.8 % | 92.7 % | 92.4 % |
+| bottom from frame to frame, beyond 35 m, mean | 1.15 cm | 1.28 cm | 1.40 cm |
+| the same, nearer | 1.23 cm | 1.42 cm | 1.48 cm |
+
+Overlap is up by 2.4 points [+0.9, +3.9], moving cars' by as much [+0.8, +3.9],
+over 0.7 by 2.6 [-2.7, +7.9]; over 0.5 stays (98.2 to 98.1 %). Against the
+labels as drawn nothing is clear: average overlap 63.1 to 62.7 % [-2.0, +1.0],
+over 0.5 86.8 to 86.0 % [-3.5, +1.8].
+
+**On road nobody measured vehicles still stand too high.** A top held in place
+moves the bottom instead where no ground says where that is. Four cars showed it
+with the roof alone, 18 cm too high at the bottom in the middle. The detector's
+bottom is itself 13 to 25 cm too high on them; the line, which is what it is
+off by on the bag's cars over measured ground, takes 8 cm of that away and
+leaves 11 cm. We had asked for 9 cm or less, and it fails that. Looked at only
+after that run: the nearest road the laser measured is 8 to 18 m from those four
+cars, so nothing the pipeline has says where theirs is. Nothing changes for them
+by a rule of its own.
+
+The bottom moves 2.5 mm more from frame to frame beyond 35 m. Whether it got
+worse was asked beforehand without a size; the limit since is 5 mm.
+
+The chance that a beam comes back from below the roof is set, 0.9, as is that
+from above it, 0.002. The first between 0.7 and 0.97 moves the median height
+from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second
+between 0.0005 and 0.01 moves neither (under a millimetre, 82.0 %).
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

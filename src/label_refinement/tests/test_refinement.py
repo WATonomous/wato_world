@@ -12,6 +12,7 @@ Staged scene, one LiDAR, 10 frames at 10 Hz, ego at the origin, ground at z 0
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import replace
@@ -24,6 +25,8 @@ from wato_common.artifact_store import (
     chunk_root,
     lidar_proc_dir,
     lidar_proc_index_path,
+    lidar_sweep_path,
+    lidar_sweeps_path,
     local_path,
     poses_path,
     tracks_path,
@@ -43,6 +46,7 @@ from wato_common.io.parquet_io import write_table
 from wato_common import made_from, manifest
 from wato_common.made_from import OutdatedOutputsError
 from wato_common.schemas import (
+    LIDAR_SWEEPS_SCHEMA,
     POSES_SCHEMA,
     PROCESSED_SWEEPS_SCHEMA,
     Box3D,
@@ -57,7 +61,7 @@ from wato_label_refinement.config import (
     ParkedConfig,
     SlfConfig,
 )
-from wato_label_refinement.pipeline import run
+from wato_label_refinement.pipeline import gather, run
 
 BAG, CHUNK = "b", "0000"
 MS = 1_000_000
@@ -106,6 +110,39 @@ def _stage_claims(chunk, sid, claims):
     )
 
 
+def _stage_raw(chunk, sid, stamp_ns, xyz, t=1e-9):
+    """The raw sweep of a sensor at the origin, and its lidar_sweeps row. Its
+    returns were fired t (s) after its stamp: all but at it."""
+    at = local_path(lidar_sweep_path(BAG, chunk, "lidar_top", sid))
+    os.makedirs(os.path.dirname(at), exist_ok=True)
+    t = np.broadcast_to(np.asarray(t, float), len(xyz))
+    uri = lidar_sweeps.write_raw(
+        BAG, chunk, "lidar_top", sid, lidar_sweeps.RawSweep(*xyz.T, t_offset_us=t)
+    )
+    return dict(
+        bag_id=BAG, chunk_id=chunk, lidar_id="lidar_top", sweep_id=sid, lidar_path=uri,
+        header_timestamp_ns=stamp_ns, record_timestamp_ns=stamp_ns, num_points=len(xyz),
+        has_ring=False, has_intensity=False, has_point_time=True,
+    )  # fmt: skip
+
+
+def _record_clock(chunk):
+    """lidar_preprocessing's manifest, as far as it says how sweeps are timed."""
+    settings = {
+        "sensor_model.profile": "vlp32c",
+        "header_stamp_at": "sweep_end",
+        "synthesize_per_point_times": True,
+        "point_time_unit": "seconds",
+        "filter_nonfinite_points": True,
+        "remove_close_m": 0.0,
+        "points_at_stamp": False,
+    }
+    name = manifest.component_manifest_name("lidar_preprocessing")
+    with open(local_path(f"{chunk_root(BAG, chunk)}/{name}"), "w") as fh:
+        made = {"outputs": {"run_id": "1", "settings": settings}}
+        json.dump({"made_from": made}, fh)
+
+
 def _road(z):
     """A ground return in every cell of the staged grid."""
     x, y = np.meshgrid(np.arange(-48.75, 50, 2.5), np.arange(-48.75, 50, 2.5))
@@ -133,7 +170,7 @@ def _stage_chunk(
         ),
         _road(ground_z) if measured else np.array([[-49.0, -49.0, ground_z]]),
     )
-    meta, frames = [], []
+    meta, frames, raw = [], [], []
     for sid, k in enumerate(ks):
         p, m = _parked_face(k), _mover_face(k)
         near = [_face(7.8, 12.2, 6.1, 6.4, 200 + k)] if neighbour else []
@@ -150,6 +187,7 @@ def _stage_chunk(
                 ground_mask=np.zeros(len(xyz), bool),
             ),
         )
+        raw.append(_stage_raw(chunk, sid, _t(k), xyz))
         _stage_claims(chunk, sid, {"m0": np.arange(len(p))})
         meta.append(
             ProcessedSweepMeta(
@@ -198,6 +236,8 @@ def _stage_chunk(
                 )
             )
     write_table(meta, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(BAG, chunk))
+    write_table(raw, LIDAR_SWEEPS_SCHEMA, lidar_sweeps_path(BAG, chunk))
+    _record_clock(chunk)
     lifted_labels.write_instances(
         BAG,
         chunk,
@@ -804,13 +844,11 @@ def test_a_parked_pool_too_big_for_its_class_is_left_to_the_moving_path():
 
 
 def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
-    from wato_label_refinement.pipeline import gather
-
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, neighbour=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, region, _, _ = gather(*args, parked_points="region")
-    _, own, _, _ = gather(*args)
+    _, region, *_ = gather(*args, parked_points="region")
+    _, own, *_ = gather(*args)
     # Every frame's box grown by the margin reaches the neighbour, 0.2 m away
     # (chained to the car at the 0.5 m cluster radius); its lift doesn't.
     assert (region["0000-0"][:, 1] > 6.0).any()
@@ -821,12 +859,10 @@ def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
 
 
 def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
-    from wato_label_refinement.pipeline import gather
-
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, before, _, seen = gather(*args, measured={"0000-0"})
+    _, before, _, seen, *_ = gather(*args, measured={"0000-0": "car"})
     n = {k: r.n for k, r in seen.items()}
     # Of P's 60 returns a frame, the mover's mask takes the first 10 as well,
     # and the next 10 move.
@@ -837,8 +873,8 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
         moves[10:20] = True
         lidar_sweeps.write_dynamic_mask(BAG, CHUNK, sid, moves)
     for points in ("lifted", "region"):
-        _, after, _, seen = gather(
-            *args, parked_points=points, measured={"0000-0", "0000-1"}
+        _, after, _, seen, *_ = gather(
+            *args, parked_points=points, measured={"0000-0": "car", "0000-1": "car"}
         )
         assert len(after["0000-0"]) < 0.75 * len(before["0000-0"])
         assert all(seen["0000-0", k].n == n["0000-0", k] - 20 for k in range(N))
@@ -847,16 +883,16 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
 
 
 def test_untrusted_frames_add_no_points_to_the_parked_pool():
-    from wato_label_refinement.pipeline import gather, trusted_frames
+    from wato_label_refinement.pipeline import trusted_frames
 
     _stage()
     frames, _ = tracks.read(BAG)
     parked = [f for f in frames if f.track_id == "0000-0"]
     cfg = ComponentConfig(slf=SlfConfig(enabled=False), size_gate=ClassSizeGate())
-    _, pool, _, _ = gather(
+    _, pool, *_ = gather(
         BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05
     )
-    _, one, _, _ = gather(
+    _, one, *_ = gather(
         BAG,
         CHUNK,
         frames,
@@ -1034,6 +1070,37 @@ def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
     assert b.heading == pytest.approx(0.0, abs=0.05)
 
 
+def test_returns_are_timed_when_they_were_fired():
+    # The laser passed the mover 40 ms before each sweep's stamp.
+    frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
+    for sid in range(N):
+        xyz = np.concatenate([_parked_face(sid), _mover_face(sid)])
+        _stage_raw(CHUNK, sid, _t(sid), xyz, np.repeat([-0.01, -0.04], 60))
+    _, _, _, seen, passed, beams = gather(
+        BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1": "car"}
+    )
+    assert len(seen) == N
+    for key, r in seen.items():
+        assert passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
+        np.testing.assert_allclose(r.hull[:, 2], -0.04)
+    for (tid, sid), (b,) in beams.items():
+        assert tid == "0000-1" and 0 < b.on.sum() <= seen[(tid, sid)].n
+        np.testing.assert_allclose(b.t[b.on], -0.04, rtol=1e-6)
+
+
+@pytest.mark.parametrize("lost", ["record", "raw sweep"])
+def test_without_the_returns_times_there_is_no_estimate(lost):
+    frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
+    _write_tracks(_mover_and_parked(frames))
+    if lost == "record":
+        name = manifest.component_manifest_name("lidar_preprocessing")
+        os.remove(local_path(f"{chunk_root(BAG, CHUNK)}/{name}"))
+    else:
+        os.remove(local_path(lidar_sweep_path(BAG, CHUNK, "lidar_top", 3)))
+    with pytest.raises((ValueError, FileNotFoundError), match="re-run"):
+        run(ESTIMATED, bag_id=BAG)
+
+
 def test_a_track_without_a_detector_box_is_not_estimated():
     _stage()
     run(PHASE3, bag_id=BAG)
@@ -1080,7 +1147,7 @@ def test_a_record_that_cannot_be_saved_fails_the_run():
     """The outputs are written; without the record nothing says what made them."""
     _stage()
     blocked = local_path(
-        f"{chunk_root(BAG, "0000")}/manifest_label_refinement.json.tmp"
+        f"{chunk_root(BAG, '0000')}/manifest_label_refinement.json.tmp"
     )
     os.makedirs(blocked)
     with pytest.raises(

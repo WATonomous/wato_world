@@ -17,13 +17,33 @@ MEAN = np.array([4.63, 1.97, 1.74])
 NOISE = estimate.Noise(
     sigma=dict(
         seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-        width=0.2, bearing=0.2, acc=1.1, slip=0.13, turn=0.075, climb=0.10, size=0.29,
+        width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10, size=0.29,
     ),
     memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
     reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
     returns_seen=0.08,
     corner_m={},
+    detector_top=(0.0, 0.0),
+    detector_bottom=(0.0, 0.0),
 )  # fmt: skip
+
+
+def _beams(rng, bottom, height, apart=0.3):
+    """A scanner's rings `apart` m from one another at the car, over its middle
+    in every frame, wherever they fall: up to the roof they come back from the
+    car, above it from behind."""
+    z = [b + rng.uniform(0, apart) + np.arange(0.3, 3.0, apart) for b in bottom]
+    frame = np.repeat(np.arange(len(z)), [len(x) for x in z])
+    z = np.concatenate(z)
+    return estimate.Roof(
+        frame, z, z < np.asarray(bottom)[frame] + height, np.full(len(z), 0.03)
+    )
+
+
+def _at_once(xy):
+    """Returns the laser took the moment it passed the car."""
+    xy = np.asarray(xy, float)
+    return np.column_stack([xy, np.zeros(len(xy))])
 
 
 def _car(
@@ -53,7 +73,7 @@ def _car(
         e = rng.normal(0, det_sigma, (m, 7)) * [1, 1, 0.5, 0.2, 1, 0.5, 0.5]
         det[k] = np.column_stack([truth[k][:, [0, 1, 3, 2]], np.tile(size, (m, 1))]) + e
     hulls = [None] * n
-    top, own = np.full(n, np.nan), np.full(n, np.nan)
+    ground = np.full(n, np.nan)
     if returns:
         for i in range(n):
             x, y = truth[i, :2]
@@ -63,19 +83,19 @@ def _car(
             if abs(x - ego[0]) > hl:
                 side.append([x - np.sign(x - ego[0]) * hl, y + hw])
             side = np.array(side)
-            hulls[i] = side + rng.normal(0, 0.03, side.shape)
-            top[i], own[i] = size[2] + rng.normal(0, 0.03), rng.normal(0, 0.03)
+            hulls[i] = _at_once(side + rng.normal(0, 0.03, side.shape))
+            ground[i] = rng.normal(0, 0.03)
     trk = estimate.Track(
         t=t,
+        seen_dt=np.zeros(n),
         ego=np.tile(np.asarray(ego, float), (n, 1)),
         det=det,
         hulls=hulls,
         n_returns=np.full(n, float(n_returns)),
-        top=top,
-        own_z=own,
-        ground_z=np.full(n, np.nan),
+        ground_z=ground,
         size_mean=MEAN,
         slips=False,
+        roof=_beams(rng, truth[:, 3], size[2]) if returns else estimate.Roof.none(),
     )
     return trk, truth
 
@@ -86,15 +106,25 @@ def _solve(trk, truth, offset=(0.4, -0.3, 0.05, 0.2), size=(3.5, 1.5, 1.4)):
 
 def test_the_jacobian_is_the_residuals_derivative():
     trk, truth = _car()
+    # Every measurement at a time of its own. The beams' rows are no residuals:
+    # test_the_beams_rows_are_the_objectives_slope.
+    trk = replace(
+        trk,
+        seen_dt=np.linspace(-0.03, 0.02, len(truth)),
+        roof=estimate.Roof.none(),
+    )
+    for hull in trk.hulls:
+        hull[:, 2] = np.linspace(0.01, 0.05, len(hull))
     y = np.zeros((len(truth), 6))
     y[:, :4] = truth + [0.3, 0.2, 0.1, 0.1]
+    y[:, 2] += np.linspace(0, 0.8, len(y))
     y[:, 4:] = [7.0, 0.5]
     ls = np.log(SIZE * 1.1)
-    seen = estimate.facing(trk, y, np.exp(ls))
+    at = estimate.view(trk, y, np.exp(ls))
     v = np.r_[y.ravel(), ls]
 
     def r(v):
-        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], seen, NOISE)
+        return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], at, NOISE)
 
     J = r(v).J.toarray()
     rng = np.random.default_rng(0)
@@ -149,6 +179,33 @@ def test_a_long_gap_is_crossed_at_the_tracks_speed():
     np.testing.assert_allclose(sol.state[:, 4], 8.0, atol=0.5)
 
 
+@pytest.mark.parametrize("speed", [6.0, -3.0])
+@pytest.mark.parametrize("flipped", [False, True])
+def test_in_a_turn_the_rear_axle_keeps_to_the_heading(speed, flipped):
+    """Forwards and reversing, whichever way the state's heading points: with
+    the rule at the middle the boxes turned into the turn by the angle of `course`."""
+    rng = np.random.default_rng(3)
+    n, rate = 40, 0.3
+    t = np.arange(n) * 0.1
+    psi = rate * t
+    axle = speed / rate * np.column_stack([np.sin(psi), 1 - np.cos(psi)])
+    h = np.column_stack([np.cos(psi), np.sin(psi)])
+    xy = axle + estimate.REAR_AXLE * SIZE[0] * h
+    det = np.column_stack([xy, np.zeros(n), psi, np.tile(SIZE, (n, 1))])
+    # Headings too poor to say it themselves.
+    det[:, :3] += rng.normal(0, 0.05, (n, 3))
+    det[:, 3] += rng.normal(0, 0.15, n)
+    trk, _ = _car(t=t, returns=False)
+    trk = replace(trk, t=t, det=det)
+    values = replace(NOISE, sigma={**NOISE.sigma, "yaw": 0.15})
+    start = np.column_stack([xy, psi + (np.pi if flipped else 0), np.zeros(n)])
+    sol = estimate.solve(trk, start, SIZE, values)
+    off = np.degrees(sol.state[:, 2] - start[:, 2])
+    course = np.degrees(estimate.REAR_AXLE * SIZE[0] * rate / speed)
+    assert abs(course) > 3.5  # what the middle's course is off the heading by
+    assert np.median(np.abs(off)) < 1
+
+
 def test_a_stationary_car_keeps_its_heading_and_place():
     trk, truth = _car(speed=0.0)
     sol = _solve(trk, truth)
@@ -167,7 +224,7 @@ def test_a_parked_car_is_one_pose_whatever_side_is_seen():
         side = [[-12 - 2.25, 5.05], [-12 + 2.25, 5.05], [-12, 5.35]]
         if abs(e[0] + 12) > 2.25:
             side.append([-12 + np.sign(e[0] + 12) * 2.25, 6.95])
-        hulls.append(np.array(side))
+        hulls.append(_at_once(side))
     trk = replace(trk, ego=ego, hulls=hulls, still=True)
     start = np.tile(estimate.detector_median(trk)[0], (40, 1))
     sol = estimate.solve(trk, start, np.array([3.0, 1.2, 1.4]), NOISE)
@@ -181,11 +238,11 @@ def test_a_parked_car_is_one_pose_whatever_side_is_seen():
 
 def test_a_parked_cars_jacobian_is_the_residuals_derivative():
     trk, truth = _car(n_returns=50, speed=0.0)
-    trk = replace(trk, still=True)
+    trk = replace(trk, still=True, roof=estimate.Roof.none())
     Y = np.zeros((40, 6))
     Y[:, :4] = truth[0] + [0.1, 0.1, 0.03, 0.05]
     ls = np.log(SIZE)
-    seen = estimate.facing(trk, Y, SIZE)
+    seen = estimate.view(trk, Y, SIZE)
     base = estimate.residuals(trk, Y, ls, seen, NOISE)
     assert base.J.shape[1] == 9
     assert not {"slip", "acc", "turn", "climb"} & {
@@ -206,7 +263,10 @@ def test_a_car_followed_from_behind_keeps_its_length():
     rng = np.random.default_rng(3)
     y = np.linspace(-0.95, 0.95, 30)
     hulls = [
-        np.column_stack([np.full(30, x - 2.25), 6 + y]) + rng.normal(0, 0.02, (30, 2))
+        _at_once(
+            np.column_stack([np.full(30, x - 2.25), 6 + y])
+            + rng.normal(0, 0.02, (30, 2))
+        )
         for x in truth[:, 0]
     ]
     trk = replace(
@@ -226,7 +286,7 @@ def test_a_car_followed_from_behind_keeps_its_length():
 def test_frames_nothing_measured_are_carried_by_the_path():
     trk, truth = _car()
     trk.det[10:20] = np.nan
-    trk.top[10:20] = trk.own_z[10:20] = np.nan
+    trk.ground_z[10:20] = np.nan
     for i in range(10, 20):
         trk.hulls[i] = None
     sol = _solve(trk, truth)
@@ -254,9 +314,9 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
     trk.det[:, 0] += 0.5
     y = np.zeros((40, 6))
     y[:, :4] = truth
-    seen = estimate.facing(trk, y, SIZE)
-    seen[:] = True
-    raw = estimate.residuals(trk, y, np.log(SIZE), seen, NOISE)
+    at = estimate.view(trk, y, SIZE)
+    at.seen[:] = True
+    raw = estimate.residuals(trk, y, np.log(SIZE), at, NOISE)
 
     def surprise(memory_s):
         n = estimate.Noise(
@@ -265,6 +325,8 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
             NOISE.reach,
             NOISE.returns_seen,
             {},
+            NOISE.detector_top,
+            NOISE.detector_bottom,
         )
         r = raw.innovations(trk.t, n)
         return float((r.r[r.group == estimate.GROUPS.index("seen")] ** 2).sum())
@@ -298,3 +360,203 @@ def test_too_few_frames_keep_the_starting_noise():
     assert got.sigma["seen"] == noise.START.sigma["seen"]
     assert got.reach == noise.START.reach
     assert len(sols) == 1
+
+
+def _swept(speed=14.0, sweep=0.05, n=60):
+    """A car driving +x past an ego, scanned by a laser that takes a sweep to
+    come round and whose sweeps, stamped at their end, start a little later on
+    the circle each time: (track, true x at the frames' times). The seam
+    crosses the car half way; there a frame holds the car's front from the
+    sweep's start and its rear from its end."""
+    trk, truth = _car(t=np.arange(n) * sweep, speed=speed, det_sigma=0.02)
+    # From 0 (at the stamp) to a sweep before it, and round again.
+    phase = (np.arange(n) - n / 2) / n * 1.2 + 0.5
+    stamps = trk.t
+    hulls, passed = [], []
+    corners = np.array([[-1, -1], [1, -1], [1, 1], [0, -0.7]]) * np.array(SIZE[:2]) / 2
+    for i in range(n):
+        lag = -sweep * np.full(4, phase[i] % 1)
+        if i in (n * 11 // 12 - 1, n * 11 // 12, n * 11 // 12 + 1):
+            lag = np.array([0.0, -sweep, -sweep, 0.0])
+        x = -12 + speed * (stamps[i] + lag)
+        hulls.append(
+            np.column_stack([corners + np.column_stack([x, np.full(4, 6.0)]), lag])
+        )
+        passed.append(lag.mean())
+    passed = np.array(passed)
+    t = estimate.frame_times(stamps + passed, stamps)
+    for i, h in enumerate(hulls):
+        h[:, 2] += stamps[i] - t[i]
+    det = trk.det.copy()
+    det[:, 0] += speed * passed
+    return replace(
+        trk, t=t, seen_dt=stamps + passed - t, det=det, hulls=hulls
+    ), -12 + speed * t
+
+
+def test_a_car_the_sweeps_seam_crosses_drives_straight_on():
+    trk, x = _swept()
+    truth = np.column_stack([x, np.full(len(x), 6.0), np.zeros((len(x), 2))])
+    sol = _solve(trk, truth)
+    assert np.abs(sol.state[:, 0] - x).max() < 0.06
+    assert sol.size[:2] == pytest.approx(SIZE[:2], abs=0.06)
+    # Every return taken for one of its sweep's stamp, the car jumps by the way
+    # it drives in a sweep, 0.7 m.
+    stamps = np.arange(len(x)) * 0.05
+    late = replace(
+        trk, t=stamps, seen_dt=0 * stamps, hulls=[_at_once(h[:, :2]) for h in trk.hulls]
+    )
+    was = _solve(late, truth).state[:, 0]
+    assert np.abs(was - np.polyval(np.polyfit(stamps, was, 1), stamps)).max() > 0.15
+
+
+def test_frames_that_hold_one_pass_of_the_laser_stay_in_order():
+    stamps = np.arange(4) * 0.1
+    # The second frame ends on the car, the third starts on it.
+    passed = np.array([0.0, 0.1, 0.1, 0.29])
+    t = estimate.frame_times(passed, stamps)
+    np.testing.assert_allclose(t, [0.0, 0.1, 0.15, 0.29])
+
+
+def _height(trk, truth, values=NOISE, start=1.4):
+    sol = estimate.solve(trk, truth, np.array([*SIZE[:2], start]), values)
+    assert sol.converged
+    return sol
+
+
+@pytest.mark.parametrize("start", [1.0, 2.6])
+def test_the_beams_say_how_high_it_is_whatever_the_detector_says(start):
+    trk, truth = _car()
+    trk.det[:, 6] += 0.3
+    # Windows: a fifth of the beams below the roof come back from behind.
+    rng = np.random.default_rng(1)
+    b = trk.roof
+    trk = replace(trk, roof=replace(b, hit=b.hit & (rng.random(len(b.z)) > 0.2)))
+    assert _height(trk, truth, start=start).size[2] == pytest.approx(SIZE[2], abs=0.03)
+
+
+@pytest.mark.parametrize(
+    "below, above", [(0.7, 0.002), (0.97, 0.002), (0.9, 0.0005), (0.9, 0.01)]
+)
+def test_the_chances_of_a_hit_do_not_matter(monkeypatch, below, above):
+    trk, truth = _car()
+    want = _height(trk, truth).size[2]
+    monkeypatch.setattr(estimate, "HIT_BELOW", below)
+    monkeypatch.setattr(estimate, "HIT_ABOVE", above)
+    assert _height(trk, truth).size[2] == pytest.approx(want, abs=0.01)
+
+
+def test_the_beams_say_where_the_top_is_not_how_high_the_box():
+    """Every measured bottom is 0.4 m too low: the top stays, on the height a
+    car has."""
+    trk, truth = _car()
+    trk.det[:, 2] += -0.4
+    trk.det[:, 6] += 0.4
+    trk.ground_z[:] -= 0.4
+    sol = _height(trk, truth)
+    np.testing.assert_allclose(sol.state[:, 3] + sol.size[2], SIZE[2], atol=0.05)
+
+
+def test_a_pickup_called_a_truck_is_as_high_as_its_beams_say():
+    trk, truth = _car()
+    trk = replace(trk, size_mean=np.array([6.94, 2.51, 2.84]))
+    values = replace(NOISE, sigma={**NOISE.sigma, "size": 0.1})
+    sol = _height(trk, truth, values, start=2.84)
+    assert sol.size[2] == pytest.approx(SIZE[2], abs=0.05)
+
+
+def test_a_vehicle_no_beam_passes_over_is_at_least_as_high_as_its_hits():
+    trk, truth = _car(det_every=0)
+    z = np.tile([1.0, 2.0, 2.5], len(truth))
+    trk = replace(
+        trk,
+        roof=estimate.Roof(
+            np.repeat(np.arange(len(truth)), 3),
+            z,
+            np.ones(len(z), bool),
+            np.full(len(z), 0.03),
+        ),
+    )
+    assert _height(trk, truth).size[2] > 2.45
+
+
+def test_a_car_without_beams_has_the_detectors_top_less_its_offset():
+    trk, truth = _car(det_sigma=0.0)
+    trk.det[:, 6] += 0.1 + 0.02 * trk.range_m
+    trk = replace(trk, roof=estimate.Roof.none())
+    values = replace(
+        NOISE, detector_top=(0.1, 0.02), sigma={**NOISE.sigma, "size": 1.0}
+    )
+    assert _height(trk, truth, values).size[2] == pytest.approx(SIZE[2], abs=0.03)
+
+
+def test_the_beams_rows_are_the_objectives_slope():
+    trk, truth = _car(det_every=0)
+    y = np.zeros((len(truth), 6))
+    y[:, :4] = truth
+    y[:, 3] += np.linspace(-0.1, 0.1, len(y))
+    ls = np.log(SIZE * [1, 1, 1.03])
+    at = estimate.view(trk, y, np.exp(ls))
+    v = np.r_[y.ravel(), ls]
+    roofs = estimate.GROUPS.index(estimate.ROOF)
+
+    def rows(v):
+        r = estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], at, NOISE)
+        return r, r.group == roofs
+
+    r, m = rows(v)
+    slope = 2 * (r.J.toarray()[m].T @ r.r[m])
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        d = rng.normal(size=v.size)
+        up, down = (rows(v + e * d)[0].cost[m].sum() for e in (1e-6, -1e-6))
+        assert slope @ d == pytest.approx((up - down) / 2e-6, rel=1e-4)
+
+
+def test_how_far_the_detectors_top_is_too_high_is_measured():
+    rng = np.random.default_rng(5)
+    tracks = []
+    for seed in range(12):
+        height = 1.4 + 0.05 * seed
+        size = np.array([*SIZE[:2], height])
+        trk, truth = _car(seed, size=size, ego=(0.0, -3.0 * seed))
+        trk.det[:, 6] += 0.1 + 0.006 * trk.range_m + rng.normal(0, 0.05, len(trk.t))
+        if seed % 4 == 3:  # no beam crossed these
+            trk = replace(trk, roof=estimate.Roof.none())
+        tracks.append((trk, truth, size))
+    got, sols = noise.measure(tracks)
+    a, b = got.detector_top
+    for range_m in (10.0, 35.0):
+        assert a + b * range_m == pytest.approx(0.1 + 0.006 * range_m, abs=0.03)
+    for (_, _, size), sol in zip(tracks, sols):
+        assert sol.size[2] == pytest.approx(size[2], abs=0.08)
+
+
+def test_a_car_on_unmeasured_ground_stands_where_the_measured_ones_do():
+    """The detector's box starts too high, by more the further off it is, and
+    says so only over measured ground."""
+    rng = np.random.default_rng(6)
+    tracks = []
+    for seed in range(12):
+        trk, truth = _car(seed, ego=(0.0, -3.0 * seed))
+        off = 0.03 + 0.003 * trk.range_m
+        trk.det[:, 2] += off + rng.normal(0, 0.03, len(off))
+        trk.det[:, 6] -= off
+        if seed % 4 == 3:
+            trk.ground_z[:] = np.nan
+        tracks.append((trk, truth, SIZE))
+    got, sols = noise.measure(tracks)
+    a, b = got.detector_bottom
+    for range_m in (10.0, 35.0):
+        assert a + b * range_m == pytest.approx(0.03 + 0.003 * range_m, abs=0.02)
+    for (trk, _, _), sol in zip(tracks, sols):
+        assert np.median(sol.state[:, 3]) == pytest.approx(0.0, abs=0.03)
+        assert sol.size[2] == pytest.approx(SIZE[2], abs=0.05)
+
+
+def test_beams_that_move_the_bottom_leave_the_path_smooth():
+    trk, truth = _car()
+    blind = _height(replace(trk, roof=estimate.Roof.none()), truth)
+    sighted = _height(trk, truth)
+    step = [np.abs(np.diff(s.state[:, 3])).mean() for s in (blind, sighted)]
+    assert step[1] < 1.2 * step[0]
