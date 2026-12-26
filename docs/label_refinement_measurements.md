@@ -911,26 +911,27 @@ cars: only 2 of its 45 labelled ones stand still throughout.
 The hand labels stand 12 to 14 cm off the points on the faces the scanner sees,
 so a box that fits the car scores as wrong against them. This reference takes
 from a label only which car it is and its heading: the size is the published one
-of the car's model (28 cars), the place where the laser hit its near end and
-side, on one smooth path per car. Bumper returns end 7 cm inside the published
-length, door returns at the published width, measured on cars seen from both
-sides. The 205 boxes of frames with a sweep's start on the car are left out;
-4,130 are scored.
+of the car's model (28 cars), the bottom the measured road, and the place where
+the laser hit its near end and side, on one smooth path per car. Bumper returns
+end 7 cm inside the published length, door returns at the published width,
+measured on cars seen from both sides. Of their boxes 205 are left out because a
+sweep's start is on the car, and 1,145 because no road was measured under them
+(left out after a first scoring, which had the labels' own bottoms there); 2,985
+of 26 cars are scored.
 
-Two commits before against after, all else equal, joint 95 % intervals over the
-cars:
+Main against both commits, all else equal, joint 95 % intervals over the cars:
 
-| | before | after | change |
+| | main | both | change |
 |---|---|---|---|
-| found | 96.2 % | 96.2 % | |
-| average overlap | 74.4 % | 74.9 % | +0.5 [-0.2, +1.2] |
-| over 0.7 | 79.1 % | 80.9 % | +1.8 [-1.3, +4.8] |
-| over 0.7, moving | 80.5 % | 82.1 % | +1.6 [-1.6, +4.8] |
-| median heading error in a turn | 3.1° | 2.4° | |
+| found | 99.4 % | 99.4 % | |
+| average overlap | 78.9 % | 79.6 % | +0.6 [-0.2, +1.5] |
+| over 0.7 | 88.4 % | 89.8 % | +1.4 [-2.2, +5.1] |
+| over 0.7, moving | 87.9 % | 89.6 % | +1.7 [-2.1, +5.5] |
+| median heading error in a turn | 2.6° | 2.0° | |
 
-No clear difference in the boxes' overlap, and nothing worse. Against the labels
-as drawn: over 0.5 86.9 to 86.8 % [-0.8, +0.7], average overlap 62.9 to 63.1 %
-[-0.7, +1.1].
+No clear difference in overlap. Standing cars go from 100 to 95.4 % over 0.7, on
+too few cars to judge. Against the labels as drawn: over 0.5 86.9 to 86.8 %
+[-0.8, +0.7], average overlap 62.9 to 63.1 % [-0.7, +1.1].
 
 ## WATO
 
