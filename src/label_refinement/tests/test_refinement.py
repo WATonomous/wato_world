@@ -862,7 +862,7 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, before, _, seen, _ = gather(*args, measured={"0000-0"})
+    _, before, _, seen, *_ = gather(*args, measured={"0000-0": "car"})
     n = {k: r.n for k, r in seen.items()}
     # Of P's 60 returns a frame, the mover's mask takes the first 10 as well,
     # and the next 10 move.
@@ -873,8 +873,8 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
         moves[10:20] = True
         lidar_sweeps.write_dynamic_mask(BAG, CHUNK, sid, moves)
     for points in ("lifted", "region"):
-        _, after, _, seen, _ = gather(
-            *args, parked_points=points, measured={"0000-0", "0000-1"}
+        _, after, _, seen, *_ = gather(
+            *args, parked_points=points, measured={"0000-0": "car", "0000-1": "car"}
         )
         assert len(after["0000-0"]) < 0.75 * len(before["0000-0"])
         assert all(seen["0000-0", k].n == n["0000-0", k] - 20 for k in range(N))
@@ -1076,13 +1076,16 @@ def test_returns_are_timed_when_they_were_fired():
     for sid in range(N):
         xyz = np.concatenate([_parked_face(sid), _mover_face(sid)])
         _stage_raw(CHUNK, sid, _t(sid), xyz, np.repeat([-0.01, -0.04], 60))
-    _, _, _, seen, passed = gather(
-        BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1"}
+    _, _, _, seen, passed, beams = gather(
+        BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1": "car"}
     )
     assert len(seen) == N
     for key, r in seen.items():
         assert passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
         np.testing.assert_allclose(r.hull[:, 2], -0.04)
+    for (tid, sid), (b,) in beams.items():
+        assert tid == "0000-1" and 0 < b.on.sum() <= seen[(tid, sid)].n
+        np.testing.assert_allclose(b.t[b.on], -0.04, rtol=1e-6)
 
 
 @pytest.mark.parametrize("lost", ["record", "raw sweep"])

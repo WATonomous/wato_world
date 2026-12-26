@@ -132,7 +132,6 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         det=det,
         hulls=hulls,
         n_returns=np.full(n, 100.0),
-        top=SIZE[2] + rng.normal(0, 0.03, n),
         own_z=rng.normal(0, 0.03, n),
         ground_z=np.full(n, np.nan),
         size_mean=np.array([4.63, 1.97, 1.74]),
@@ -214,6 +213,7 @@ def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
         reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
         returns_seen=0.08,
         corner_m={"car": CORNER},
+        detector_top=(0.0, 0.0),
     )  # fmt: skip
     size = np.array([3.7, 1.5, 1.5])
     blind = estimate.solve(

@@ -22,13 +22,16 @@ for each of them (Grubbs 1948; the "three-cornered hat" of clock comparison).
 In an image, all three say how wide the object is across the view: the mask,
 the detector's box and the returns. `shares` solves for each source's variance
 on each kind of face from every such image. Each scale is then the square root
-of its source's share of the difference. What the camera can't see (top,
+of its source's share of the difference. What the camera can't see (the
 bottom), or a recording with too few outlines, is split evenly: neither source
 is presumed the better one.
 
 The class's corner radius is measured with them: a rounded box shows it by how
 much more of the detector's box sticks out of the outline seen from a corner
 than from the side.
+
+The top has a reference of its own, the laser beams that pass over a vehicle
+(roof.py): the detector's is measured against the estimate's, below.
 
 On a face the sensor isn't in front of, the returns stop short by an amount
 that falls as there are more of them: the difference's scale is fit as a power
@@ -41,7 +44,10 @@ heading error, and its size's spread about the class mean are
 
     sigma_g^2 <- mean over g's residuals of (weight * r^2 + var(r))
 
-under the current estimate, var(r) that estimate's own uncertainty.
+under the current estimate, var(r) that estimate's own uncertainty. The
+detector's top is measured the same way, with how far it sits above the roof,
+a line in range (Noise.detector_top), from the tracks some beam crossed: the
+top of any other is the detector's own, and agrees with whatever line there is.
 
 Scales are Student's t scales with estimate.NU degrees of freedom, as the
 estimate uses them. memory_s is how long an error is remembered: the decay of
@@ -59,12 +65,14 @@ from scipy.optimize import nnls
 from wato_label_refinement import estimate
 from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution, Track
 
-BY_DIFFERENCE = ("seen", "top", "bottom")
+BY_DIFFERENCE = ("seen", "bottom")
 UNSEEN = ("end", "side")
 OUTLINE = ("width", "bearing")
 # By expectation-maximization: the rest, but for the slip, which is given.
 EXPECTED = tuple(
-    g for g in GROUPS if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip")
+    g
+    for g in GROUPS
+    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip", estimate.ROOF)
 )
 # Where the search starts, and the scale of whatever a recording's tracks are
 # too few to measure: chunks 0004 and 0006 of a WATO drive's own
@@ -79,6 +87,7 @@ START = Noise(
     reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),
     returns_seen=0.11,
     corner_m={},
+    detector_top=(0.10, 0.005),
 )  # fmt: skip
 # Too few differences to pool a variance from; the start's scale stays.
 _MIN_COUNT = 30
@@ -143,7 +152,6 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     for (g, _), rows in side.items():
         out[g].append(tuple(np.array(rows).T))
     for g, d in (
-        ("top", trk.det[:, 2] + trk.det[:, 6] - trk.top),
         ("bottom", trk.det[:, 2] - trk.own_z),
         ("bottom", trk.det[:, 2] - trk.ground_z),
     ):
@@ -373,7 +381,7 @@ def measure(
         memory[g] = _memory(
             _clip([(t, d / (np.exp(a) * m**b)) for t, d, m in series], 1.0)
         )
-    noise = Noise(sigma, memory, reach, returns_seen, corners)
+    noise = Noise(sigma, memory, reach, returns_seen, corners, start.detector_top)
     sols: list[Solution] = []
     for _ in range(rounds):
         parts = list(map_(_expect, [(t, y, s, noise) for t, y, s in tracks]))
@@ -390,16 +398,33 @@ def measure(
             sigma[g] = max(float(np.sqrt(sum(s for s, _, _ in stats) / count)), 1e-3)
             if g in MEASURED:
                 memory[g] = _memory(_clip([x for _, _, x in stats], sigma[g]))
-        change = max(abs(np.log(sigma[g] / noise.sigma[g])) for g in GROUPS)
-        noise = Noise(sigma, memory, reach, returns_seen, corners)
+        above, moved = _above([p[2] for p in parts], noise)
+        change = max(
+            moved / sigma["top"],
+            *(abs(np.log(sigma[g] / noise.sigma[g])) for g in sigma),
+        )
+        noise = Noise(sigma, memory, reach, returns_seen, corners, above)
         if change < tolerance:
             break
     return noise, sols
 
 
-def _expect(args) -> tuple[Solution, dict]:
-    """One track's estimate, and per group (sum of expected squared
-    innovations, count, (times, errors))."""
+def _above(parts: Sequence[np.ndarray], noise: Noise):
+    """(Noise.detector_top from the frames' (range, what is left of it), how far
+    it moved at most over those ranges, m)."""
+    range_m, left = np.concatenate(parts).T
+    if len(left) < _MIN_COUNT or np.ptp(range_m) == 0:
+        return noise.detector_top, 0.0
+    a, b = _robust_line(np.column_stack([np.ones(len(left)), range_m]), left)
+    ends = np.percentile(range_m, [5, 95])
+    top = (noise.detector_top[0] + float(a), noise.detector_top[1] + float(b))
+    return top, float(np.abs(a + b * ends).max())
+
+
+def _expect(args) -> tuple[Solution, dict, np.ndarray]:
+    """One track's estimate, per group (sum of expected squared innovations,
+    count, (times, errors)), and (range, error) of each of the detector's tops
+    where beams say how high the roof is."""
     trk, start, size, noise = args
     sol = estimate.solve(trk, start, size, noise)
     raw, res, var, robust = estimate.spread(trk, sol, noise, EXPECTED)
@@ -414,4 +439,5 @@ def _expect(args) -> tuple[Solution, dict]:
             int(m.sum()),
             (trk.t[raw.frame[m]], raw.r[m]),
         )
-    return sol, out
+    m = (raw.group == GROUPS.index("top")) & bool(len(trk.roof.frame))
+    return sol, out, np.column_stack([trk.range_m[raw.frame[m]], raw.r[m]])

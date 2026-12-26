@@ -104,7 +104,8 @@ once, everything that measured it.
 
 - **Measurements.** The detector's box beside each frame's row
   (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
-  the ground where some was measured under it, and the outlines of its masks.
+  the ground where some was measured under it, the laser beams that passed over
+  it, and the outlines of its masks.
   Each says where some of the box's faces are. Only confident frames' boxes and
   returns measure; the path carries the box through the others, and across
   gaps of any length.
@@ -115,6 +116,17 @@ once, everything that measured it.
   rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
   class with under 300 usable images has no radius, and its outlines aren't
   used.
+- **The roof** (`roof.py`). The highest return is below the roof by however far
+  apart the beams are, and the detector's box is too tall, more so further out.
+  The beams bracket it instead: one that came back from the vehicle's middle
+  says the top is above it, one that came back from behind the vehicle that the
+  top is below. A return before the vehicle, none at all, or one near it that
+  isn't on its observed box (a branch, a wall close behind) says nothing. Below
+  the roof a beam hits 9 times in 10 (windows let some through), above it 2 in
+  1000. This is where the top is, not how high the vehicle is: with a wrong
+  bottom under it, the bottom moves. The detector's top counts less how far it
+  sits above the bag's roofs, a straight line in range, so it decides only for
+  a vehicle no beam passed over.
 - **Parked.** A track tracking calls parked is the same estimate with one pose
   for every frame and no motion. As the ego passes, the returns show one side
   and then another; that drift is each face's own error, not a path. It starts
@@ -151,7 +163,8 @@ once, everything that measured it.
   a reversing car is right too.
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
-  disagree about it, and the motion's by expectation-maximization. The
+  disagree about it, the detector's top's against the beams, and the motion's by
+  expectation-maximization. The
   outlines, a third opinion, say whose error the disagreement is (on the July 7
   drive the returns' for 90-95% of it); without enough of them it is split
   evenly. A scale too few frames measure keeps that of the July 7 drive's

@@ -197,6 +197,10 @@ class SweepTimes:
             read_rows(lidar_sweeps_path(bag_id, chunk_id)),
         )
 
+    def sensor(self, sweep_id: int) -> SensorModel:
+        """The scanner that made the sweep."""
+        return self._clock.sensor(self._rows[sweep_id]["lidar_id"])
+
     def fired_ns(self, sweep_id: int, n_points: int) -> np.ndarray:
         """(n_points,) int64: the time of each return of the world sweep, which
         holds n_points."""
