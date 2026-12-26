@@ -158,19 +158,19 @@ def gather(
     dict[tuple[str, int], float],
     dict[tuple[str, int], list[roof.Beams]],
 ]:
-    """For the chunk's frames: (points per (track, sweep_id) box, each
-    `parked` track's points inside each of its frames' boxes but the
-    `untrusted` (track, sweep_id) ones, grown by box_margin_m, one per
-    voxel_m cell, for each (track, sweep_id) in keep_points the returns on its
-    observed box grown by point_margin_m, each `measured` track's (its
-    class by id) Returns per
-    frame with any, when the laser passed the middle of each of its boxes, s
-    less the frame's stamp, and the beams of each sweep that go near it). parked_points (config parked.points) "lifted" pools
-    only the returns the frame's lifted instance claims, "region" every
-    non-ground return. A return another track's masks claim in the same frame
-    is in no pool and no Returns, nor is one that moves (Step B's dynamic mask)
-    in a parked track's: someone walking or riding past a parked car is inside
-    its grown box, and one stray frame of them stretches it for good."""
+    """For the chunk's frames: (points per (track, sweep_id) box, each `parked`
+    track's points inside each of its frames' boxes but the `untrusted` (track,
+    sweep_id) ones, grown by box_margin_m, one per voxel_m cell, for each
+    (track, sweep_id) in keep_points the returns on its observed box grown by
+    point_margin_m, each `measured` track's (its class by id) Returns per frame
+    with any, when the laser passed the middle of each of its boxes, s less the
+    frame's stamp, and the beams of each sweep that go near it). parked_points
+    (config parked.points) "lifted" pools only the returns the frame's lifted
+    instance claims, "region" every non-ground return. A return another track's
+    masks claim in the same frame is in no pool and no Returns, nor is one that
+    moves (Step B's dynamic mask) in a parked track's: someone walking or
+    riding past a parked car is inside its grown box, and one stray frame of
+    them stretches it for good."""
     sweeps = ProcessedSweeps.load(bag_id, chunk_id)
     frame_of = {f.reference_sweep_id: f for f in sweeps.frames(canonical_lidar)}
     at_sweep: dict[int, list[TrackFrame]] = defaultdict(list)

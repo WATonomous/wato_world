@@ -103,12 +103,11 @@ estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
 - **Measurements.** The detector's box beside each frame's row
-  (`TrackFrame.detector`), the returns on the frame's box,
-  the ground where some was measured under it, the laser beams that passed over
-  it, and the outlines of its masks.
-  Each says where some of the box's faces are. Only confident frames' boxes and
-  returns measure; the path carries the box through the others, and across
-  gaps of any length.
+  (`TrackFrame.detector`), the returns on the frame's box, the ground where some
+  was measured under it, the laser beams that passed over it, and the outlines
+  of its masks. Each says where some of the box's faces are. Only confident
+  frames' boxes and returns measure; the path carries the box through the
+  others, and across gaps of any length.
 - **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
   starts and ends across an image, at the image's own time: two planes the box
   must touch. A mask cut by the image, against another mask or in two pieces

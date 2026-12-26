@@ -974,8 +974,8 @@ worse was asked beforehand without a size; the limit since is 5 mm.
 
 The chance that a beam comes back from below the roof is set, 0.9, as is that
 from above it, 0.002. The first between 0.7 and 0.97 moves the median height
-from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second between 0.0005 and 0.01 moves neither (under a
-millimetre, 82.0 %).
+from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second
+between 0.0005 and 0.01 moves neither (under a millimetre, 82.0 %).
 
 ## WATO
 
