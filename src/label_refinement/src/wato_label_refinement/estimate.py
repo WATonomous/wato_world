@@ -25,8 +25,8 @@ whose error scale (Noise) they share:
                  (Noise.reach)
   top            the detector's top face, less how far it sits too high
                  (Noise.detector_top)
-  bottom         a source's bottom face; the ground measured under the box is
-                 one more bottom
+  bottom         the detector's bottom face, less how far it sits too high
+                 (Noise.detector_bottom), and the ground measured under the box
   roof           the laser beams that hit the vehicle and that passed over it
                  (roof.py), against the box's top. Each is a likelihood, not a
                  distance: a hit above the roof hardly happens, a pass below it
@@ -63,7 +63,8 @@ and as wide as the car sticks out of its outline. Outlines are therefore
 compared with the box with its corners rounded by its class's Noise.corner_m.
 
 The returns are not asked for the top: their highest one is as far below the
-roof as the beams are apart, which `roof` knows and a scale doesn't.
+roof as the beams are apart, which `roof` knows and a scale doesn't. Nor for
+the bottom: their lowest one is only above it.
 
 Innovations are Student's t with NU degrees of freedom: a box that jumps onto
 a hedge or the next car is an outlier, not a pull.
@@ -124,8 +125,10 @@ class Noise:
     # The corner radius the outlines of each class show; a class without one
     # has too few outlines to tell, and they aren't used.
     corner_m: dict[str, float]
-    # (a, b): the detector's top is a + b * range (m) above the roof.
+    # (a, b): the detector's top is a + b * range (m) above the roof, and its
+    # bottom above the ground.
     detector_top: tuple[float, float]
+    detector_bottom: tuple[float, float]
 
     def returns_scale(self, group: str, n: np.ndarray) -> np.ndarray:
         """n returns' scale on a face; an unseen one's never under the
@@ -220,7 +223,6 @@ class Track:
     # (M, 3) x, y and time less t (s) of the returns' hull per frame.
     hulls: list[Optional[np.ndarray]]
     n_returns: np.ndarray  # (N,) how many returns the hull is of
-    own_z: np.ndarray  # (N,) the observed box's bottom
     ground_z: np.ndarray  # (N,) ground height, where measured under the box
     size_mean: np.ndarray  # (3,) the class's l, w, h
     slips: bool  # its velocity may cross its heading (a person's)
@@ -471,7 +473,8 @@ def residuals(
         a, b = noise.detector_top
         top = trk.det[d, 2] + trk.det[d, 6] - a - b * trk.range_m[d]
         out.add("top", d, top - Y[d, _Z] - s[2], {(0, _Z): -1.0, 2: -s[2]}, 4)
-        bottom(_DETECTOR, d, trk.det[d, 2])
+        a, b = noise.detector_bottom
+        bottom(_DETECTOR, d, trk.det[d, 2] - a - b * trk.range_m[d])
     h = np.array([i for i, hull in enumerate(trk.hulls) if hull is not None], int)
     if h.size:
         # The return furthest out on each face of the box at its time, and that.
@@ -489,9 +492,8 @@ def residuals(
             for f, (sign, along) in enumerate(FACES):
                 far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
         faces(_RETURNS, h, *np.moveaxis(far, 2, 0), np.zeros((h.size, 4)))
-    for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
-        k = np.flatnonzero(np.isfinite(z))
-        bottom(source, k, z[k])
+    k = np.flatnonzero(np.isfinite(trk.ground_z))
+    bottom(_GROUND, k, trk.ground_z[k])
 
     k = trk.roof.frame
     if len(k):

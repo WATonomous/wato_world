@@ -386,7 +386,7 @@ def measurements(
     lag = np.zeros(n)  # when the laser passed it, less the stamp
     origin = np.array([p3.boxes[0].cx, p3.boxes[0].cy, p3.boxes[0].cz])
     det = np.full((n, 7), np.nan)
-    own_z, ground_z = (np.full(n, np.nan) for _ in range(2))
+    ground_z = np.full(n, np.nan)
     over = []
     n_returns = np.zeros(n)
     hulls: list[Optional[np.ndarray]] = [None] * n
@@ -407,14 +407,6 @@ def measurements(
         if trusted[i] and r is not None and r.n >= 3:
             hulls[i] = r.hull - [*origin[:2], 0.0]
             n_returns[i], lag[i] = r.n, r.t
-            # A detector-only row's box is the detector's, already counted. An
-            # observed box stands on the grid, which over a hole only repeats
-            # its nearest measured cell.
-            ground = grounds[f.chunk_id]
-            if (d is None or (f.cx, f.cy, f.l) != (d.cx, d.cy, d.l)) and (
-                ground is None or ground.measured_under(bev_corners(_box(f)))
-            ):
-                own_z[i] = f.cz - f.h / 2 - origin[2]
         ground, b = grounds[f.chunk_id], p3.boxes[i]
         if trusted[i]:
             for part in beams.get(key, ()):
@@ -435,7 +427,6 @@ def measurements(
         det=det,
         hulls=hulls,
         n_returns=n_returns,
-        own_z=own_z,
         ground_z=ground_z,
         size_mean=np.array(CLASS_MEAN_SIZE_M[cls]),
         slips=cls == "pedestrian",
@@ -554,7 +545,8 @@ def _estimate(
         "whole-track estimates: %d tracks, %d without convergence, %.0f s; "
         "noise scales %s, returns' on seen faces %.3f, on unseen by returns %s, "
         "memory [s] %s, corner radii [m] %s, detector's top above the roof [m] "
-        "%.3f + %.4f per metre of range",
+        "%.3f + %.4f per metre of range, its bottom above the ground "
+        "%.3f + %.4f",
         len(sols),
         stuck,
         time.monotonic() - t0,
@@ -564,6 +556,7 @@ def _estimate(
         {k: round(v, 2) for k, v in measured.memory_s.items()},
         {k: round(v, 2) for k, v in measured.corner_m.items()},
         *measured.detector_top,
+        *measured.detector_bottom,
     )
     out = {}
     for tid, (trk, _, _), origin, sol in zip(tids, problems, origins, sols):

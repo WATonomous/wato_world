@@ -24,6 +24,7 @@ NOISE = estimate.Noise(
     returns_seen=0.08,
     corner_m={},
     detector_top=(0.0, 0.0),
+    detector_bottom=(0.0, 0.0),
 )  # fmt: skip
 
 
@@ -72,7 +73,7 @@ def _car(
         e = rng.normal(0, det_sigma, (m, 7)) * [1, 1, 0.5, 0.2, 1, 0.5, 0.5]
         det[k] = np.column_stack([truth[k][:, [0, 1, 3, 2]], np.tile(size, (m, 1))]) + e
     hulls = [None] * n
-    own = np.full(n, np.nan)
+    ground = np.full(n, np.nan)
     if returns:
         for i in range(n):
             x, y = truth[i, :2]
@@ -83,7 +84,7 @@ def _car(
                 side.append([x - np.sign(x - ego[0]) * hl, y + hw])
             side = np.array(side)
             hulls[i] = _at_once(side + rng.normal(0, 0.03, side.shape))
-            own[i] = rng.normal(0, 0.03)
+            ground[i] = rng.normal(0, 0.03)
     trk = estimate.Track(
         t=t,
         seen_dt=np.zeros(n),
@@ -91,8 +92,7 @@ def _car(
         det=det,
         hulls=hulls,
         n_returns=np.full(n, float(n_returns)),
-        own_z=own,
-        ground_z=np.full(n, np.nan),
+        ground_z=ground,
         size_mean=MEAN,
         slips=False,
         roof=_beams(rng, truth[:, 3], size[2]) if returns else estimate.Roof.none(),
@@ -286,7 +286,7 @@ def test_a_car_followed_from_behind_keeps_its_length():
 def test_frames_nothing_measured_are_carried_by_the_path():
     trk, truth = _car()
     trk.det[10:20] = np.nan
-    trk.own_z[10:20] = np.nan
+    trk.ground_z[10:20] = np.nan
     for i in range(10, 20):
         trk.hulls[i] = None
     sol = _solve(trk, truth)
@@ -326,6 +326,7 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
             NOISE.returns_seen,
             {},
             NOISE.detector_top,
+            NOISE.detector_bottom,
         )
         r = raw.innovations(trk.t, n)
         return float((r.r[r.group == estimate.GROUPS.index("seen")] ** 2).sum())
@@ -451,7 +452,7 @@ def test_the_beams_say_where_the_top_is_not_how_high_the_box():
     trk, truth = _car()
     trk.det[:, 2] += -0.4
     trk.det[:, 6] += 0.4
-    trk.own_z[:] -= 0.4
+    trk.ground_z[:] -= 0.4
     sol = _height(trk, truth)
     np.testing.assert_allclose(sol.state[:, 3] + sol.size[2], SIZE[2], atol=0.05)
 
@@ -529,6 +530,28 @@ def test_how_far_the_detectors_top_is_too_high_is_measured():
         assert a + b * range_m == pytest.approx(0.1 + 0.006 * range_m, abs=0.03)
     for (_, _, size), sol in zip(tracks, sols):
         assert sol.size[2] == pytest.approx(size[2], abs=0.08)
+
+
+def test_a_car_on_unmeasured_ground_stands_where_the_measured_ones_do():
+    """The detector's box starts too high, by more the further off it is, and
+    says so only over measured ground."""
+    rng = np.random.default_rng(6)
+    tracks = []
+    for seed in range(12):
+        trk, truth = _car(seed, ego=(0.0, -3.0 * seed))
+        off = 0.03 + 0.003 * trk.range_m
+        trk.det[:, 2] += off + rng.normal(0, 0.03, len(off))
+        trk.det[:, 6] -= off
+        if seed % 4 == 3:
+            trk.ground_z[:] = np.nan
+        tracks.append((trk, truth, SIZE))
+    got, sols = noise.measure(tracks)
+    a, b = got.detector_bottom
+    for range_m in (10.0, 35.0):
+        assert a + b * range_m == pytest.approx(0.03 + 0.003 * range_m, abs=0.02)
+    for (trk, _, _), sol in zip(tracks, sols):
+        assert np.median(sol.state[:, 3]) == pytest.approx(0.0, abs=0.03)
+        assert sol.size[2] == pytest.approx(SIZE[2], abs=0.05)
 
 
 def test_beams_that_move_the_bottom_leave_the_path_smooth():

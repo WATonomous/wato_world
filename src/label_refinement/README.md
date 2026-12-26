@@ -103,7 +103,7 @@ estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
 - **Measurements.** The detector's box beside each frame's row
-  (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
+  (`TrackFrame.detector`), the returns on the frame's box,
   the ground where some was measured under it, the laser beams that passed over
   it, and the outlines of its masks.
   Each says where some of the box's faces are. Only confident frames' boxes and
@@ -136,8 +136,10 @@ once, everything that measured it.
   not the track's, here and in the parked pool above, nor is one Step B found
   moving a parked track's: a cyclist riding past stretched a parked car's box
   by 1.9 m on a synthetic scene.
-- **Bottoms.** A frame's own bottom counts only where ground was measured under
-  its box; elsewhere it is the grid repeating a distant cell.
+- **Bottoms.** The ground measured under the box, and the detector's bottom less
+  how far that sits above such ground on the bag's tracks, a straight line in
+  range. The observed box's own bottom isn't asked: over measured ground it was
+  set on it, and elsewhere its lowest return is only somewhere above.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
   the steps above, which also give the front.
@@ -163,8 +165,8 @@ once, everything that measured it.
   a reversing car is right too.
 - **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
   and nothing to set: a face's from how far the detector and the returns
-  disagree about it, the detector's top's against the beams, and the motion's by
-  expectation-maximization. The
+  disagree about it, the detector's top's against the beams and its bottom's
+  against the ground, and the motion's by expectation-maximization. The
   outlines, a third opinion, say whose error the disagreement is (on the July 7
   drive the returns' for 90-95% of it); without enough of them it is split
   evenly. A scale too few frames measure keeps that of the July 7 drive's
