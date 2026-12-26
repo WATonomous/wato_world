@@ -906,6 +906,32 @@ recording's camera angles. With the corrected ones (`calibration_rotfix_v3`)
 position error changes by more than 2 mm. The clip says little about parked
 cars: only 2 of its 45 labelled ones stand still throughout.
 
+### Both together on chunk 0005 (2026-12-26)
+
+The hand labels stand 12 to 14 cm off the points on the faces the scanner sees,
+so a box that fits the car scores as wrong against them. This reference takes
+from a label only which car it is and its heading: the size is the published one
+of the car's model (28 cars), the place where the laser hit its near end and
+side, on one smooth path per car. Bumper returns end 7 cm inside the published
+length, door returns at the published width, measured on cars seen from both
+sides. The 205 boxes of frames with a sweep's start on the car are left out;
+4,130 are scored.
+
+Two commits before against after, all else equal, joint 95 % intervals over the
+cars:
+
+| | before | after | change |
+|---|---|---|---|
+| found | 96.2 % | 96.2 % | |
+| average overlap | 74.4 % | 74.9 % | +0.5 [-0.2, +1.2] |
+| over 0.7 | 79.1 % | 80.9 % | +1.8 [-1.3, +4.8] |
+| over 0.7, moving | 80.5 % | 82.1 % | +1.6 [-1.6, +4.8] |
+| median heading error in a turn | 3.1° | 2.4° | |
+
+No clear difference in the boxes' overlap, and nothing worse. Against the labels
+as drawn: over 0.5 86.9 to 86.8 % [-0.8, +0.7], average overlap 62.9 to 63.1 %
+[-0.7, +1.1].
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:
