@@ -23,7 +23,6 @@ NOISE = estimate.Noise(
     memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
     reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
     returns_seen=0.08,
-    corner_m={},
     detector_top=(0.0, 0.0),
     detector_bottom=(0.0, 0.0),
 )  # fmt: skip
@@ -234,7 +233,7 @@ def test_a_parked_car_is_one_pose_whatever_side_is_seen():
     np.testing.assert_allclose(sol.state[:, :4], truth, atol=0.06)
     np.testing.assert_allclose(sol.size, SIZE, atol=0.1)
     # The noise is measured on parked tracks like on any other.
-    _, sols = noise.measure([(trk, start, SIZE), (*_car(seed=1), SIZE)])
+    _, sols, _ = noise.scales([(trk, start, SIZE), (*_car(seed=1), SIZE)])
     np.testing.assert_allclose(sols[0].size, SIZE, atol=0.1)
 
 
@@ -353,7 +352,6 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
             {g: memory_s for g in estimate.MEASURED},
             NOISE.reach,
             NOISE.returns_seen,
-            {},
             NOISE.detector_top,
             NOISE.detector_bottom,
         )
@@ -378,14 +376,16 @@ def test_the_noise_is_what_the_sources_disagree_by():
     found = [noise.disagreements(t, y[:, :3], s) for t, y, s in tracks]
     d = np.concatenate([x[1] for f in found for x in f["seen"]])
     assert np.std(d) == pytest.approx(0.15, abs=0.05)
-    got, _ = noise.measure(tracks, rounds=1)
+    got, _, _ = noise.scales(tracks, rounds=1)
     assert got.sigma["seen"] == pytest.approx(0.15 / np.sqrt(2), rel=0.35)
     assert 0.4 < got.memory_s["seen"] < 2.5
 
 
 def test_too_few_frames_keep_the_starting_noise():
+    """...and are named, so that no file is written from them."""
     trk, truth = _car(t=np.arange(3) * 0.1)
-    got, sols = noise.measure([(trk, truth, SIZE)], rounds=1)
+    got, sols, unseen = noise.scales([(trk, truth, SIZE)], rounds=1)
+    assert {"seen", "end", "side", "bottom", "width", "bearing", "acc"} <= set(unseen)
     assert got.sigma["seen"] == noise.START.sigma["seen"]
     assert got.reach == noise.START.reach
     assert len(sols) == 1
@@ -553,7 +553,7 @@ def test_how_far_the_detectors_top_is_too_high_is_measured():
         if seed % 4 == 3:  # no beam crossed these
             trk = replace(trk, roof=estimate.Roof.none())
         tracks.append((trk, truth, size))
-    got, sols = noise.measure(tracks)
+    got, sols, _ = noise.scales(tracks)
     a, b = got.detector_top
     for range_m in (10.0, 35.0):
         assert a + b * range_m == pytest.approx(0.1 + 0.006 * range_m, abs=0.03)
@@ -574,7 +574,7 @@ def test_a_car_on_unmeasured_ground_stands_where_the_measured_ones_do():
         if seed % 4 == 3:
             trk.ground_z[:] = np.nan
         tracks.append((trk, truth, SIZE))
-    got, sols = noise.measure(tracks)
+    got, sols, _ = noise.scales(tracks)
     a, b = got.detector_bottom
     for range_m in (10.0, 35.0):
         assert a + b * range_m == pytest.approx(0.03 + 0.003 * range_m, abs=0.02)
@@ -589,3 +589,10 @@ def test_beams_that_move_the_bottom_leave_the_path_smooth():
     sighted = _height(trk, truth)
     step = [np.abs(np.diff(s.state[:, 3])).mean() for s in (blind, sighted)]
     assert step[1] < 1.2 * step[0]
+
+
+def test_a_cars_box_does_not_depend_on_the_tracks_beside_it():
+    cars = [_car(seed) for seed in range(3)]
+    alone = estimate.settle(*cars[0], SIZE, NOISE)
+    beside = [estimate.settle(*c, SIZE, NOISE) for c in reversed(cars)][-1]
+    assert (alone.size == beside.size).all() and (alone.state == beside.state).all()

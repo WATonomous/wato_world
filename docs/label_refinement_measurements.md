@@ -781,8 +781,8 @@ steps −0.09 m) and the extra length goes to the far end (+0.18 m, was
 +0.02 m). Without any label, returns stick out more than 0.15 m past the
 visible end in 37 % of frames, against 47 % before.
 
-**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab, is 5.39 m
-long and its label is right (5.37 m). Its box got worse, 5.00 → 4.79 m, and it
+**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab with the long
+bed, is 5.73 m long and its label 5.37 m. Its box got worse, 5.00 → 4.79 m, and it
 fell from 47 % to 3 % at IoU 0.7: 141 of the net 528 boxes lost there. The
 detector finds it both as a car (4.99 m, median score 0.36) and as a truck
 (5.37 m, score up to 0.65). The estimate reads the car box because the track is
@@ -1033,6 +1033,67 @@ The July rows are without the parked vehicles' own bottoms, the November ones
 with them. Lengths and widths don't change. Each November car gets 1.7 cm taller
 in the middle, 1.2 nearer than 20 m and 2.1 beyond 50. Seen from the side, roofs
 beyond 35 m sink more, 12 to 20 cm, on too few cars to act on.
+
+### Shape and noise come from outside (2026-12-31)
+
+The estimate used to measure its noise, and the radius of a car's corners, on the
+tracks of the run it was in. A car's box then depended on which others were
+processed with it: each clip alone against the whole recording moved the middle
+vehicle by 7 cm. Now
+
+- a vehicle's shape is set: corners round by 0.655 m [0.599, 0.729] and 5.4 cm
+  [2.5, 10.4] of bowed bumper, from one fit of 1,331 outlines of 26 cars of
+  published size placed by the laser;
+- what the detector's boxes are too long and too wide by is taken off first, as
+  a constant: 17.4 cm and 15.7 cm, by how far they stick out of the July
+  outlines, less that shape;
+- the noise is read from a file, measured once per scanner (`measure-noise`).
+
+116 cars of the July recording (118 tracks, 105 cars for the height) whose model,
+and so size, a person could name, clearly visible ones by choice. Error is the
+mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
+
+| | main | noise of the run | noise from the file | file less run |
+|---|---|---|---|---|
+| length | 10.2 [8.1, 12.8] | 10.8 [9.1, 12.5] | **6.0 [4.7, 7.7]** | -4.8 [-6.2, -3.3] |
+| width | 5.7 [4.7, 6.8] | 5.8 [4.9, 6.8] | **3.3 [2.8, 3.7]** | -2.5 [-3.4, -1.7] |
+| height | 6.4 [5.2, 7.7] | 4.2 [3.5, 5.1] | **4.3 [3.5, 5.1]** | |
+| mean length, less published | -6.4 | -8.8 | **-1.7** | |
+| mean width | +5.3 | +5.4 | **+1.2** | |
+| mean height | +3.1 | -0.2 | **-0.2** | |
+| over 20 cm off in length, of 118 | 12 | 16 | **4** | |
+
+"Main" is the code before the roof came from the beams; the two after it have
+that and a parked vehicle's own bottoms. Against main the height is better by 2.1
+cm [0.8, 3.4].
+
+- **The detector's excess is one constant for both scanners.** Asked of
+  November's outlines it came out as 44 cm in length, but the detector's cars are
+  as long there as in July (4.80 and 4.83 m in the mean). Against cars of
+  published size placed by the estimate, 116 cars and 11,752 images, the outlines
+  are right within a centimetre up to 60 m. Over all cars they fall short of the
+  boxes by more the further away: 0 to 11 cm in July and 5 to 34 cm in November,
+  from under 12 to 90 m. Those are outlines of partly hidden cars, cut by what
+  stands in front.
+- **A clip alone gives the recording's boxes.** Of 190 vehicles that live in one
+  clip the length, width, height or middle of none changes by more than 0.1 cm.
+- **The values hang on the clips they come from.** Measured on every other clip
+  of the ten and on the rest, and each used on the whole recording (307
+  vehicles), the two runs differ by, in cm:
+
+  | | median | 90 % | largest |
+  |---|---|---|---|
+  | length | 1.2 | 9.1 | 74 |
+  | width | 0.6 | 2.3 | 15 |
+  | height | 0.9 | 2.2 | 20 |
+  | middle | 2.2 | 7.2 | 57 |
+
+  13 of them differ by over 20 cm in length. Neighbouring clips share a few
+  seconds, so the halves are not wholly independent.
+- **Partly hidden cars can come out short.** An outline or the returns that stop
+  at what stands in front are taken for the car's end. 12 of 244 vehicles are over
+  0.8 m shorter than the detector has them (13 on main), and the cars of known
+  size, all clearly visible, don't show it.
 
 ## WATO
 

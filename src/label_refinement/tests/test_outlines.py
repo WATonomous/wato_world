@@ -17,7 +17,7 @@ from wato_label_refinement import estimate, noise, outlines
 from wato_label_refinement.views import Chunk
 
 SIZE = np.array([4.5, 1.9, 1.6])
-CORNER = 0.6
+CORNER = estimate.ROUNDED_M
 ORIGIN = np.array([0.0, 0.0, 1.5])
 
 
@@ -79,7 +79,8 @@ def test_a_box_touches_the_planes_of_the_columns_it_projects_to():
     o = estimate.Outlines(
         np.zeros(1, int), np.zeros(1, int), np.zeros(1), ORIGIN[None], n[None]
     )
-    h, _, _ = o.past(at[None], np.zeros((1, 2)), np.array([psi]), SIZE, 0.0)
+    long = SIZE + [estimate.BOWED_M, 0, 0]
+    h, _, _ = o.past(at[None], np.zeros((1, 2)), np.array([psi]), long, 0.0)
     np.testing.assert_allclose(h, 0, atol=1e-6)
 
 
@@ -155,7 +156,7 @@ def test_the_jacobian_covers_the_outlines():
     trk, truth = _car(n=6)
     trk = replace(trk, outlines=replace(trk.outlines, dt=np.full(6, 0.03)))
     trk.outlines.normals[:, :, 2] = [0.05, -0.04]
-    start = replace(noise.START, corner_m={"car": CORNER})
+    start = noise.START
     y = np.column_stack([truth + [0.3, 0.2, 0.1, 0.1], np.full((6, 2), 3.0)])
     ls = np.log(SIZE * 1.1)
     at = estimate.view(trk, y, np.exp(ls))
@@ -168,15 +169,6 @@ def test_the_jacobian_covers_the_outlines():
     d = np.random.default_rng(0).normal(size=v.size)
     got = (r(v + 1e-6 * d).r - r(v - 1e-6 * d).r) / 2e-6
     np.testing.assert_allclose(r(v).J.toarray() @ d, got, atol=1e-5)
-
-
-def test_the_corner_radius_is_found_through_a_detectors_bias():
-    found = []
-    for seed in range(6):
-        trk, truth = _car(seed, det_sigma=0.05)
-        trk.det[:, 4] += 0.3  # long, seen from any side
-        found.append(_widths(trk, truth))
-    assert noise.corner(found) == pytest.approx(CORNER, abs=0.1)
 
 
 @pytest.mark.parametrize("who", ["detector", "returns"])
@@ -193,7 +185,7 @@ def test_the_outlines_say_whose_error_a_disagreement_is(who):
         )
         # The returns, too, are of the car, whose corners are round.
         w = _widths(trk, truth)
-        found.append((replace(w, returns=w.returns - CORNER * w.rounding), CORNER))
+        found.append(replace(w, returns=w.returns - CORNER * w.rounding))
     share = noise.shares(found).detector
     for g in ("seen", "end", "side"):
         assert (share[g] > 0.8) if who == "detector" else (share[g] < 0.2)
@@ -212,7 +204,6 @@ def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
         memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
         reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
         returns_seen=0.08,
-        corner_m={"car": CORNER},
         detector_top=(0.0, 0.0),
         detector_bottom=(0.0, 0.0),
     )  # fmt: skip
@@ -230,9 +221,11 @@ def test_without_outlines_a_disagreement_is_split_evenly():
         trk, truth = _car(seed)
         trk = replace(trk, outlines=estimate.Outlines.none())
         tracks.append((trk, truth, SIZE))
-    got, _ = noise.measure(tracks, rounds=1)
+    got, _, unseen = noise.scales(tracks, rounds=1)
     assert got.sigma["seen"] == pytest.approx(got.returns_seen)
-    assert got.corner_m == {}
+    assert {"width", "bearing"} <= set(unseen)
+    with pytest.raises(noise.TooFewTracksError, match="width, bearing"):
+        noise.measure(tracks)
 
 
 def test_find_reads_a_tracks_outlines_from_its_masks(tmp_path, monkeypatch):

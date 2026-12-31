@@ -16,13 +16,16 @@ import json
 import math
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from wato_common.artifact_store import (
     chunk_root,
+    chunks_index_path,
     lidar_proc_dir,
     lidar_proc_index_path,
     lidar_sweep_path,
@@ -53,7 +56,7 @@ from wato_common.schemas import (
     ProcessedSweepMeta,
 )
 from wato_common.tracking import fit_bev_box, points_in_box
-from wato_label_refinement import refine
+from wato_label_refinement import noise, pipeline, refine
 from wato_label_refinement.config import (
     ComponentConfig,
     EstimateConfig,
@@ -67,6 +70,7 @@ BAG, CHUNK = "b", "0000"
 MS = 1_000_000
 N = 10
 PHASE3 = ComponentConfig(slf=SlfConfig(enabled=False))
+NOISE_FILE = str(Path(__file__).parents[1] / "config" / "noise.vlp32c.yaml")
 
 
 @pytest.fixture(autouse=True)
@@ -994,7 +998,11 @@ def test_labels_made_with_other_settings_are_not_reused():
 
 
 ESTIMATED = PHASE3.model_copy(
-    update={"estimate": EstimateConfig(enabled=True, outlines=False, workers=1)}
+    update={
+        "estimate": EstimateConfig(
+            enabled=True, outlines=False, workers=1, noise={"vlp32c": NOISE_FILE}
+        )
+    }
 )
 
 
@@ -1131,6 +1139,63 @@ def test_an_estimate_made_before_a_lifting_rerun_is_not_reused(points):
     rerun_lifting()
     with pytest.raises(OutdatedOutputsError, match="semantic_lifting"):
         run(cfg, bag_id=BAG)
+
+
+@pytest.mark.parametrize("files", [{}, {"vlp32c": "/nowhere.yaml"}])
+def test_a_scanner_without_measured_noise_stops_the_run_at_once(files, monkeypatch):
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    cfg.estimate.noise = {"vls128": NOISE_FILE, **files}
+    monkeypatch.setattr(pipeline, "load_bag", None)  # nothing is read before
+    with pytest.raises(noise.NoiseValuesError, match="vlp32c.*measure-noise"):
+        run(cfg, bag_id=BAG)
+    assert not refined_labels.exists(BAG)
+
+
+def test_labels_made_with_other_noise_values_are_not_reused(tmp_path):
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    mine = tmp_path / "mine.yaml"
+    mine.write_text(Path(NOISE_FILE).read_text())
+    run(cfg, bag_id=BAG)
+    cfg.estimate.noise = {"vlp32c": str(mine), "vls128": "elsewhere.yaml"}
+    run(cfg, bag_id=BAG)  # the same values under another name
+    mine.write_text(mine.read_text().replace("returns_seen: 0.1", "returns_seen: 0.2"))
+    with pytest.raises(OutdatedOutputsError, match="noise values"):
+        run(cfg, bag_id=BAG)
+
+
+def test_measuring_leaves_out_every_instant_of_a_clip(tmp_path, monkeypatch):
+    _write_tracks(
+        _mover_and_parked(
+            _stage_chunk("0000", range(6), lambda tid, k: k < 5)
+            + _stage_chunk("0001", range(5, N), lambda tid, k: True)
+        )
+    )
+    spans = [("0000", _t(0), _t(5)), ("0001", _t(5), _t(9))]
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                dict(chunk_id=c, t_overlap_start_ns=a, t_overlap_end_ns=z)
+                for c, a, z in spans
+            ]
+        ),
+        local_path(chunks_index_path(BAG)),
+    )
+    frames, out = [], str(tmp_path / "noise.yaml")
+
+    def measure(found, map_):
+        frames.append([len(trk.t) for trk, _, _ in found])
+        return noise.START, []
+
+    monkeypatch.setattr(noise, "measure", measure)
+    pipeline.measure_noise(ESTIMATED, [BAG], out)
+    assert noise.load(out, "vlp32c") == noise.START
+    # The instant both clips see goes too.
+    pipeline.measure_noise(ESTIMATED, [BAG], out, [(BAG, "0000")])
+    assert frames == [[N], [N - 6]]
+    with pytest.raises(ValueError, match="no chunk"):
+        pipeline.measure_noise(ESTIMATED, [BAG], out, [(BAG, "0077")])
 
 
 def test_the_estimate_needs_tracks_that_carry_detector_boxes():

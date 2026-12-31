@@ -1,8 +1,15 @@
 """How far each measurement of a track is off, measured without labels.
 
 estimate.py weighs a detector's box, the LiDAR returns and the ground against
-each other and against a smooth path. Both kinds of scale come from the
-recording's own tracks:
+each other and against a smooth path. Both kinds of scale are measured once per
+scanner, from recordings' own tracks (`measure`, the command
+`label_refinement measure-noise`), and written to a file (`write`). A run only
+reads that file, so a car gets the same box whichever clips it is processed
+with:
+
+    scanner: vlp32c
+    measured: {...}         # when, by which code, from which clips
+    values: {...}           # Noise, but for what is given (estimate.GIVEN)
 
 **Measurements: how two sources disagree.** Where the detector and the returns
 both place a face of the same box in the same frame, the difference d of the
@@ -23,14 +30,9 @@ In an image, all three say how wide the object is across the view: the mask,
 the detector's box and the returns. `shares` solves for each source's variance
 on each kind of face from every such image. Each scale is then the square root
 of its source's share of the difference. What the camera can't see (the
-bottom), or a recording with too few outlines, is split evenly: neither source
-is presumed the better one. The detector's bottom also sits too high, by more
-the further off it is: that line in range (Noise.detector_bottom) comes out of
-its difference from the ground first.
-
-The class's corner radius is measured with them: a rounded box shows it by how
-much more of the detector's box sticks out of the outline seen from a corner
-than from the side.
+bottom) is split evenly: neither source is presumed the better one. The
+detector's bottom also sits too high, by more the further off it is: that line in
+range (Noise.detector_bottom) comes out of its difference from the ground first.
 
 The top has a reference of its own, the laser beams that pass over a vehicle
 (roof.py): the detector's is measured against the estimate's, below.
@@ -60,44 +62,52 @@ the same differences' correlation from one frame to the next along each track.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, replace
-from typing import Callable, Sequence
+import os
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import datetime, timezone
+from typing import Callable, Iterable, Mapping, Sequence
 
 import numpy as np
+import yaml
 from scipy.optimize import nnls
 
+from wato_common.provenance import environment
+from wato_common.sweep_times import SweepTimes
 from wato_label_refinement import estimate
 from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution, Track
 
 BY_DIFFERENCE = ("seen", "bottom")
 UNSEEN = ("end", "side")
 OUTLINE = ("width", "bearing")
-# By expectation-maximization: the rest, but for the slip and a parked car's
-# sinking, which are given.
+# By expectation-maximization: the rest, but for what is given.
 EXPECTED = tuple(
     g
     for g in GROUPS
-    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip", "sink", estimate.ROOF)
+    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, *estimate.GIVEN, estimate.ROOF)
 )
-# Where the search starts, and the scale of whatever a recording's tracks are
-# too few to measure: chunks 0004 and 0006 of a WATO drive's own
-# (docs/label_refinement_measurements.md, "Whole-track estimate"), measured the
-# same way. Its labelled chunk 0005 is left out.
+# Where the search starts: what two chunks of a WATO drive gave
+# (docs/label_refinement_measurements.md, "Whole-track estimate").
 START = Noise(
     sigma=dict(
-        seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
-        width=0.14, bearing=0.10, acc=0.39, slip=estimate.SLIP, turn=0.034, climb=0.074,
-        sink=estimate.SINK, size=0.097,
+        **estimate.GIVEN, seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
+        width=0.14, bearing=0.10, acc=0.39, turn=0.034, climb=0.074, size=0.097,
     ),
     memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
     reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),
     returns_seen=0.11,
-    corner_m={},
     detector_top=(0.10, 0.005),
     detector_bottom=(0.03, 0.0015),
 )  # fmt: skip
-# Too few differences to pool a variance from; the start's scale stays.
+# Too few differences to pool a variance from.
 _MIN_COUNT = 30
+
+
+class NoiseValuesError(ValueError):
+    """No values for the recording's scanner, or a file that lacks some."""
+
+
+class TooFewTracksError(ValueError):
+    """The clips don't show every value."""
 
 
 def _t_scale(d: np.ndarray) -> float:
@@ -248,17 +258,6 @@ def _robust_line(A: np.ndarray, y: np.ndarray) -> np.ndarray:
     return x
 
 
-def corner(found: Sequence[Widths]) -> float:
-    """The corner radius: the detector's boxes stick out of the outlines by
-    their own bias on length and width, and by the radius as seen from a
-    corner."""
-    along = np.concatenate([w.along for w in found])
-    A = np.column_stack([along, along.sum(1) - 2])
-    return max(
-        float(_robust_line(A, np.concatenate([w.detector for w in found]))[2]), 0.0
-    )
-
-
 @dataclass(frozen=True)
 class Shares:
     detector: dict[str, float]  # of the detector-returns variance, by face group
@@ -266,13 +265,12 @@ class Shares:
     bearing: float
 
 
-def shares(found: Sequence[tuple[Widths, float]]) -> Shares:
-    """Each source's part in what they disagree by (module docstring), from
-    images and their class's corner radius."""
-    d = np.concatenate([w.detector - r * w.rounding for w, r in found])
-    q = np.concatenate([w.returns for w, _ in found])
-    m = np.concatenate([w.middle for w, _ in found])
-    faces = np.concatenate([w.faces for w, _ in found])
+def shares(found: Sequence[Widths]) -> Shares:
+    """Each source's part in what they disagree by (module docstring)."""
+    d = np.concatenate([w.detector - estimate.ROUNDED_M * w.rounding for w in found])
+    q = np.concatenate([w.returns for w in found])
+    m = np.concatenate([w.middle for w in found])
+    faces = np.concatenate([w.faces for w in found])
 
     def held(x):
         return np.clip(x, -3 * _t_scale(x), 3 * _t_scale(x))
@@ -315,30 +313,27 @@ def _power(d: np.ndarray, n: np.ndarray) -> tuple[float, float]:
 
 
 def _third_opinion(tracks):
-    """({class: corner radius}, Shares, (width, bearing) series of the
-    detector's difference from the outlines), or ({}, None, None) where the
-    recording has too few images all three sources are in."""
-    by_class: dict[str, list[Widths]] = {}
-    for trk, y, size in tracks:
-        if len(trk.outlines.frame) and len(trk.t) > 1:
-            w = widths(trk, y[:, :3], size)
-            if len(w.t):
-                by_class.setdefault(trk.cls, []).append(w)
-    corners = {
-        c: corner(ws)
-        for c, ws in by_class.items()
-        if sum(len(w.t) for w in ws) >= 10 * _MIN_COUNT
-    }
-    found = [(w, corners[c]) for c in corners for w in by_class[c]]
-    if not found:
-        return {}, None, None
+    """(Shares, (width, bearing) series of the detector's difference from the
+    outlines), or (None, None) where the recording has too few images all three
+    sources are in."""
+    found = [
+        w
+        for trk, y, size in tracks
+        if len(trk.outlines.frame) and len(trk.t) > 1
+        for w in [widths(trk, y[:, :3], size)]
+        if len(w.t)
+    ]
+    if sum(len(w.t) for w in found) < 10 * _MIN_COUNT:
+        return None, None
     series: tuple[list, list] = ([], [])
-    for w, r in found:
+    for w in found:
         for camera in np.unique(w.camera):
             m = w.camera == camera
-            series[0].append((w.t[m], (w.detector - r * w.rounding)[m]))
+            series[0].append(
+                (w.t[m], (w.detector - estimate.ROUNDED_M * w.rounding)[m])
+            )
             series[1].append((w.t[m], w.middle[m, 0]))
-    return corners, shares(found), series
+    return shares(found), series
 
 
 def measure(
@@ -350,10 +345,27 @@ def measure(
 ) -> tuple[Noise, list[Solution]]:
     """The noise of these tracks' measurements, and their estimates under it.
     tracks: (measurements, starting x / y / heading / bottom, starting size).
-    start gives the scales of whatever these tracks can't: a group no track
-    measures twice, or motion no track shows."""
+    Raises TooFewTracksError when they don't show every value."""
+    noise, sols, unseen = scales(tracks, start, rounds, tolerance, map_)
+    if unseen:
+        raise TooFewTracksError(
+            f"too few frames of these clips measure {', '.join(unseen)}"
+        )
+    return noise, sols
+
+
+def scales(
+    tracks: Sequence[tuple[Track, np.ndarray, np.ndarray]],
+    start: Noise = START,
+    rounds: int = 25,
+    tolerance: float = 0.05,
+    map_: Callable = map,
+) -> tuple[Noise, list[Solution], list[str]]:
+    """measure(), with the groups these tracks don't show, whose scales stay
+    start's."""
+    unseen: list[str] = []
     sigma, memory = dict(start.sigma), dict(start.memory_s)
-    corners, share, views = _third_opinion(tracks)
+    share, views = _third_opinion(tracks)
     returns_seen, below = start.returns_seen, start.detector_bottom
     found = [disagreements(t, y[:, :3], s) for t, y, s in tracks]
     for g in BY_DIFFERENCE:
@@ -368,6 +380,8 @@ def measure(
             if g == "seen":
                 returns_seen = scale * float(np.sqrt(1 - part))
             memory[g] = _memory(_clip(series, scale))
+        else:
+            unseen.append(g)
     if share:
         for g, part, series in (
             ("width", share.width, views[0]),
@@ -376,10 +390,13 @@ def measure(
             scale = _t_scale(np.concatenate([x[1] for x in series]))
             sigma[g] = scale * float(np.sqrt(part))
             memory[g] = _memory(_clip(series, scale))
+    else:
+        unseen += OUTLINE
     reach = dict(start.reach)
     for g in UNSEEN:
         series = [x for d in found for x in d[g]]
         if sum(len(x[1]) for x in series) < 10 * _MIN_COUNT:
+            unseen.append(g)
             continue
         n = np.concatenate([x[2] for x in series])
         a, b = _power(np.concatenate([x[1] for x in series]), n)
@@ -389,7 +406,7 @@ def measure(
         memory[g] = _memory(
             _clip([(t, d / (np.exp(a) * m**b)) for t, d, m in series], 1.0)
         )
-    given = dict(reach=reach, returns_seen=returns_seen, corner_m=corners)
+    given = dict(reach=reach, returns_seen=returns_seen)
     noise = Noise(
         sigma,
         memory,
@@ -405,10 +422,14 @@ def measure(
             (t, sol.state[:, :4], sol.size) for (t, _, _), sol in zip(tracks, sols)
         ]
         sigma, memory = dict(noise.sigma), dict(noise.memory_s)
+        still: list[str] = []
         for k, g in enumerate(GROUPS):
             stats = [p[1][k] for p in parts if k in p[1]]
             count = sum(n for _, n, _ in stats)
-            if g not in EXPECTED or count < _MIN_COUNT:
+            if g not in EXPECTED:
+                continue
+            if count < _MIN_COUNT:
+                still.append(g)
                 continue
             sigma[g] = max(float(np.sqrt(sum(s for s, _, _ in stats) / count)), 1e-3)
             if g in MEASURED:
@@ -423,7 +444,95 @@ def measure(
         noise = Noise(sigma, memory, **given, detector_top=above, detector_bottom=below)
         if change < tolerance:
             break
-    return noise, sols
+    return noise, sols, unseen + still
+
+
+# --- the file ------------------------------------------------------------------
+
+
+def write(path: str, noise: Noise, scanner: str, measured: Mapping) -> None:
+    """measured: what the values come from, for the file's reader."""
+    values = asdict(noise)
+    for g in estimate.GIVEN:
+        del values["sigma"][g]
+    data = dict(
+        scanner=scanner,
+        measured=dict(
+            on=datetime.now(timezone.utc).date().isoformat(),
+            commit=environment()["git_commit"],
+            **measured,
+        ),
+        values=_plain(values),
+    )
+    partial = path + ".tmp"
+    with open(partial, "w", encoding="utf-8") as fh:
+        fh.write(
+            f"# How far off each measurement is with a {scanner}: written by\n"
+            "# `./watod run label_refinement measure-noise`. Measure again instead\n"
+            "# of editing.\n"
+        )
+        yaml.safe_dump(data, fh, sort_keys=False, default_flow_style=None, width=88)
+    os.replace(partial, path)
+
+
+def _plain(x):
+    if isinstance(x, Mapping):
+        return {k: _plain(v) for k, v in x.items()}
+    return [_plain(v) for v in x] if isinstance(x, (tuple, list)) else float(x)
+
+
+def load(path: str, scanner: str) -> Noise:
+    """The values of a file write() made for that scanner."""
+    with open(path, encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    try:
+        if data["scanner"] != scanner:
+            raise NoiseValuesError(
+                f"{path} was measured on a {data['scanner']}, not a {scanner}"
+            )
+        v = data["values"]
+        measured = [g for g in GROUPS if g not in (*estimate.GIVEN, estimate.ROOF)]
+        return Noise(
+            sigma={**{g: float(v["sigma"][g]) for g in measured}, **estimate.GIVEN},
+            memory_s={g: float(v["memory_s"][g]) for g in MEASURED},
+            reach={g: _pair(v["reach"][g]) for g in UNSEEN},
+            returns_seen=float(v["returns_seen"]),
+            detector_top=_pair(v["detector_top"]),
+            detector_bottom=_pair(v["detector_bottom"]),
+        )
+    except (KeyError, TypeError) as exc:
+        raise NoiseValuesError(f"{path}: {exc} is missing or malformed") from exc
+
+
+def _pair(x) -> tuple[float, float]:
+    a, b = x
+    return float(a), float(b)
+
+
+def scanner_of(bag_id: str, chunk_ids: Iterable[str]) -> str:
+    """The scanner that made the chunks' sweeps, as lidar_preprocessing
+    recorded it (wato_common.sensor_model's name)."""
+    found = set().union(*(SweepTimes.load(bag_id, c).scanners() for c in chunk_ids))
+    if len(found) != 1:
+        raise NoiseValuesError(
+            f"bag {bag_id!r} was recorded with {', '.join(sorted(found)) or 'nothing'}: "
+            "its measurements have no one noise"
+        )
+    return found.pop()
+
+
+def path_for(files: Mapping[str, str], scanner: str) -> str:
+    """The scanner's file among estimate.noise."""
+    path = files.get(scanner)
+    if path is None or not os.path.exists(path):
+        raise NoiseValuesError(
+            f"no measured noise for a {scanner}: "
+            + (f"{path} doesn't exist" if path else "estimate.noise doesn't name it")
+            + ". Measure it (./watod run label_refinement measure-noise --bag <bag> "
+            f"--config <config> --out <file>) and name the file under {scanner} in "
+            "estimate.noise, or set estimate.enabled: false."
+        )
+    return path
 
 
 def _line(points: np.ndarray) -> tuple[float, float]:

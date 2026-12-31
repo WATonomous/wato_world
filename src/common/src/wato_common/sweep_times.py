@@ -201,6 +201,10 @@ class SweepTimes:
         """The scanner that made the sweep."""
         return self._clock.sensor(self._rows[sweep_id]["lidar_id"])
 
+    def scanners(self) -> set[str]:
+        """The names (SensorModel.name) of the scanners the sweeps are from."""
+        return {self._clock.sensor(r["lidar_id"]).name for r in self._rows.values()}
+
     def fired_ns(self, sweep_id: int, n_points: int) -> np.ndarray:
         """(n_points,) int64: the time of each return of the world sweep, which
         holds n_points."""

@@ -65,7 +65,9 @@ measurement differencing of Bryson & Henrikson (1968): a source's level counts
 about once per correlation time, its changes from frame to frame fully.
 A car's corners are round and a box's aren't: seen from a corner, a box as long
 and as wide as the car sticks out of its outline. Outlines are therefore
-compared with the box with its corners rounded by its class's Noise.corner_m.
+compared with the box with its corners rounded by ROUNDED_M and its ends BOWED_M
+in. The detector's boxes are too long and too wide by a constant
+(DETECTOR_EXCESS_M), taken off before anything is compared.
 
 The returns are not asked for the top: their highest one is as far below the
 roof as the beams are apart, which `roof` knows and a scale doesn't. Nor for
@@ -75,8 +77,8 @@ Innovations are Student's t with NU degrees of freedom: a box that jumps onto
 a hedge or the next car is an outlier, not a pull.
 
 Nothing here is a tuned weight: noise.py measures every scale and
-correlation time from how the measurements disagree along the recording's own
-tracks.
+correlation time once per scanner, from how the measurements disagree along
+recordings' own tracks.
 """
 
 from __future__ import annotations
@@ -97,6 +99,20 @@ _DETECTOR, _RETURNS, _GROUND = range(3)
 
 MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
 MODEL = ("acc", "slip", "turn", "climb", "sink", "size")
+# What a vehicle's outline lacks of its box (m): its corners are round, by this
+# radius, and it is this much longer than its outlines then make it, for bumpers
+# are bowed. One fit of 1,331 outlines of 26 cars of published size, placed by
+# the laser: 0.655 [0.599, 0.729] and 0.054 [0.025, 0.104]
+# (docs/label_refinement_measurements.md, "Shape and noise come from outside").
+ROUNDED_M = 0.655
+BOWED_M = 0.054
+# What the detector's boxes are too long and too wide by (m), taken off before
+# anything is compared: how far they stick out of the outlines of 265 July
+# vehicles, less that shape. The same for every scanner: its cars are as long on
+# the VLS-128 as on the VLP-32C (4.80 and 4.83 m in the mean). Not measured with
+# the noise: outlines of partly hidden cars are cut, more so far away, and the
+# detector's boxes then look too long.
+DETECTOR_EXCESS_M = (0.1735, 0.1574)
 ROOF = "roof"
 GROUPS = (*MEASURED, *MODEL, ROOF)
 # From a car's middle back to its rear axle, of its length: the median of 1,258
@@ -111,6 +127,8 @@ SLIP = 0.05
 # that standing things nearer than 20 m do on the July and November WATO clips
 # (docs/label_refinement_measurements.md, "A parked vehicle's bottom").
 SINK = 0.04
+# The scales no recording's tracks give, set here.
+GIVEN = dict(slip=SLIP, sink=SINK)
 # The chance that a beam comes back from the vehicle, below its roof and above
 # it. Below, windows let some through; above, a rail or an antenna stops a few.
 # From 0.7 to 0.97 the heights move by 1.4 cm, from 0.0005 to 0.01 by under a
@@ -122,7 +140,7 @@ HIT_BELOW, HIT_ABOVE = 0.9, 0.002
 class Noise:
     """sigma: each group's scale, in its residual's unit (m, rad; acc in
     m/s^1.5, turn in rad/s^0.5, climb and sink in m/s^0.5, slip in m/s, size
-    in log; slip and sink are given: SLIP, SINK).
+    in log; slip and sink are set, not measured: GIVEN).
     memory_s: the time constant a measured group's error decays with."""
 
     sigma: dict[str, float]
@@ -131,9 +149,6 @@ class Noise:
     reach: dict[str, tuple[float, float]]
     # The returns' scale on a seen face; sigma["seen"] is the detector's.
     returns_seen: float
-    # The corner radius the outlines of each class show; a class without one
-    # has too few outlines to tell, and they aren't used.
-    corner_m: dict[str, float]
     # (a, b): the detector's top is a + b * range (m) above the roof, and its
     # bottom above the ground.
     detector_top: tuple[float, float]
@@ -165,7 +180,7 @@ class Outlines:
             z.astype(int), z.astype(int), z, np.zeros((0, 3)), np.zeros((0, 2, 3))
         )
 
-    def past(self, xyz, velocity, psi, size, corner_m):
+    def past(self, xyz, velocity, psi, size, corner_m=ROUNDED_M):
         """How far a rounded box at each outline's frame sticks out past each
         edge, (V, 2), and what along and across it each edge's normal is, (V,
         2) each. xyz (V, 3) its bottom's middle, psi (V,) its heading."""
@@ -177,7 +192,7 @@ class Outlines:
         flat = np.hypot(nx, ny)
         h = (
             np.einsum("vek,vk->ve", self.normals, at)
-            + np.abs(a) * (size[0] / 2 - corner_m)
+            + np.abs(a) * ((size[0] - BOWED_M) / 2 - corner_m)
             + np.abs(b) * (size[1] / 2 - corner_m)
             + flat * corner_m
             + np.maximum(nz, 0) * size[2]
@@ -526,17 +541,13 @@ def residuals(
             cost=trk.roof.surprise(top),
         )
 
-    corner = noise.corner_m.get(trk.cls)
     o = trk.outlines
-    if corner is not None and len(o.frame):
+    if len(o.frame):
         k = o.frame
-        h, a, b = o.past(
-            Y[k][:, [_X, _Y, _Z]], Y[k][:, _VX : _VY + 1], Y[k, _PSI], s, corner
-        )
+        h, a, b = o.past(Y[k][:, [_X, _Y, _Z]], Y[k][:, _VX : _VY + 1], Y[k, _PSI], s)
         nx, ny, nz = np.moveaxis(o.normals, 2, 0)
-        turn = np.sign(a) * b * (s[0] / 2 - corner) - np.sign(b) * a * (
-            s[1] / 2 - corner
-        )
+        turn = np.sign(a) * b * ((s[0] - BOWED_M) / 2 - ROUNDED_M)
+        turn -= np.sign(b) * a * (s[1] / 2 - ROUNDED_M)
         slope = {
             (0, _X): nx,
             (0, _Y): ny,
@@ -711,6 +722,17 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
             if damp > 1e8:
                 break
     return Solution(Y, np.exp(ls), at, converged)
+
+
+def settle(trk: Track, start, size, noise: Noise) -> Solution:
+    """solve(), again from where it ended until the faces it was told the
+    sensor sees are those of the box it found."""
+    sol = solve(trk, start, size, noise)
+    for _ in range(4):
+        if (facing(trk, sol.state, sol.size) == sol.view.seen).all():
+            break
+        sol = solve(trk, sol.state[:, :4], sol.size, noise)
+    return sol
 
 
 def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROUPS):

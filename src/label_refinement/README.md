@@ -111,10 +111,15 @@ once, everything that measured it.
 - **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
   starts and ends across an image, at the image's own time: two planes the box
   must touch. A mask cut by the image, against another mask or in two pieces
-  isn't one. A car's corners are round, so the box is compared with its corners
-  rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
-  class with under 300 usable images has no radius, and its outlines aren't
-  used.
+  isn't one. A car's corners are round and its bumpers bowed, so the box is
+  compared with its corners rounded by 0.655 m and 5 cm shorter than the
+  vehicle: a vehicle's shape, the same on every rig (measured on cars of
+  published size, `estimate.ROUNDED_M`, `BOWED_M`).
+- **The detector's boxes are too long and too wide,** by 17 and 16 cm
+  (`estimate.DETECTOR_EXCESS_M`), taken off before anything is compared. The
+  same for every scanner: its cars are as long on both recordings (4.80 and 4.83
+  m in the mean). It isn't measured with the noise: outlines of partly hidden
+  cars are cut, and the boxes then look longer than they are.
 - **The roof** (`roof.py`). The highest return is below the roof by however far
   apart the beams are, and the detector's box is too tall, more so further out.
   The beams bracket it instead: one that came back from the vehicle's middle
@@ -125,7 +130,7 @@ once, everything that measured it.
   that is partly over it comes back from behind. Below the roof a beam hits 9
   times in 10 (windows let some through), above it 2 in 1000. This is where the
   top is, not how high the vehicle is: with a wrong bottom under it, the bottom
-  moves. The detector's top counts less how far it sits above the bag's roofs, a
+  moves. The detector's top counts less how far it sits above the roofs, a
   straight line in range, so it decides only for a vehicle no beam passed over.
 - **Parked.** A track tracking calls parked is the same estimate with one place,
   heading and size for every frame and no motion. As the ego passes, the returns
@@ -141,8 +146,7 @@ once, everything that measured it.
   moving a parked track's: a cyclist riding past stretched a parked car's box
   by 1.9 m on a synthetic scene.
 - **Bottoms.** The ground measured under the box, and the detector's bottom less
-  how far that sits above such ground on the bag's tracks, a straight line in
-  range. The observed box's own bottom isn't asked: over measured ground it was
+  how far that sits above such ground, a straight line in range. The observed box's own bottom isn't asked: over measured ground it was
   set on it, and elsewhere its lowest return is only somewhere above.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
@@ -167,14 +171,9 @@ once, everything that measured it.
   0.284 of the length behind the middle (Transport Canada's vehicle
   specifications), behind the front that most of the detector's boxes give, so
   a reversing car is right too.
-- **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
-  and nothing to set: a face's from how far the detector and the returns
-  disagree about it, the detector's top's against the beams and its bottom's
-  against the ground, and the motion's by expectation-maximization. The
-  outlines, a third opinion, say whose error the disagreement is (on the July 7
-  drive the returns' for 90-95% of it); without enough of them it is split
-  evenly. A scale too few frames measure keeps that of the July 7 drive's
-  chunks 0004 and 0006 (`noise.START`).
+- **Noise** (`noise.py`): how far off each measurement is, and for how long.
+  It is measured once per scanner and read from a file, so a car gets the same
+  box whichever clips it is processed with (see "Noise files").
 - **Who gets it.** A track with at least one detector box; without one there
   is no second source to weigh the returns against, and the steps above stay.
   Frames without returns, or without a detector box, are fine. Pedestrians and
@@ -192,6 +191,34 @@ cars"). It is off in the nuScenes profile, which runs no detector.
 
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.
+
+### Noise files
+
+`estimate.noise` names one file per scanner (the name lidar_preprocessing
+recorded for the sweeps, `wato_common.sensor_model`). A recording of a scanner
+without one stops the run before anything is read, naming the command that makes
+it:
+
+```bash
+./watod run label_refinement measure-noise --bag <bag> --config <config> \
+    [--leave-out <bag>:<chunk>] --out <file>
+```
+
+It takes tracked bags (`--bag` more than once for several of one scanner) and no
+labels. `--leave-out` keeps every instant of a chunk out, so that its labels can
+judge the values. The file's head says when it was measured, by which commit,
+from which clips and how many tracks.
+
+- **Measured:** a face's error, from how far the detector
+  and the returns disagree about it, with the outlines, a third opinion, saying
+  whose error that is; the detector's top against the beams and its bottom
+  against the ground; the motion's by expectation-maximization.
+- **Set in the code** (`estimate.py`), each with its reason: a vehicle's shape,
+  what the detector's boxes are too long and too wide by,
+  the rear axle's slip, how fast the world sinks under a parked vehicle, and the
+  chance that a beam hits.
+
+A clip whose tracks don't show every value gives no file.
 
 ## SLF: a shape fit per track
 
