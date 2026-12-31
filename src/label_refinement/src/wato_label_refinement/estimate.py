@@ -48,9 +48,13 @@ whose error scale (Noise) they share:
   turn, climb    random walks of the heading and the bottom
   size           log size about the class mean
 
-A parked track is the same estimate with one pose for every frame (Track.still)
-and no motion to explain: each frame measures the one box from where the car
-passed it, and a visible side's drift is what a returns' error is, not a path.
+A parked track is the same estimate with one place, heading and size for every
+frame (Track.still) and no motion to explain: each frame measures the one box
+from where the car passed it, and a visible side's drift is what a returns'
+error is, not a path. Only its bottom is each frame's own and climbs like any
+other's. The car stands still but the world doesn't: poses that sink 1 m while
+it is passed put its roof at every height in between, and beams that go over it
+late would cut off the top it showed early.
 
 A source's errors persist: a detector that puts a car 0.3 m too far back does
 so again 50 ms later, so N frames are not N looks. Each source's error on each
@@ -229,7 +233,7 @@ class Track:
     cls: str = ""
     outlines: Outlines = field(default_factory=Outlines.none)
     roof: Roof = field(default_factory=Roof.none)
-    still: bool = False  # parked: every frame has the one pose
+    still: bool = False  # parked: every frame has the one pose, but its bottom
 
     @property
     def range_m(self) -> np.ndarray:
@@ -283,12 +287,22 @@ def detector_median(trk: Track) -> tuple[np.ndarray, np.ndarray]:
     return np.array([x, y, heading, z]), np.array(size)
 
 
+def _columns(n: int, still: bool) -> np.ndarray:
+    """(N, 6) which unknown each frame's state is; the three log sizes follow. A
+    still track's frames share one state, after the bottoms they each have."""
+    if not still:
+        return np.arange(n * _K).reshape(n, _K)
+    out = np.tile(np.arange(n, n + _K), (n, 1))
+    out[:, _Z] = np.arange(n)
+    return out
+
+
 class _Rows:
     """Residuals and their Jacobian, gathered group by group."""
 
     def __init__(self, n: int, still: bool) -> None:
-        self.n = 1 if still else n  # poses
-        self.still = still
+        self.at = _columns(n, still)
+        self.sizes = int(self.at.max()) + 1
         self.r: list[np.ndarray] = []
         self.group: list[np.ndarray] = []
         self.frame: list[np.ndarray] = []
@@ -310,11 +324,9 @@ class _Rows:
         rows = np.arange(self._m, self._m + m)
         for c, v in d.items():
             col = (
-                np.full(m, _K * self.n + c)
+                np.full(m, self.sizes + c)
                 if isinstance(c, int)
-                else np.full(m, c[1])
-                if self.still
-                else _K * (frames + c[0]) + c[1]
+                else self.at[frames + c[0], c[1]]
             )
             self._i.append(rows)
             self._j.append(col)
@@ -332,7 +344,7 @@ class _Rows:
                 np.concatenate(self._v),
                 (np.concatenate(self._i), np.concatenate(self._j)),
             ),
-            shape=(self._m, _K * self.n + 3),
+            shape=(self._m, self.sizes + 3),
         )
         return Residuals(
             np.concatenate(self.r),
@@ -347,7 +359,7 @@ class _Rows:
 @dataclass(frozen=True)
 class Residuals:
     r: np.ndarray  # (M,)
-    J: sparse.csr_matrix  # (M, 6N + 3); 6 + 3 of a still track
+    J: sparse.csr_matrix  # (M, 6N + 3); N + 6 + 3 of a still track
     group: np.ndarray  # (M,) index into GROUPS
     frame: np.ndarray  # (M,)
     series: np.ndarray  # (M,) -1 where the errors are independent
@@ -542,10 +554,17 @@ def residuals(
                     64 + int(camera),
                 )
 
+    k = np.arange(n - 1)
+    dt = np.diff(trk.t)
+    root = np.sqrt(dt)
+
+    def walk(group, p):
+        step = (Y[1:, p] - Y[:-1, p]) / root
+        out.add(group, k, step, {(1, p): 1 / root, (0, p): -1 / root})
+
+    walk("climb", _Z)
     if n > 1 and not trk.still:
-        k = np.arange(n - 1)
-        dt = np.diff(trk.t)
-        root = np.sqrt(dt)
+        walk("turn", _PSI)
         # A white-noise acceleration's exact covariance over dt, whitened: the
         # velocity's change, and the position's given it.
         a = np.sqrt(12.0) / dt**1.5
@@ -564,9 +583,6 @@ def residuals(
                     (1, v): -a * dt / 2,
                 },
             )
-        for g, p in (("turn", _PSI), ("climb", _Z)):
-            step = (Y[1:, p] - Y[:-1, p]) / root
-            out.add(g, k, step, {(1, p): 1 / root, (0, p): -1 / root})
         if not trk.slips:
             # The axle's way from one frame to the next, across the mean of
             # their headings: nothing on a straight or an arc. A heading that
@@ -662,7 +678,7 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     Y[:, :4] = start
     Y[:, _PSI] = np.unwrap(start[:, 2], period=np.pi)
     if trk.still:
-        Y[:] = Y[len(Y) // 2]
+        Y[:, :_Z] = Y[len(Y) // 2, :_Z]
     elif n > 1:
         Y[:, _VX] = np.gradient(start[:, 0], trk.t)
         Y[:, _VY] = np.gradient(start[:, 1], trk.t)
@@ -674,7 +690,7 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     damp, converged = 1e-3, False
     for _ in range(60):
         step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
-        Y2 = Y + step[:-3].reshape(-1, _K)  # a still track's one step for all
+        Y2 = Y + step[_columns(n, trk.still)]
         ls2 = ls + np.clip(step[-3:], -0.5, 0.5)
         res2 = residuals(trk, Y2, ls2, at, noise).innovations(trk.t, noise)
         w2, cost2 = _weights(res2, noise)

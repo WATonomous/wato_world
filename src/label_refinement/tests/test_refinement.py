@@ -1048,7 +1048,7 @@ def test_the_estimate_replaces_the_movers_boxes_only():
         assert b.w > before[(tid, k)].w + 0.5
 
 
-def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
+def test_a_parked_car_the_detector_saw_is_estimated_at_one_place():
     frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
     parked = DetectorBox(
         source="fusion_detector", id="p", cx=10.05, cy=4.95, cz=0.8, w=1.85, l=4.45,
@@ -1063,7 +1063,9 @@ def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
     run(ESTIMATED, bag_id=BAG)
     boxes = [b for b in refined_labels.read(BAG) if b.track_id == "0000-0"]
     b = boxes[0]
-    assert len({(x.cx, x.cy, x.cz, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
+    assert len({(x.cx, x.cy, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
+    # Its bottom is each frame's own; in a world that holds still it hardly moves.
+    assert np.ptp([x.cz - x.h / 2 for x in boxes]) < 0.05
     assert b.size_source == "estimate" and not b.heading_directed
     assert (b.cx, b.cy) == pytest.approx((10.0, 5.0), abs=0.15)
     assert (b.l, b.w) == pytest.approx((4.4, 1.8), abs=0.2)

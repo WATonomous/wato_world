@@ -228,12 +228,34 @@ def test_a_parked_car_is_one_pose_whatever_side_is_seen():
     trk = replace(trk, ego=ego, hulls=hulls, still=True)
     start = np.tile(estimate.detector_median(trk)[0], (40, 1))
     sol = estimate.solve(trk, start, np.array([3.0, 1.2, 1.4]), NOISE)
-    assert sol.converged and (sol.state == sol.state[0]).all()
-    np.testing.assert_allclose(sol.state[0, :4], truth[0], atol=0.06)
+    pose = sol.state[:, [0, 1, 2, 4, 5]]
+    assert sol.converged and (pose == pose[0]).all()
+    np.testing.assert_allclose(sol.state[:, :4], truth, atol=0.06)
     np.testing.assert_allclose(sol.size, SIZE, atol=0.1)
     # The noise is measured on parked tracks like on any other.
     _, sols = noise.measure([(trk, start, SIZE), (*_car(seed=1), SIZE)])
     np.testing.assert_allclose(sols[0].size, SIZE, atol=0.1)
+
+
+@pytest.mark.parametrize("sinks", [0.0, 0.1])  # m/s
+def test_a_parked_car_follows_a_world_that_sinks(sinks):
+    """The poses sink 1 m in the 10 s it is passed, and all that is measured of
+    the car with them; the road grid is of the last sweeps."""
+    t = np.arange(100) * 0.1
+    trk, truth = _car(t=t, speed=0.0)
+    down = -sinks * t
+    trk.det[:, 2] += down
+    trk.ground_z[:] = np.nan
+    trk.ground_z[80:] = down[80:]
+    b = trk.roof
+    trk = replace(trk, still=True, roof=replace(b, z=b.z + down[b.frame]))
+    start = truth.copy()
+    start[:, 3] = trk.det[:, 2]
+    sol = estimate.solve(trk, start, SIZE, NOISE)
+    assert sol.converged
+    assert sol.size[2] == pytest.approx(SIZE[2], abs=0.05)
+    np.testing.assert_allclose(sol.state[:, 3], down, atol=0.08)
+    assert (sol.state[:, :3] == sol.state[0, :3]).all()
 
 
 def test_a_parked_cars_jacobian_is_the_residuals_derivative():
@@ -244,14 +266,20 @@ def test_a_parked_cars_jacobian_is_the_residuals_derivative():
     ls = np.log(SIZE)
     seen = estimate.view(trk, Y, SIZE)
     base = estimate.residuals(trk, Y, ls, seen, NOISE)
-    assert base.J.shape[1] == 9
-    assert not {"slip", "acc", "turn", "climb"} & {
-        estimate.GROUPS[g] for g in np.unique(base.group)
-    }
-    for c in (0, 1, 2, 3, 6, 7, 8):
-        d = np.zeros(9)
-        d[c] = 1e-6
-        up = estimate.residuals(trk, Y + d[:6], ls + d[6:], seen, NOISE)
+    # A bottom per frame, one state for them all, the sizes.
+    assert base.J.shape[1] == 40 + 6 + 3
+    groups = {estimate.GROUPS[g] for g in np.unique(base.group)}
+    assert "climb" in groups and not {"slip", "acc", "turn"} & groups
+    for c in (0, 7, 39, 40, 41, 42, 46, 47, 48):
+        d = np.zeros((40, 6))
+        size = np.zeros(3)
+        if c < 40:
+            d[c, 3] = 1e-6
+        elif c < 46:
+            d[:, c - 40] = 1e-6
+        else:
+            size[c - 46] = 1e-6
+        up = estimate.residuals(trk, Y + d, ls + size, seen, NOISE)
         np.testing.assert_allclose(
             (up.r - base.r) / 1e-6, base.J[:, [c]].toarray()[:, 0], atol=1e-3
         )

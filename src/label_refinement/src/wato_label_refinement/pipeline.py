@@ -312,7 +312,7 @@ class Phase3:
     source: str  # AGGREGATE, PERCENTILE or ESTIMATE
     velocity: np.ndarray  # (N, 2) m/s, zero for a parked box
     ego_xy: np.ndarray  # (N, 2)
-    still: bool = False  # one pose for every frame
+    still: bool = False  # one pose for every frame, but its bottom
 
 
 def refine_track(
@@ -535,7 +535,9 @@ def _estimate(
         if tid in still:
             # A pooled box can be a quarter turn off, which no gradient leaves.
             pose, size = estimate.detector_median(trk)
-            start[:] = pose
+            start[:, :3] = pose[:3]
+            has = np.isfinite(trk.det[:, 2])
+            start[:, 3] = np.interp(trk.t, trk.t[has], trk.det[has, 2])
         tids.append(tid)
         origins.append(origin)
         problems.append((trk, start, size))

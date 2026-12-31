@@ -977,6 +977,38 @@ from above it, 0.002. The first between 0.7 and 0.97 moves the median height
 from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second
 between 0.0005 and 0.01 moves neither (under a millimetre, 82.0 %).
 
+### A parked vehicle's bottom follows the world (2026-12-31)
+
+A parked track had one bottom for all its frames. Where the poses sink, the
+world a parked car stands in moves: on a VLS-128 recording with camera poses it
+sank 0.9 to 1.45 m in 10 s beside two parked cars. Beams that pass over a car
+late then lie below the roof it showed early, and the estimate made the car
+flat. Each frame now has its own bottom, tied to the next by the same climb
+term as a moving vehicle's; place, heading and size stay one.
+
+Things that stand still drift 0.2 to 4.1 cm per root second nearer than 20 m on
+the July clips and 0.8 to 4.2 cm on the November ones, up to 7.4 cm beyond 30 m.
+The climb term allows 10 cm, looser than nearly all of that. It does no clear
+harm where the poses are good, so there is no drift value of its own.
+
+Parked cars, one bottom against a bottom per frame:
+
+| | July, 64 cars | November, 50 cars |
+|---|---|---|
+| roof against the edge between hits and passes, mean size | 8.2 to 5.9 cm | 7.8 to 1.9 cm |
+| the same per track | -1.7 [-2.8, -0.9] | -4.9 [-7.6, -2.7] |
+| bottom from frame to frame, mean | 0 to 0.92 cm | 0 to 0.82 cm |
+| bottom over a car's whole life, median | 0 to 14 cm | 0 to 17 cm |
+| cars under 1.20 m | 2 to 2 | 2 to 1 |
+
+The two cars beside which the world sank go from 0.82 to 1.53 m and from 1.27 to
+1.52 m. The one still under 1.20 m is that low in its own sweeps: 1.15 to 1.3 m
+from the lowest returns around it to the edge of its roof. Moving vehicles don't
+change. Only 4 parked cars on each recording have measured road under them, too
+few to tell; on July their bottoms are off by 2.8 cm instead of 0.9, on November
+by 8.6 instead of 6.0, against a road measured at another time than the car.
+On July 8 of 279 vehicles change height by over 5 cm, all parked.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:
