@@ -1,6 +1,8 @@
 # How far off each measurement is with a vlp32c: written by
 # `./watod run label_refinement measure-noise`. Measure again instead
 # of editing.
+# Checked on the VLS-128 as well, whose own recordings can't give every value
+# (docs/label_refinement_measurements.md, "One file for both scanners").
 scanner: vlp32c
 measured:
   date: '2026-12-31'

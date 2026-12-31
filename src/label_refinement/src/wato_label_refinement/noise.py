@@ -66,7 +66,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 import yaml
@@ -107,7 +107,7 @@ _DECIDED = 0.5
 
 
 class NoiseValuesError(ValueError):
-    """No values for the recording's scanner, or a file that lacks some."""
+    """No file of values, or one that lacks some."""
 
 
 class TooFewTracksError(ValueError):
@@ -294,10 +294,7 @@ def shares(found: Sequence[Widths]) -> Shares:
 
     both = float(np.mean(d * q)), float(np.mean(m[:, 0] * m[:, 1]))
     return Shares(
-        {
-            g: part(var_d[i], var_q[i])
-            for i, g in enumerate(("seen", "end", "side"))
-        },
+        {g: part(var_d[i], var_q[i]) for i, g in enumerate(("seen", "end", "side"))},
         part(both[0], float(np.mean(d * (d - q)))),
         part(both[1], float(np.mean(m[:, 0] * (m[:, 0] - m[:, 1])))),
     )
@@ -520,15 +517,19 @@ def _plain(x):
     return [_plain(v) for v in x] if isinstance(x, (tuple, list)) else float(x)
 
 
-def load(path: str, scanner: str) -> Noise:
-    """The values of a file write() made for that scanner."""
+def load(path: Optional[str]) -> Noise:
+    """The values of a file write() made (estimate.noise)."""
+    if path is None or not os.path.exists(path):
+        raise NoiseValuesError(
+            "no measured noise: "
+            + (f"{path} doesn't exist" if path else "estimate.noise names no file")
+            + ". Measure it (./watod run label_refinement measure-noise --bag <bag> "
+            "--config <config> --out <file>) and name the file in estimate.noise, or "
+            "set estimate.enabled: false."
+        )
     with open(path, encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     try:
-        if data["scanner"] != scanner:
-            raise NoiseValuesError(
-                f"{path} was measured on a {data['scanner']}, not a {scanner}"
-            )
         v = data["values"]
         measured = [g for g in GROUPS if g not in (*estimate.GIVEN, estimate.ROOF)]
         return Noise(
@@ -558,20 +559,6 @@ def scanner_of(bag_id: str, chunk_ids: Iterable[str]) -> str:
             "its measurements have no one noise"
         )
     return found.pop()
-
-
-def path_for(files: Mapping[str, str], scanner: str) -> str:
-    """The scanner's file among estimate.noise."""
-    path = files.get(scanner)
-    if path is None or not os.path.exists(path):
-        raise NoiseValuesError(
-            f"no measured noise for a {scanner}: "
-            + (f"{path} doesn't exist" if path else "estimate.noise doesn't name it")
-            + ". Measure it (./watod run label_refinement measure-noise --bag <bag> "
-            f"--config <config> --out <file>) and name the file under {scanner} in "
-            "estimate.noise, or set estimate.enabled: false."
-        )
-    return path
 
 
 def _line(points: np.ndarray) -> tuple[float, float]:

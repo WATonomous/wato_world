@@ -53,8 +53,8 @@ smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
 single place and heading with a bottom per frame, from the detector's boxes,
 the returns, the beams over its roof, the masks' outlines and the ground, with
-noise measured once per scanner from how they disagree (`measure-noise`;
-`estimate.noise` names the files); then SLF's box shape and heading fit per
+noise measured once from how they disagree (`measure-noise`; `estimate.noise`
+names the file); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
@@ -396,8 +396,9 @@ doesn't load; the trim-bag end-to-end test skips).
   on VLP-32C recordings, not on the VLS-128 the car carries now.
   A new scanner, or another unit of the same model, needs its curve measured
   first (`docs/detection_3d_measurements.md`, "LiDAR brightness") and
-  label_refinement's noise (`./watod run label_refinement measure-noise`; without
-  a file for its scanner a run with `estimate.enabled` stops). Rig geometry
+  label_refinement's noise checked on it (`./watod run label_refinement
+  measure-noise`; `noise.wato.yaml` is the VLP-32C's, checked on the VLS-128).
+  Rig geometry
   does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,

@@ -1046,7 +1046,7 @@ vehicle by 7 cm. Now
 - what the detector's boxes are too long and too wide by is taken off first, as
   a constant: 17.4 cm and 15.7 cm, by how far they stick out of the July
   outlines, less that shape;
-- the noise is read from a file, measured once per scanner (`measure-noise`).
+- the noise is read from a file, measured once (`measure-noise`).
 
 116 cars of the July recording (118 tracks, 105 cars for the height) whose model,
 and so size, a person could name, clearly visible ones by choice. Error is the
@@ -1089,6 +1089,26 @@ cm [0.8, 3.4].
 
   13 of them differ by over 20 cm in length. Neighbouring clips share a few
   seconds, so the halves are not wholly independent.
+- **One file for both scanners.** Four VLS-128 clips can't give their own values.
+  Whose error a disagreement between detector and returns is, the outlines say;
+  there the detector's share of it on the far side is anywhere from 0 to 100 % when
+  the tracks are drawn again, on a seen face from 29 to 79 %. In July no share
+  spreads over more than 16 points. `measure-noise` stops where one spreads over
+  more than 50. So November runs on July's file. Against November's own values
+  with the far side's error split evenly, 161 vehicles, no labels:
+
+  | | noise of the run | own values | July's file |
+  |---|---|---|---|
+  | over 0.8 m shorter than the detector | 25 | 22 | **14** |
+  | of those with a detector box over 4.4 m, under 3.0 m | 5 | 4 | **1** |
+  | car length, mean / median, m (detector 4.82) | 4.36 / 4.43 | 4.41 / 4.49 | 4.47 / 4.51 |
+  | near end past the outermost return, spread of cars, 30-100 / 100-300 / over 300 returns, cm | 2.9 / 2.2 / 1.7 | 3.2 / 2.8 / 2.9 | **4.9 / 5.4 / 6.7** |
+  | bottom against measured road, moving, mean size, cm | 6.6 | 6.7 | 6.3 |
+
+  The spread misses the mark set beforehand, at most 0.5 cm more than with the own
+  values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
+  VLP-32C's by 9 to 11, so with July's values the box holds less tightly to them.
+  A vehicle half a metre to two metres short is the larger error.
 - **Partly hidden cars can come out short.** An outline or the returns that stop
   at what stands in front are taken for the car's end. 12 of 244 vehicles are over
   0.8 m shorter than the detector has them (13 on main), and the cars of known

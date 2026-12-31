@@ -70,7 +70,7 @@ BAG, CHUNK = "b", "0000"
 MS = 1_000_000
 N = 10
 PHASE3 = ComponentConfig(slf=SlfConfig(enabled=False))
-NOISE_FILE = str(Path(__file__).parents[1] / "config" / "noise.vlp32c.yaml")
+NOISE_FILE = str(Path(__file__).parents[1] / "config" / "noise.wato.yaml")
 
 
 @pytest.fixture(autouse=True)
@@ -1000,7 +1000,7 @@ def test_labels_made_with_other_settings_are_not_reused():
 ESTIMATED = PHASE3.model_copy(
     update={
         "estimate": EstimateConfig(
-            enabled=True, outlines=False, workers=1, noise={"vlp32c": NOISE_FILE}
+            enabled=True, outlines=False, workers=1, noise=NOISE_FILE
         )
     }
 )
@@ -1141,13 +1141,13 @@ def test_an_estimate_made_before_a_lifting_rerun_is_not_reused(points):
         run(cfg, bag_id=BAG)
 
 
-@pytest.mark.parametrize("files", [{}, {"vlp32c": "/nowhere.yaml"}])
-def test_a_scanner_without_measured_noise_stops_the_run_at_once(files, monkeypatch):
+@pytest.mark.parametrize("path", [None, "/nowhere.yaml"])
+def test_a_run_without_measured_noise_stops_at_once(path, monkeypatch):
     _stage()
     cfg = ESTIMATED.model_copy(deep=True)
-    cfg.estimate.noise = {"vls128": NOISE_FILE, **files}
+    cfg.estimate.noise = path
     monkeypatch.setattr(pipeline, "load_bag", None)  # nothing is read before
-    with pytest.raises(noise.NoiseValuesError, match="vlp32c.*measure-noise"):
+    with pytest.raises(noise.NoiseValuesError, match="measure-noise"):
         run(cfg, bag_id=BAG)
     assert not refined_labels.exists(BAG)
 
@@ -1158,7 +1158,7 @@ def test_labels_made_with_other_noise_values_are_not_reused(tmp_path):
     mine = tmp_path / "mine.yaml"
     mine.write_text(Path(NOISE_FILE).read_text())
     run(cfg, bag_id=BAG)
-    cfg.estimate.noise = {"vlp32c": str(mine), "vls128": "elsewhere.yaml"}
+    cfg.estimate.noise = str(mine)
     run(cfg, bag_id=BAG)  # the same values under another name
     mine.write_text(mine.read_text().replace("returns_seen: 0.1", "returns_seen: 0.2"))
     with pytest.raises(OutdatedOutputsError, match="noise values"):
@@ -1190,7 +1190,7 @@ def test_measuring_leaves_out_every_instant_of_a_clip(tmp_path, monkeypatch):
 
     monkeypatch.setattr(noise, "measure", measure)
     pipeline.measure_noise(ESTIMATED, [BAG], out)
-    assert noise.load(out, "vlp32c") == noise.START
+    assert noise.load(out) == noise.START
     # The instant both clips see goes too.
     pipeline.measure_noise(ESTIMATED, [BAG], out, [(BAG, "0000")])
     assert frames == [[N], [N - 6]]

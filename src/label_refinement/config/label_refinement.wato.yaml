@@ -31,7 +31,7 @@ label_refinement:
 
   estimate:                      # in place of `parked` and `moving`: one estimate per track, from every measurement
     enabled: true
-    noise: {vlp32c: noise.vlp32c.yaml}  # by scanner, how far off each measurement is (measure-noise)
+    noise: noise.wato.yaml       # how far off each measurement is (measure-noise)
     classes: [car, truck, bus]
     outlines: true               # measure the masks' outlines too: whose error a disagreement is
     workers: null                # processes; null: half the cores

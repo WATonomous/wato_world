@@ -20,7 +20,7 @@
    estimate.enabled, vehicle tracks without a parked box are then estimated
    whole from the detector's boxes, the returns, the laser beams that pass over
    it (roof.py), the outlines of its masks (outlines.py) and the ground
-   (estimate.py), with the noise measured for its scanner (noise.py). Then SLF
+   (estimate.py), with the noise read from a file (noise.py). Then SLF
    (slf.py) fits the track's size to its views and points; where the fit
    passes its gates, the evaluated sizes and positions are written directly.
 Then every tracks.parquet row gets its instant's refined box in
@@ -772,7 +772,7 @@ def _recipe(
         inputs["calibration"] = made_from.calibration_id(bag_id, ["cameras"])
         inputs["frame_index"] = made_from.file_id(frame_index_path(bag_id, chunk_id))
     if noise_path is not None:
-        # Its content; its name and the other scanners' files change nothing.
+        # Its content; its name changes nothing.
         inputs["noise values"] = made_from.file_id(noise_path)
     return made_from.Recipe.of(
         cfg, inputs, ignore=("slf.device", "estimate.workers", "estimate.noise")
@@ -1013,9 +1013,8 @@ def run(
     chunk_ids = sorted({f.chunk_id for f in frames})
     noise_path = values = None
     if cfg.estimate.enabled and chunk_ids:
-        scanner = noise.scanner_of(bag_id, chunk_ids)
-        noise_path = noise.path_for(cfg.estimate.noise, scanner)
-        values = noise.load(noise_path, scanner)
+        noise_path = cfg.estimate.noise
+        values = noise.load(noise_path)
     finished = refined_labels.exists(bag_id) and not force
     made_from.settle(
         _COMPONENT,

@@ -138,11 +138,10 @@ class EstimateConfig(BaseModel):
     # the returns against (docs/label_refinement_measurements.md,
     # "Whole-track estimate").
     enabled: bool = False
-    # How far off each measurement is (noise.py), by scanner: the name
-    # lidar_preprocessing recorded (wato_common.sensor_model) to a file that
+    # How far off each measurement is (noise.py): a file that
     # `./watod run label_refinement measure-noise` wrote, relative to this
-    # config's directory. A recording of a scanner without one stops the run.
-    noise: dict[str, str] = Field(default_factory=dict)
+    # config's directory. Without one the run stops.
+    noise: Optional[str] = None
     classes: list[str] = Field(default_factory=lambda: ["car", "truck", "bus"])
     # Measure the outlines of the tracks' masks too (outlines.py). They say
     # whether the detector or the returns is wrong where the two disagree;
@@ -302,7 +301,6 @@ def load_config(path: str) -> ComponentConfig:
     section = data.get("label_refinement", data)
     cfg = ComponentConfig.model_validate(section)
     here = os.path.dirname(path)
-    cfg.estimate.noise = {
-        k: os.path.join(here, v) for k, v in cfg.estimate.noise.items()
-    }
+    if cfg.estimate.noise:
+        cfg.estimate.noise = os.path.join(here, cfg.estimate.noise)
     return cfg

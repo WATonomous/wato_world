@@ -172,8 +172,8 @@ once, everything that measured it.
   specifications), behind the front that most of the detector's boxes give, so
   a reversing car is right too.
 - **Noise** (`noise.py`): how far off each measurement is, and for how long.
-  It is measured once per scanner and read from a file, so a car gets the same
-  box whichever clips it is processed with (see "Noise files").
+  It is measured once and read from a file, so a car gets the same box
+  whichever clips it is processed with (see "Noise file").
 - **Who gets it.** A track with at least one detector box; without one there
   is no second source to weigh the returns against, and the steps above stay.
   Frames without returns, or without a detector box, are fine. Pedestrians and
@@ -192,12 +192,10 @@ cars"). It is off in the nuScenes profile, which runs no detector.
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.
 
-### Noise files
+### Noise file
 
-`estimate.noise` names one file per scanner (the name lidar_preprocessing
-recorded for the sweeps, `wato_common.sensor_model`). A recording of a scanner
-without one stops the run before anything is read, naming the command that makes
-it:
+`estimate.noise` names the file. Without it the run stops before anything is
+read, naming the command that makes one:
 
 ```bash
 ./watod run label_refinement measure-noise --bag <bag> --config <config> \
@@ -218,7 +216,14 @@ from which clips and how many tracks.
   the rear axle's slip, how fast the world sinks under a parked vehicle, and the
   chance that a beam hits.
 
-A clip whose tracks don't show every value gives no file.
+No file is written, and the values and recordings are named, when the tracks
+
+- don't show every value, or
+- can't say whose error a disagreement is: drawing the tracks again gives shares
+  over half of all there could be apart (95 % interval). Four VLS-128 clips stop
+  there, so WATO's one file, from the VLP-32C, serves both scanners
+  ([checked](../../docs/label_refinement_measurements.md), "One file for both
+  scanners").
 
 ## SLF: a shape fit per track
 

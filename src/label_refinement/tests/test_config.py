@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from wato_label_refinement import noise
 from wato_label_refinement.config import ComponentConfig, load_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
@@ -29,3 +30,9 @@ def test_slf_is_off_until_its_acceptance_test_ranks_true_boxes_first():
         assert not load_config(str(CONFIG_DIR / name)).slf.enabled
     on = ComponentConfig.model_validate({"slf": {"enabled": True}})
     assert on.slf.enabled and on.slf.classes
+
+
+def test_the_wato_profile_ships_its_noise():
+    noise.load(
+        load_config(str(CONFIG_DIR / "label_refinement.wato.yaml")).estimate.noise
+    )

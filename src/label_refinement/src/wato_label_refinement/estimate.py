@@ -77,8 +77,8 @@ Innovations are Student's t with NU degrees of freedom: a box that jumps onto
 a hedge or the next car is an outlier, not a pull.
 
 Nothing here is a tuned weight: noise.py measures every scale and
-correlation time once per scanner, from how the measurements disagree along
-recordings' own tracks.
+correlation time once, from how the measurements disagree along recordings' own
+tracks.
 """
 
 from __future__ import annotations
