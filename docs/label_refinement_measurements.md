@@ -939,8 +939,8 @@ The highest return lies below a roof by however far apart the beams are, and the
 detector's box is 6 cm too tall near by and 1 cm more every 13 m. Vehicles came
 out 10 cm too high in the middle. The beams that pass just over a vehicle and
 those that come back from it bracket its roof instead (`roof.py`), and the
-detector's top and bottom count less how far they sit from the bag's own roofs
-and ground, a straight line in range each.
+detector's top and bottom count less how far they sit from the roofs and the
+ground, a straight line in range each.
 
 Chunk 0005, noise measured on the chunk itself, against "Both together" above:
 
@@ -949,15 +949,12 @@ Chunk 0005, noise measured on the chunk itself, against "Both together" above:
 | height less the published one, median of 28 cars | +10.6 cm | -3.7 cm | -2.1 cm [-3.5, -0.1] |
 | mean error of a car's height, without sign | 10.3 cm | 5.5 cm | 3.7 cm |
 | cars whose height is off by over 10 cm | 15 | 4 | 2 |
-| average overlap (reference of "Both together") | 79.6 % | 82.0 % | 82.0 % |
-| over 0.7 | 89.8 % | 92.7 % | 92.4 % |
 | bottom from frame to frame, beyond 35 m, mean | 1.15 cm | 1.28 cm | 1.40 cm |
 | the same, nearer | 1.23 cm | 1.42 cm | 1.48 cm |
 
-Overlap is up by 2.4 points [+0.9, +3.9], moving cars' by as much [+0.8, +3.9],
-over 0.7 by 2.6 [-2.7, +7.9]; over 0.5 stays (98.2 to 98.1 %). Against the
-labels as drawn nothing is clear: average overlap 63.1 to 62.7 % [-2.0, +1.0],
-over 0.5 86.8 to 86.0 % [-3.5, +1.8].
+Against the labels as drawn nothing is clear: average overlap 63.1 to 62.7 %
+[-2.0, +1.0], over 0.5 86.8 to 86.0 % [-3.5, +1.8]. Against published sizes see
+"Shape and noise come from outside".
 
 **On road nobody measured vehicles still stand too high.** A top held in place
 moves the bottom instead where no ground says where that is. Four cars showed it
@@ -974,8 +971,7 @@ worse was asked beforehand without a size; the limit since is 5 mm.
 
 The chance that a beam comes back from below the roof is set, 0.9, as is that
 from above it, 0.002. The first between 0.7 and 0.97 moves the median height
-from -1.0 to -2.5 cm and the average overlap from 82.2 to 81.9 %; the second
-between 0.0005 and 0.01 moves neither (under a millimetre, 82.0 %).
+from -1.0 to -2.5 cm; the second between 0.0005 and 0.01 by under a millimetre.
 
 ### A parked vehicle's bottom follows the world (2026-12-31)
 
@@ -1063,8 +1059,8 @@ mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
 | mean height | +3.1 | -0.2 | **-0.2** | |
 | over 20 cm off in length, of 118 | 12 | 16 | **4** | |
 
-"Main" is the code before the roof came from the beams; the two after it have
-that and a parked vehicle's own bottoms. Against main the height is better by 2.1
+"Main" is the code before the rear axle, each measurement's own time and the roof
+from the beams; the two after it have those and a parked vehicle's own bottoms. Against main the height is better by 2.1
 cm [0.8, 3.4].
 
 - **The detector's excess is one constant for both scanners.** Asked of
