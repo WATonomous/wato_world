@@ -1161,14 +1161,20 @@ larger than with the noise of the run, and the interval leaves out zero.
 
 November recording (VLS-128), four clips, 161 vehicles, under the same file:
 
-| | noise of the run | noise from the file | + hidden ends |
+| | main | noise from the file | + hidden ends |
 |---|---|---|---|
-| over 0.8 m shorter than the detector has them | 25 | 14 | **6** |
-| of those with a detector box over 4.4 m, under 3.0 m | 5 | 1 | **0** |
-| car length, mean / median, m (detector 4.82) | 4.36 / 4.43 | 4.47 / 4.51 | 4.57 / 4.57 |
-| near end past the outermost return, spread of cars, 30-100 / 100-300 / over 300 returns, cm | 2.9 / 2.2 / 1.7 | 4.9 / 5.4 / 6.7 | 4.2 / 6.0 / 7.0 |
-| bottom against measured road, moving, mean size, cm | 6.6 | 6.3 | 6.3 |
+| over 0.8 m shorter than the detector has them | 20 | 14 | **6** |
+| of those with a detector box over 4.4 m, under 3.0 m | 3 | 1 | **0** |
+| car length, mean / median, m (detector 4.82) | 4.40 / 4.43 | 4.47 / 4.51 | 4.57 / 4.57 |
+| near end past the outermost return, spread of cars, 30-100 returns, cm | 13.1 | 4.9 | 4.2 |
+| the same, 100-300 returns | 10.3 | 5.4 | 6.0 |
+| the same, over 300 | 6.4 | 6.7 | 7.0 |
+| bottom against measured road, 67 moving, mean size, cm | 4.6 | 6.3 | 6.3 |
+| the same, 5 parked | 3.3 | 7.1 | 7.1 |
+| roofs over 10 cm under the highest hit | 5 | 1 | 1 |
 
+The seven cars listed in "One file for both scanners" come to 4.59, 4.66, 4.88,
+4.82, 4.28, 4.74 and 4.43 m: all longer than on main and with the file alone.
 Four of the six are two buses and two trucks. With the VLS-128's own values, the
 far side's error split evenly, the near ends of close cars spread by 2.6 cm
 instead of 7.0, but 10 vehicles stay short instead of 6.
