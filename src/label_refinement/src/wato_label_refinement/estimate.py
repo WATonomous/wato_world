@@ -172,12 +172,20 @@ class Outlines:
     dt: np.ndarray  # (V,) s, the image's time less the frame's (Track.t)
     origin: np.ndarray  # (V, 3)
     normals: np.ndarray  # (V, 2, 3)
+    # (V, 2) bool: something nearer covers the object there, so it reaches at
+    # least as far as the edge.
+    covered: np.ndarray
 
     @classmethod
     def none(cls) -> "Outlines":
         z = np.zeros(0)
         return cls(
-            z.astype(int), z.astype(int), z, np.zeros((0, 3)), np.zeros((0, 2, 3))
+            z.astype(int),
+            z.astype(int),
+            z,
+            np.zeros((0, 3)),
+            np.zeros((0, 2, 3)),
+            np.zeros((0, 2), bool),
         )
 
     def past(self, xyz, velocity, psi, size, corner_m=ROUNDED_M):
@@ -254,6 +262,9 @@ class Track:
     outlines: Outlines = field(default_factory=Outlines.none)
     roof: Roof = field(default_factory=Roof.none)
     still: bool = False  # parked: every frame has the one pose, but its bottom
+    # (N, 2) the way out of the end something nearer hides from the scanner, zero
+    # where none is (hidden.py).
+    hidden: Optional[np.ndarray] = None
 
     @property
     def range_m(self) -> np.ndarray:
@@ -266,6 +277,7 @@ class View:
     """What a whole solve takes as given, so its objective doesn't jump."""
 
     seen: np.ndarray  # (N, 4) facing()
+    bound: np.ndarray  # (N, 4) hidden_ends()
     driven_m: np.ndarray  # (N - 1,) from each frame to the next
     front: float  # 1 where the state's heading points forwards, -1 backwards
 
@@ -421,12 +433,25 @@ def facing(trk: Track, xyh: np.ndarray, size: np.ndarray) -> np.ndarray:
     )
 
 
+def hidden_ends(trk: Track, heading: np.ndarray, seen: np.ndarray) -> np.ndarray:
+    """(N, 4) bool, the FACES in front of the sensor that something nearer hides
+    (Track.hidden): the box reaches at least as far as the returns there, and
+    nothing says how much further. seen: facing()."""
+    out = np.zeros_like(seen)
+    if trk.hidden is not None:
+        way = trk.hidden[:, 0] * np.cos(heading) + trk.hidden[:, 1] * np.sin(heading)
+        out[:, :2] = seen[:, :2] & (np.outer(way, [1, -1]) > 0)
+    return out
+
+
 def view(trk: Track, xyh: np.ndarray, size: np.ndarray) -> View:
     # A state's heading is known modulo pi. The detector's boxes know their
     # front: over a track it is one side, whichever way the car drives.
     ahead = np.nansum(np.cos(trk.det[:, 3] - xyh[:, 2]))
+    seen = facing(trk, xyh, size)
     return View(
-        facing(trk, xyh, size),
+        seen,
+        hidden_ends(trk, xyh[:, 2], seen),
         np.hypot(*np.diff(xyh[:, :2], axis=0).T),
         -1.0 if ahead < 0 else 1.0,
     )
@@ -461,14 +486,20 @@ def residuals(
                 per = noise.sigma[hidden] / noise.returns_scale(
                     hidden, trk.n_returns[k]
                 )
-            for q, (g, m) in enumerate((("seen", seen[k, f]), (hidden, ~seen[k, f]))):
+            kinds = [("seen", seen[k, f]), (hidden, ~seen[k, f])]
+            if source == _RETURNS:  # a bound asks nothing of a box that reaches it
+                bound = view.bound[k, f]
+                kinds = [("seen", seen[k, f] & ~bound), kinds[1], ("seen", bound)]
+            for q, (g, m) in enumerate(kinds):
                 by = (
                     per[m]
-                    if q
+                    if q == 1
                     else noise.sigma["seen"] / noise.returns_seen
                     if source == _RETURNS
                     else 1.0
                 )
+                if q == 2:
+                    by = by * (r[m] > 0)
                 out.add(
                     g,
                     k[m],
@@ -481,7 +512,7 @@ def residuals(
                         (0, _VY): by * sign * d[1][m] * dt[m, f],
                         j: -by * s[j] / 2,
                     },
-                    16 * source + 8 * q + f,
+                    40 + f if q == 2 else 16 * source + 8 * q + f,
                 )
 
     def bottom(source, k, z):
@@ -561,14 +592,32 @@ def residuals(
         }
         for camera in np.unique(o.camera):
             m = o.camera == camera
+            free = m & ~o.covered.any(1)
             for g, w in (("width", (1.0, 1.0)), ("bearing", (-0.5, 0.5))):
                 out.add(
                     g,
-                    k[m],
-                    h[m] @ w,
-                    {col: v[m] @ w for col, v in slope.items()},
+                    k[free],
+                    h[free] @ w,
+                    {col: v[free] @ w for col, v in slope.items()},
                     64 + int(camera),
                 )
+            # With one end covered, an outline has one edge and a bound. An edge
+            # is off by the bearing and half the width.
+            by = noise.sigma["bearing"] / np.hypot(
+                noise.sigma["bearing"], noise.sigma["width"] / 2
+            )
+            for e in (0, 1):
+                for own, short in ((~o.covered[:, e], False), (o.covered[:, e], True)):
+                    one = m & o.covered.any(1) & own
+                    # A bound asks nothing of a box that reaches it.
+                    on = by * (h[one, e] < 0 if short else np.ones(one.sum()))
+                    out.add(
+                        "bearing",
+                        k[one],
+                        on * h[one, e],
+                        {col: on * v[one, e] for col, v in slope.items()},
+                        128 + 4 * int(camera) + 2 * e + short,
+                    )
 
     k = np.arange(n - 1)
     dt = np.diff(trk.t)

@@ -40,7 +40,8 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Iterable, Optional
+from types import MappingProxyType
+from typing import Iterable, Mapping, Optional, Union
 
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
@@ -64,6 +65,7 @@ from wato_common.artifacts import (
     tracks,
 )
 from wato_common.artifacts.calibration import Calibration
+from wato_common.artifacts.detector_box import DetectorBox
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.refined_labels import (
@@ -80,7 +82,7 @@ from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
 from wato_common.schemas import Box3D
 from wato_common.sweep_times import SweepTimes
 from wato_common.tracking import bev_corners, points_in_box, wrap_heading_half_pi
-from wato_label_refinement import estimate, noise, outlines, refine, roof, views
+from wato_label_refinement import estimate, hidden, noise, outlines, refine, roof, views
 from wato_label_refinement.config import ComponentConfig
 
 log = logging.getLogger(__name__)
@@ -101,9 +103,12 @@ class Returns:
     hull: np.ndarray
     n: int
     t: float  # their mean time, s less the frame's stamp
+    hidden: Optional[np.ndarray] = None  # hidden.hidden_end()
 
     @classmethod
-    def of(cls, xyz: np.ndarray, t: np.ndarray) -> "Returns":
+    def of(
+        cls, xyz: np.ndarray, t: np.ndarray, hidden: Optional[np.ndarray] = None
+    ) -> "Returns":
         xyt = np.column_stack([xyz[:, :2], t])
         mean = float(t.mean())
         if len(xyt) > 4:
@@ -113,10 +118,10 @@ class Returns:
                 xyt = xyt[ConvexHull(unit).vertices]
             except QhullError:  # in one plane
                 pass
-        return cls(xyt, len(xyz), mean)
+        return cls(xyt, len(xyz), mean, hidden)
 
 
-def _box(f: TrackFrame) -> Box3D:
+def _box(f: Union[TrackFrame, DetectorBox]) -> Box3D:
     return Box3D(cx=f.cx, cy=f.cy, cz=f.cz, w=f.w, l=f.l, h=f.h, heading=f.heading)
 
 
@@ -153,6 +158,7 @@ def gather(
     untrusted: Optional[set[tuple[str, int]]] = None,
     parked_points: str = "lifted",
     measured: Optional[dict[str, str]] = None,
+    seen: Mapping[tuple[str, int], list[outlines.Outline]] = MappingProxyType({}),
 ) -> tuple[
     dict[tuple[str, int], int],
     dict[str, np.ndarray],
@@ -160,6 +166,7 @@ def gather(
     dict[tuple[str, int], Returns],
     dict[tuple[str, int], float],
     dict[tuple[str, int], list[roof.Beams]],
+    dict[tuple[str, int], list[outlines.Outline]],
 ]:
     """For the chunk's frames: (points per (track, sweep_id) box, each `parked`
     track's points inside each of its frames' boxes but the `untrusted` (track,
@@ -167,7 +174,8 @@ def gather(
     (track, sweep_id) in keep_points the returns on its observed box grown by
     point_margin_m, each `measured` track's (its class by id) Returns per frame
     with any, when the laser passed the middle of each of its boxes, s less the
-    frame's stamp, and the beams of each sweep that go near it). parked_points
+    frame's stamp, the beams of each sweep that go near it, and its outlines
+    `seen` with what each sweep has beside them). parked_points
     (config parked.points) "lifted" pools only the returns the frame's lifted
     instance claims, "region" every non-ground return. A return another track's
     masks claim in the same frame is in no pool and no Returns, nor is one that
@@ -195,6 +203,7 @@ def gather(
     returns: dict[tuple[str, int], Returns] = {}
     passed: dict[tuple[str, int], float] = {}
     beams: dict[tuple[str, int], list[roof.Beams]] = defaultdict(list)
+    looked: dict[tuple[str, int], list[outlines.Outline]] = {}
     times = SweepTimes.load(bag_id, chunk_id) if measured else None
     for sid, tfs in at_sweep.items():
         frame = frame_of.get(sid)
@@ -262,12 +271,46 @@ def gather(
             on = points_in_box(xyz, _box(f), _COUNT_MARGIN_M)
             counts[(f.track_id, sid)] = int(on.sum())
             if measured and f.track_id in measured:
+                if (f.track_id, sid) in seen:
+                    looked[(f.track_id, sid)] = [
+                        replace(
+                            o,
+                            beside=tuple(
+                                outlines.beside(
+                                    o,
+                                    xyz[first : first + up.size][
+                                        ~on[first : first + up.size]
+                                    ],
+                                    _box(f),
+                                    times.sensor(s),
+                                )
+                                for s, _, up, first, _ in whole
+                            ),
+                        )
+                        for o in seen[(f.track_id, sid)]
+                    ]
+                # The fused box may be fit to the returns, and end where they do.
+                whose = _box(f.detector or f)
+                its = points_in_box(xyz, whose, _COUNT_MARGIN_M)
+                behind = hidden.hidden_end(
+                    whose,
+                    [
+                        hidden.beams_to_end(
+                            xyz[first : first + up.size],
+                            w.origin,
+                            its[first : first + up.size],
+                            whose,
+                            times.sensor(s),
+                        )
+                        for s, w, up, first, _ in whole
+                    ],
+                )
                 on &= claimed <= own[f.track_id]
                 if f.track_id in parked:
                     on &= ~moving
                 if on.any():
                     returns[(f.track_id, sid)] = Returns.of(
-                        xyz[on], np.concatenate(fired)[on]
+                        xyz[on], np.concatenate(fired)[on], behind
                     )
                 for s, w, up, first, t in whole:
                     hit = np.zeros(w.n_points, bool)
@@ -296,7 +339,7 @@ def gather(
         tid: refine.one_per_voxel(np.concatenate(p), voxel_m)
         for tid, p in parts.items()
     }
-    return counts, accumulated, kept, returns, passed, beams
+    return counts, accumulated, kept, returns, passed, beams, looked
 
 
 def _same_way(rays: np.ndarray, at: np.ndarray) -> list[int]:
@@ -393,6 +436,7 @@ def measurements(
     over = []
     n_returns = np.zeros(n)
     hulls: list[Optional[np.ndarray]] = [None] * n
+    behind = np.zeros((n, 2))
     for i, f in enumerate(frames):
         d = f.detector
         if trusted[i] and d is not None:
@@ -410,6 +454,8 @@ def measurements(
         if trusted[i] and r is not None and r.n >= 3:
             hulls[i] = r.hull - [*origin[:2], 0.0]
             n_returns[i], lag[i] = r.n, r.t
+            if r.hidden is not None:
+                behind[i] = r.hidden
         ground, b = grounds[f.chunk_id], p3.boxes[i]
         if trusted[i]:
             for part in beams.get(key, ()):
@@ -417,6 +463,13 @@ def measurements(
                 over.append((np.full(len(z), i), z - origin[2], hit, blur))
         if ground is not None and ground.measured_under(bev_corners(b)):
             ground_z[i] = ground.height_at(np.array([[b.cx, b.cy]]))[0] - origin[2]
+    covered = np.zeros((len(seen), 2), bool)
+    for j, (k, o) in enumerate(seen):
+        f = frames[k]
+        r = returns.get((f.track_id, f.chunk_id, f.sweep_id))
+        if r is not None:
+            v = np.zeros(2) if still else p3.velocity[k]
+            covered[j] = outlines.covered(o, r.hull, _box(f), v)
     if still:  # nothing moves it to another time
         lag[:] = 0
     t = estimate.frame_times(stamps + lag, stamps)
@@ -443,6 +496,7 @@ def measurements(
                 ),
                 origin=np.array([o.origin for _, o in seen]) - origin,
                 normals=np.array([o.normals for _, o in seen]),
+                covered=covered,
             )
             if seen
             else estimate.Outlines.none()
@@ -453,6 +507,7 @@ def measurements(
             else estimate.Roof.none()
         ),
         still=still,
+        hidden=behind,
     )
     return trk, origin
 
@@ -470,34 +525,48 @@ def _pool(workers: Optional[int]):
         yield pool.map
 
 
-def problems(b: "Bag", map_) -> list[tuple]:
+def _estimable(
+    line: dict[str, list[TrackFrame]], estimated: set[str], trusted: dict
+) -> dict[str, list[TrackFrame]]:
+    """The tracks estimate.py takes. A track without a detector box isn't one: the
+    returns alone are what Phase 3 is made from, nothing says how far off they
+    are, and estimating from them came out worse
+    (docs/label_refinement_measurements.md, "Whole-track estimate")."""
+    return {
+        t: fs
+        for t, fs in line.items()
+        if t in estimated
+        and any(ok and f.detector is not None for f, ok in zip(fs, trusted[t]))
+    }
+
+
+def _find_outlines(
+    bag_id: str, lines: dict[str, list[TrackFrame]], chunks, calib, workers
+) -> dict[tuple[str, str, int], list[outlines.Outline]]:
+    """The tracks' outlines, by (track, chunk, sweep)."""
+    t0 = time.monotonic()
+    with _pool(workers) as map_:
+        found = outlines.find(bag_id, lines, chunks, calib, partial(map_, chunksize=8))
+    log.info(
+        "%d outlines of %d tracks, %.0f s",
+        sum(map(len, found.values())),
+        len(found),
+        time.monotonic() - t0,
+    )
+    out = defaultdict(list)
+    for tid, seen in found.items():
+        for k, o in seen:
+            f = lines[tid][k]
+            out[(tid, f.chunk_id, f.sweep_id)].append(o)
+    return dict(out)
+
+
+def problems(b: "Bag") -> list[tuple]:
     """(track, the origin its positions are relative to, (its measurements,
     where its estimate starts, its size there)) of every track to estimate,
-    starting from its Phase 3 boxes.
-    A track without a detector box isn't estimated: the returns alone are what
-    Phase 3 is made from, nothing says how far off they are, and estimating from
-    them came out worse (docs/label_refinement_measurements.md, "Whole-track
-    estimate")."""
-    lines = {
-        t: fs
-        for t, fs in b.line.items()
-        if t in b.estimated
-        and any(ok and f.detector is not None for f, ok in zip(fs, b.trusted[t]))
-    }
-    t0 = time.monotonic()
-    seen = {}
-    if b.outlined and lines:
-        seen = outlines.find(
-            b.bag_id, lines, b.chunks, b.calib, partial(map_, chunksize=8)
-        )
-        log.info(
-            "%d outlines of %d tracks, %.0f s",
-            sum(map(len, seen.values())),
-            len(seen),
-            time.monotonic() - t0,
-        )
+    starting from its Phase 3 boxes."""
     out = []
-    for tid, fs in lines.items():
+    for tid, fs in _estimable(b.line, b.estimated, b.trusted).items():
         still = tid in b.parked
         trk, origin = measurements(
             fs,
@@ -508,7 +577,11 @@ def problems(b: "Bag", map_) -> list[tuple]:
             b.beams,
             b.grounds,
             b.trusted[tid],
-            seen.get(tid, []),
+            [
+                (k, o)
+                for k, f in enumerate(fs)
+                for o in b.outlines.get((tid, f.chunk_id, f.sweep_id), ())
+            ],
             still,
         )
         bs = b.boxes[tid].boxes
@@ -532,9 +605,9 @@ def _settle(args) -> estimate.Solution:
 def estimate_tracks(b: "Bag", values: estimate.Noise) -> dict[str, Phase3]:
     """Each estimated track's boxes as estimate.py's one estimate from all of
     its measurements."""
+    todo = problems(b)
+    t0 = time.monotonic()
     with _pool(b.cfg.estimate.workers) as map_:
-        todo = problems(b, map_)
-        t0 = time.monotonic()
         sols = list(map_(_settle, [(*p, values) for _, _, p in todo]))
     log.info(
         "whole-track estimates: %d tracks, %d without convergence, %.0f s",
@@ -845,7 +918,6 @@ class Bag:
     parked: set[str]
     estimated: set[str]  # of the classes estimate.py takes
     trusted: dict[str, np.ndarray]  # trusted_frames() of each line
-    outlined: bool  # whether their masks' outlines are measured
     chunks: dict[str, views.Chunk]  # empty where no mask is read
     calib: Optional[Calibration]
     selected: dict[str, list[views.View]]  # SLF's views
@@ -853,6 +925,8 @@ class Bag:
     returns: dict[tuple[str, str, int], Returns]
     passed: dict[tuple[str, str, int], float]
     beams: dict[tuple[str, str, int], list[roof.Beams]]
+    outlined: bool  # whether their masks' outlines are measured
+    outlines: dict[tuple[str, str, int], list[outlines.Outline]]
     grounds: dict[str, Optional[GroundGrid]]
     boxes: dict[str, Phase3]
 
@@ -935,8 +1009,13 @@ def load_bag(
     returns: dict[tuple[str, str, int], Returns] = {}
     passed: dict[tuple[str, str, int], float] = {}
     beams: dict[tuple[str, str, int], list[roof.Beams]] = {}
+    edges: dict[tuple[str, str, int], list[outlines.Outline]] = {}
+    if outlined:
+        some = _estimable(line, estimated, trusted)
+        edges = _find_outlines(bag_id, some, chunks, calib, cfg.estimate.workers)
+    looked: dict[tuple[str, str, int], list[outlines.Outline]] = {}
     for cid in chunk_ids:
-        c, acc, pts, seen, when, fired = gather(
+        c, acc, pts, seen, when, fired, beside = gather(
             bag_id,
             cid,
             [f for fs in line.values() for f in fs if f.chunk_id == cid],
@@ -949,7 +1028,9 @@ def load_bag(
             {(tid, sid) for tid, ch, sid in untrusted if ch == cid},
             cfg.parked.points,
             {t: summary_of[t].cls for t in estimated},
+            {(tid, sid): o for (tid, ch, sid), o in edges.items() if ch == cid},
         )
+        looked.update({(tid, cid, sid): o for (tid, sid), o in beside.items()})
         returns.update({(tid, cid, sid): r for (tid, sid), r in seen.items()})
         passed.update({(tid, cid, sid): t for (tid, sid), t in when.items()})
         beams.update({(tid, cid, sid): b for (tid, sid), b in fired.items()})
@@ -982,7 +1063,6 @@ def load_bag(
         parked,
         estimated,
         trusted,
-        outlined,
         chunks,
         calib,
         selected,
@@ -990,6 +1070,8 @@ def load_bag(
         returns,
         passed,
         beams,
+        outlined,
+        looked,
         grounds,
         p3,
     )
@@ -1160,7 +1242,7 @@ def measure_noise(
         found = [
             p
             for bag_id, frames, summaries in todo
-            for _, _, p in problems(load_bag(cfg, bag_id, frames, summaries), map_)
+            for _, _, p in problems(load_bag(cfg, bag_id, frames, summaries))
         ]
         try:
             values, _ = noise.measure(found, map_=map_)

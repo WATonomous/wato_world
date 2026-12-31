@@ -1086,7 +1086,7 @@ def test_returns_are_timed_when_they_were_fired():
     for sid in range(N):
         xyz = np.concatenate([_parked_face(sid), _mover_face(sid)])
         _stage_raw(CHUNK, sid, _t(sid), xyz, np.repeat([-0.01, -0.04], 60))
-    _, _, _, seen, passed, beams = gather(
+    _, _, _, seen, passed, beams, _ = gather(
         BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1": "car"}
     )
     assert len(seen) == N
@@ -1160,7 +1160,7 @@ def test_labels_made_with_other_noise_values_are_not_reused(tmp_path):
     run(cfg, bag_id=BAG)
     cfg.estimate.noise = str(mine)
     run(cfg, bag_id=BAG)  # the same values under another name
-    mine.write_text(mine.read_text().replace("returns_seen: 0.1", "returns_seen: 0.2"))
+    mine.write_text(mine.read_text().replace("returns_seen: 0.", "returns_seen: 1."))
     with pytest.raises(OutdatedOutputsError, match="noise values"):
         run(cfg, bag_id=BAG)
 

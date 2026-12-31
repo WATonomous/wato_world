@@ -13,6 +13,8 @@ from wato_common.artifacts.frame_index import CameraFrame, FrameIndex
 from wato_common.artifacts.masklets import MaskletIndex, MaskletRecord, write_mask
 from wato_common.artifacts.tracks import TrackFrame
 from wato_common.geometry import CameraModel
+from wato_common.schemas import Box3D
+from wato_common.sensor_model import get_sensor_model
 from wato_label_refinement import estimate, noise, outlines
 from wato_label_refinement.views import Chunk
 
@@ -77,7 +79,12 @@ def test_a_box_touches_the_planes_of_the_columns_it_projects_to():
     past = ((corners - ORIGIN) @ n.T).max(0)
     np.testing.assert_allclose(past, 0, atol=1e-9)  # every corner within
     o = estimate.Outlines(
-        np.zeros(1, int), np.zeros(1, int), np.zeros(1), ORIGIN[None], n[None]
+        np.zeros(1, int),
+        np.zeros(1, int),
+        np.zeros(1),
+        ORIGIN[None],
+        n[None],
+        np.zeros((1, 2), bool),
     )
     long = SIZE + [estimate.BOWED_M, 0, 0]
     h, _, _ = o.past(at[None], np.zeros((1, 2)), np.array([psi]), long, 0.0)
@@ -143,6 +150,7 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
             np.zeros(n),
             np.tile(ORIGIN, (n, 1)),
             np.array(normals),
+            np.zeros((n, 2), bool),
         ),
     )
     return trk, truth
@@ -154,7 +162,10 @@ def _widths(trk, truth):
 
 def test_the_jacobian_covers_the_outlines():
     trk, truth = _car(n=6)
-    trk = replace(trk, outlines=replace(trk.outlines, dt=np.full(6, 0.03)))
+    covered = np.array([[0, 0], [1, 0], [0, 1], [1, 1], [0, 0], [1, 0]], bool)
+    trk = replace(
+        trk, outlines=replace(trk.outlines, dt=np.full(6, 0.03), covered=covered)
+    )
     trk.outlines.normals[:, :, 2] = [0.05, -0.04]
     start = noise.START
     y = np.column_stack([truth + [0.3, 0.2, 0.1, 0.1], np.full((6, 2), 3.0)])
@@ -165,7 +176,8 @@ def test_the_jacobian_covers_the_outlines():
     def r(v):
         return estimate.residuals(trk, v[:-3].reshape(-1, 6), v[-3:], at, start)
 
-    assert (r(v).group == estimate.GROUPS.index("width")).sum() == 6
+    # An outline with a covered end has no width, only its two edges.
+    assert (r(v).group == estimate.GROUPS.index("width")).sum() == 2
     d = np.random.default_rng(0).normal(size=v.size)
     got = (r(v + 1e-6 * d).r - r(v - 1e-6 * d).r) / 2e-6
     np.testing.assert_allclose(r(v).J.toarray() @ d, got, atol=1e-5)
@@ -270,6 +282,103 @@ def test_without_outlines_a_disagreement_is_split_evenly():
     assert {"width", "bearing"} <= set(unseen)
     with pytest.raises(noise.TooFewTracksError, match="width, bearing"):
         noise.measure(tracks)
+
+
+def _length(trk, truth, covered):
+    # The outlines lead: the detector and the returns are far less sure.
+    dull = {g: 0.4 for g in ("seen", "end", "side")}
+    sharp = replace(
+        noise.START,
+        sigma={**noise.START.sigma, **dull, "width": 0.05, "bearing": 0.05},
+        returns_seen=0.4,
+    )
+    trk = replace(trk, outlines=replace(trk.outlines, covered=covered))
+    return estimate.solve(trk, truth, SIZE, sharp).size[0]
+
+
+def _cut(trk, edges, by):
+    """The outlines with these edges `by` metres further in (out: below 0)."""
+    normals = trk.outlines.normals.copy()
+    for e in edges:
+        a = (by if e else -by) / 18
+        c, s = np.cos(a), np.sin(a)
+        normals[:, e, :2] = normals[:, e, :2] @ np.array([[c, s], [-s, c]])
+    return replace(trk, outlines=replace(trk.outlines, normals=normals))
+
+
+@pytest.mark.parametrize("edges", [(0,), (1,), (0, 1)])
+def test_a_covered_end_shortens_nothing_and_a_free_one_does(edges):
+    whole, truth = _car(turning=False)
+    n = len(truth)
+    none, covered = np.zeros((n, 2), bool), np.zeros((n, 2), bool)
+    covered[:, list(edges)] = True
+    right = _length(whole, truth, none)
+    # Something stands before 0.8 m of the car.
+    trk = _cut(whole, edges, 0.8)
+    assert _length(trk, truth, none) < right - 0.15
+    assert _length(trk, truth, covered) > right - 0.05
+
+
+def test_an_outline_covered_at_both_ends_still_says_at_least_this_wide():
+    whole, truth = _car(turning=False)
+    both = np.ones((len(truth), 2), bool)
+    right = _length(whole, truth, ~both)
+    assert _length(_cut(whole, (0, 1), -0.8), truth, both) > right + 0.15
+
+
+def test_only_returns_nearer_than_the_vehicle_cover_its_end():
+    """A pole a metre before a car's left end; a wall ten behind it."""
+    scanner = get_sensor_model("vlp32c")
+    at, psi = np.array([0.0, 20.0, 0.8]), 0.0  # side-on, 20 m ahead of the camera
+    normals = _outline(at, psi, SIZE)
+    o = outlines.Outline("CAM", 0.0, ORIGIN, normals)
+    box = Box3D(cx=0.0, cy=20.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
+    x = np.linspace(-2.25, 2.25, 60)
+    own = np.column_stack([x, np.full(60, 19.05), np.zeros(60)])
+
+    def beyond(range_m, z, step=0.5):
+        """Eight returns `step` azimuth steps outside the left edge."""
+        way = np.array([normals[0, 1], -normals[0, 0]])
+        way *= np.sign(way[1])
+        way = way + np.radians(scanner.azimuth_res_deg) * step * normals[0, :2]
+        return np.column_stack([np.tile(ORIGIN[:2] + range_m * way, (8, 1)), z])
+
+    def covered(*returns):
+        seen = outlines.beside(o, np.concatenate(returns), box, scanner)
+        looked = replace(o, beside=(seen,))
+        return outlines.covered(looked, own, box, np.zeros(2)).tolist()
+
+    low = np.linspace(0.3, 1.3, 8)
+    pole, wall = beyond(18.0, low), beyond(30.0, np.linspace(0.0, 1.0, 8))
+    assert covered(pole) == [True, False]
+    assert covered(wall) == [False, False]
+    assert covered(pole, wall) == [True, False]  # it hides half of what is there
+    assert covered(pole[:2], wall) == [False, False]
+    assert covered(beyond(18.0, low, step=1.5)) == [False, False]  # well beside it
+    assert covered(beyond(18.0, low + 3)) == [False, False]  # over its roof
+    assert not outlines.covered(o, own, box, np.zeros(2)).any()  # nobody looked
+
+
+def test_the_vehicles_own_returns_are_moved_to_the_images_time():
+    scanner = get_sensor_model("vlp32c")
+    own = np.array([[-2.0, 19.05, -0.05], [2.0, 19.05, -0.05]])
+    normals = _outline(np.array([0.0, 20.0, 0.8]), 0.0, SIZE)
+    box = Box3D(cx=0.0, cy=20.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
+    beside = outlines.Beside(
+        np.array([0]), np.array([19.0]), np.array([-0.03]), scanner
+    )
+    o = outlines.Outline("CAM", 0.05, ORIGIN, normals, (beside,))
+    # 1 m further away by the time of the image: the return is before it.
+    assert outlines.covered(o, own, box, np.array([0.0, 10.0]))[0]
+    assert not outlines.covered(o, own, box, np.array([0.0, -10.0]))[0]
+
+
+def test_an_image_with_a_covered_end_is_in_no_noise():
+    trk, truth = _car()
+    covered = np.zeros((len(truth), 2), bool)
+    covered[:10, 0] = True
+    got = _widths(replace(trk, outlines=replace(trk.outlines, covered=covered)), truth)
+    assert len(got.t) == len(truth) - 10
 
 
 def test_find_reads_a_tracks_outlines_from_its_masks(tmp_path, monkeypatch):

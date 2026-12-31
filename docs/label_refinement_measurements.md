@@ -1117,6 +1117,52 @@ cm [0.8, 3.4].
   0.8 m shorter than the detector has them (13 on main), and the cars of known
   size, all clearly visible, don't show it.
 
+### Hidden ends are bounds (2026-12-31)
+
+An outline or the returns that stop at a parked car, a hedge or a post in front
+were taken for the vehicle's end. They now say only that it reaches at least that
+far, and its noise file is measured without them.
+
+July recording, ten clips (the labelled chunk left out), 244 vehicles, no labels:
+
+| | noise of the run | noise from the file | + hidden ends |
+|---|---|---|---|
+| over 0.8 m shorter than the detector has them | 10 | 12 | **3** |
+| near end past the outermost return, 30-100 returns, mean and spread of cars, cm | 9.7, 4.2 | 8.3, 4.6 | 9.0, 4.6 |
+| the same, 100-300 returns | 6.5, 4.2 | 5.8, 4.6 | 5.8, 4.7 |
+| the same, over 300 | 5.3, 4.9 | 5.2, 5.0 | 5.2, 5.0 |
+| side past the outermost return, over 300, mean | 1.3 | -1.8 | -2.6 |
+| bottom against measured road, moving, mean size | 4.9 | 5.0 | 5.0 |
+| roofs over 10 cm under the highest hit | 2 | 2 | 2 |
+
+The 116 cars of known size are clearly visible ones, so little should change for
+them. Mean error, 98.3 % intervals over cars, cm:
+
+| | noise from the file | + hidden ends | change |
+|---|---|---|---|
+| length | 6.0 | 5.6 [4.5, 7.0] | -0.4 [-1.1, +0.1] |
+| width | 3.3 | 3.1 [2.7, 3.6] | -0.2 [-0.3, 0.0] |
+| height | 4.3 | 4.3 [3.5, 5.1] | 0.0 |
+| mean length less published | -1.7 | -0.9 | |
+| over 20 cm off in length, of 118 | 4 | 3 | |
+
+One mark set beforehand is missed by the letter: the height's error is 0.1 cm
+larger than with the noise of the run, and the interval leaves out zero.
+
+November recording (VLS-128), four clips, 161 vehicles, under the same file:
+
+| | noise of the run | noise from the file | + hidden ends |
+|---|---|---|---|
+| over 0.8 m shorter than the detector has them | 25 | 14 | **6** |
+| of those with a detector box over 4.4 m, under 3.0 m | 5 | 1 | **0** |
+| car length, mean / median, m (detector 4.82) | 4.36 / 4.43 | 4.47 / 4.51 | 4.57 / 4.57 |
+| near end past the outermost return, spread of cars, 30-100 / 100-300 / over 300 returns, cm | 2.9 / 2.2 / 1.7 | 4.9 / 5.4 / 6.7 | 4.2 / 6.0 / 7.0 |
+| bottom against measured road, moving, mean size, cm | 6.6 | 6.3 | 6.3 |
+
+Four of the six are two buses and two trucks. With the VLS-128's own values, the
+far side's error split evenly, the near ends of close cars spread by 2.6 cm
+instead of 7.0, but 10 vehicles stay short instead of 6.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

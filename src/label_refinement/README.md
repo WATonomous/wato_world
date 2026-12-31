@@ -132,6 +132,12 @@ once, everything that measured it.
   top is, not how high the vehicle is: with a wrong bottom under it, the bottom
   moves. The detector's top counts less how far it sits above the roofs, a
   straight line in range, so it decides only for a vehicle no beam passed over.
+- **What something nearer hides** is a bound, not an end: the vehicle reaches at
+  least that far. An outline's edge is covered where at least half of the returns
+  just beyond it, at the vehicle's heights, are nearer than its own
+  (`outlines.covered`); its other edge still counts. The end facing the scanner is
+  hidden where at least half of the beams on their way to it stopped before it
+  (`hidden.py`). The noise isn't measured on either.
 - **Parked.** A track tracking calls parked is the same estimate with one place,
   heading and size for every frame and no motion. As the ego passes, the returns
   show one side and then another; that drift is each face's own error, not a
