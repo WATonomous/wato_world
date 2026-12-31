@@ -146,8 +146,9 @@ once, everything that measured it.
   moving a parked track's: a cyclist riding past stretched a parked car's box
   by 1.9 m on a synthetic scene.
 - **Bottoms.** The ground measured under the box, and the detector's bottom less
-  how far that sits above such ground, a straight line in range. The observed box's own bottom isn't asked: over measured ground it was
-  set on it, and elsewhere its lowest return is only somewhere above.
+  how far that sits above such ground, a straight line in range. The observed
+  box's own bottom isn't asked: over measured ground it was set on it, and
+  elsewhere its lowest return is only somewhere above.
 - **Path.** Constant velocity with a white-noise acceleration, velocity along
   the heading, one size with a weak pull to the class's mean. It starts from
   the steps above, which also give the front.
