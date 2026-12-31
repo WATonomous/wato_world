@@ -1109,6 +1109,9 @@ cm [0.8, 3.4].
   values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
   VLP-32C's by 9 to 11, so with July's values the box holds less tightly to them.
   A vehicle half a metre to two metres short is the larger error.
+  A file of its own needs more VLS-128 recordings than these four clips. It would
+  gain the near ends of close cars (over 300 returns), which spread by 2.9 cm with
+  the own values and by 6.7 cm with July's.
 - **Partly hidden cars can come out short.** An outline or the returns that stop
   at what stands in front are taken for the car's end. 12 of 244 vehicles are over
   0.8 m shorter than the detector has them (13 on main), and the cars of known
