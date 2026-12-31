@@ -46,15 +46,16 @@ whose error scale (Noise) they share:
                  a turn, by its distance from the axle times the turn rate
                  (Granstrom, Baum & Reuter 2017). Not for a person
   turn, climb    random walks of the heading and the bottom
+  sink           the same of a parked vehicle's bottom: the world's own drift
   size           log size about the class mean
 
 A parked track is the same estimate with one place, heading and size for every
 frame (Track.still) and no motion to explain: each frame measures the one box
 from where the car passed it, and a visible side's drift is what a returns'
-error is, not a path. Only its bottom is each frame's own and climbs like any
-other's. The car stands still but the world doesn't: poses that sink 1 m while
-it is passed put its roof at every height in between, and beams that go over it
-late would cut off the top it showed early.
+error is, not a path. Only its bottom is each frame's own (`sink`). The car
+stands still but the world doesn't: poses that sink 1 m while it is passed put
+its roof at every height in between, and beams that go over it late would cut
+off the top it showed early.
 
 A source's errors persist: a detector that puts a car 0.3 m too far back does
 so again 50 ms later, so N frames are not N looks. Each source's error on each
@@ -95,7 +96,7 @@ _K = 6
 _DETECTOR, _RETURNS, _GROUND = range(3)
 
 MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
-MODEL = ("acc", "slip", "turn", "climb", "size")
+MODEL = ("acc", "slip", "turn", "climb", "sink", "size")
 ROOF = "roof"
 GROUPS = (*MEASURED, *MODEL, ROOF)
 # From a car's middle back to its rear axle, of its length: the median of 1,258
@@ -106,6 +107,10 @@ REAR_AXLE = 0.284
 # How fast the rear axle goes sideways (m/s): its tires' own slip. Tracks don't
 # show it; from 0.02 to 0.1 it moves their boxes by millimetres.
 SLIP = 0.05
+# How fast the world sinks or rises under a parked vehicle (m/s^0.5): the most
+# that standing things nearer than 20 m do on the July and November WATO clips
+# (docs/label_refinement_measurements.md, "A parked vehicle's bottom").
+SINK = 0.04
 # The chance that a beam comes back from the vehicle, below its roof and above
 # it. Below, windows let some through; above, a rail or an antenna stops a few.
 # From 0.7 to 0.97 the heights move by 1.4 cm, from 0.0005 to 0.01 by under a
@@ -116,8 +121,8 @@ HIT_BELOW, HIT_ABOVE = 0.9, 0.002
 @dataclass(frozen=True)
 class Noise:
     """sigma: each group's scale, in its residual's unit (m, rad; acc in
-    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, given: SLIP;
-    size in log).
+    m/s^1.5, turn in rad/s^0.5, climb and sink in m/s^0.5, slip in m/s, size
+    in log; slip and sink are given: SLIP, SINK).
     memory_s: the time constant a measured group's error decays with."""
 
     sigma: dict[str, float]
@@ -562,7 +567,7 @@ def residuals(
         step = (Y[1:, p] - Y[:-1, p]) / root
         out.add(group, k, step, {(1, p): 1 / root, (0, p): -1 / root})
 
-    walk("climb", _Z)
+    walk("sink" if trk.still else "climb", _Z)
     if n > 1 and not trk.still:
         walk("turn", _PSI)
         # A white-noise acceleration's exact covariance over dt, whitened: the

@@ -72,11 +72,12 @@ from wato_label_refinement.estimate import GROUPS, MEASURED, NU, Noise, Solution
 BY_DIFFERENCE = ("seen", "bottom")
 UNSEEN = ("end", "side")
 OUTLINE = ("width", "bearing")
-# By expectation-maximization: the rest, but for the slip, which is given.
+# By expectation-maximization: the rest, but for the slip and a parked car's
+# sinking, which are given.
 EXPECTED = tuple(
     g
     for g in GROUPS
-    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip", estimate.ROOF)
+    if g not in (*BY_DIFFERENCE, *UNSEEN, *OUTLINE, "slip", "sink", estimate.ROOF)
 )
 # Where the search starts, and the scale of whatever a recording's tracks are
 # too few to measure: chunks 0004 and 0006 of a WATO drive's own
@@ -85,7 +86,8 @@ EXPECTED = tuple(
 START = Noise(
     sigma=dict(
         seen=0.036, end=0.060, side=0.018, top=0.17, bottom=0.081, yaw=0.034,
-        width=0.14, bearing=0.10, acc=0.39, slip=estimate.SLIP, turn=0.034, climb=0.074, size=0.097,
+        width=0.14, bearing=0.10, acc=0.39, slip=estimate.SLIP, turn=0.034, climb=0.074,
+        sink=estimate.SINK, size=0.097,
     ),
     memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
     reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),

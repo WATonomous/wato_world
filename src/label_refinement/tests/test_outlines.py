@@ -206,7 +206,8 @@ def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
     start = estimate.Noise(
         sigma=dict(
             seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-            width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10, size=0.29,
+            width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10,
+            sink=estimate.SINK, size=0.29,
         ),
         memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
         reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),

@@ -130,10 +130,11 @@ once, everything that measured it.
   heading and size for every frame and no motion. As the ego passes, the returns
   show one side and then another; that drift is each face's own error, not a
   path. It starts from the middle of the detector's boxes: a box fit to the
-  pooled returns can be a quarter turn off. Its bottom is each frame's own and
-  climbs like a moving vehicle's: poses that sink while a parked car is passed
-  take it down with them, by over 1 m in 10 s on one recording, and with one
-  bottom for all frames it came out 0.8 m high.
+  pooled returns can be a quarter turn off. Its bottom is each frame's own,
+  tied to the next by what the world drifts under standing things (4 cm per
+  root second, measured): poses that sink while a parked car is passed take it
+  down with them, by over 1 m in 10 s on one recording, and with one bottom for
+  all frames it came out 0.8 m high.
 - **Whose returns.** A return another track's masks claim in the same frame is
   not the track's, here and in the parked pool above, nor is one Step B found
   moving a parked track's: a cyclist riding past stretched a parked car's box
