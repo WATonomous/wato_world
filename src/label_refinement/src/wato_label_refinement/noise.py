@@ -31,9 +31,10 @@ the detector's box and the returns. `shares` solves for each source's variance
 on each kind of face from every such image. Each scale is then the square root
 of its source's share of the difference. Recordings whose tracks, drawn again,
 give any share can't say whose error it is, and give no values (`undecided`).
-What the camera can't see (the bottom) is split evenly: neither source is presumed the better one. The
-detector's bottom also sits too high, by more the further off it is: that line in
-range (Noise.detector_bottom) comes out of its difference from the ground first.
+What the camera can't see (the bottom) is split evenly: neither source is
+presumed the better one. The detector's bottom also sits too high, by more the
+further off it is: that line in range (Noise.detector_bottom) comes out of its
+difference from the ground first.
 
 The top has a reference of its own, the laser beams that pass over a vehicle
 (roof.py): the detector's is measured against the estimate's, below.

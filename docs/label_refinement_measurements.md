@@ -1063,8 +1063,8 @@ mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
 | over 20 cm off in length, of 118 | 12 | 16 | **4** | |
 
 "Main" is the code before the rear axle, each measurement's own time and the roof
-from the beams; the two after it have those and a parked vehicle's own bottoms. Against main the height is better by 2.1
-cm [0.8, 3.4].
+from the beams; the two after it have those and a parked vehicle's own bottoms.
+Against main the height is better by 2.1 cm [0.8, 3.4].
 
 - **The detector's excess is one constant for both scanners.** Asked of
   November's outlines it came out as 44 cm in length, but the detector's cars are
@@ -1097,13 +1097,23 @@ cm [0.8, 3.4].
   more than 50. So November runs on July's file. Against November's own values
   with the far side's error split evenly, 161 vehicles, no labels:
 
-  | | noise of the run | own values | July's file |
-  |---|---|---|---|
-  | over 0.8 m shorter than the detector | 25 | 22 | **14** |
-  | of those with a detector box over 4.4 m, under 3.0 m | 5 | 4 | **1** |
-  | car length, mean / median, m (detector 4.82) | 4.36 / 4.43 | 4.41 / 4.49 | 4.47 / 4.51 |
-  | near end past the outermost return, spread of cars, 30-100 / 100-300 / over 300 returns, cm | 2.9 / 2.2 / 1.7 | 3.2 / 2.8 / 2.9 | **4.9 / 5.4 / 6.7** |
-  | bottom against measured road, moving, mean size, cm | 6.6 | 6.7 | 6.3 |
+  | | main | noise of the run | own values | July's file |
+  |---|---|---|---|---|
+  | over 0.8 m shorter than the detector | 20 | 25 | 22 | **14** |
+  | of those with a detector box over 4.4 m, under 3.0 m | 3 | 5 | 4 | **1** |
+  | car length, mean, m (detector 4.82) | 4.40 | 4.36 | 4.41 | 4.47 |
+  | the same, median | 4.43 | 4.43 | 4.49 | 4.51 |
+  | near end past the outermost return, spread of cars, 30-100 returns, cm | 13.1 | 2.9 | 3.2 | **4.9** |
+  | the same, 100-300 returns | 10.3 | 2.2 | 2.8 | **5.4** |
+  | the same, over 300 | 6.4 | 1.7 | 2.9 | **6.7** |
+  | bottom against measured road, 67 moving, mean size, cm | 4.6 | 6.6 | 6.7 | 6.3 |
+  | the same, 5 parked | 3.3 | 6.9 | 6.9 | 7.1 |
+  | roofs over 10 cm under the highest hit | 5 | 1 | 1 | 1 |
+
+  Seven cars something hides now and then, length in m, main, July's file and the
+  detector: 3.69, 4.46, 4.87; 3.57, 4.55, 4.94; 4.35, 4.76, 5.18; 2.45, 4.10,
+  5.08; 2.80, 4.08, 4.85; 4.50, 3.29, 4.81; 4.37, 3.83, 4.75. The last two get
+  shorter. Bottoms are worse than on main.
 
   The spread misses the mark set beforehand, at most 0.5 cm more than with the own
   values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
