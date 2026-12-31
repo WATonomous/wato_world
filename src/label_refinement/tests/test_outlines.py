@@ -191,6 +191,50 @@ def test_the_outlines_say_whose_error_a_disagreement_is(who):
         assert (share[g] > 0.8) if who == "detector" else (share[g] < 0.2)
 
 
+def _judged(rng, side_detector, side_returns):
+    """30 tracks of 20 images of each kind of face: both sources off by 0.3 m on
+    the seen faces and the ends, by these many metres on the sides."""
+    out = []
+    for _ in range(30):
+        detector, returns = rng.normal(0, 0.3, (2, 60))
+        detector[40:] = rng.normal(0, 1, 20) * side_detector
+        returns[40:] = rng.normal(0, 1, 20) * side_returns
+        out.append(
+            noise.Widths(
+                np.arange(60.0),
+                np.zeros(60, int),
+                detector,
+                returns,
+                rng.normal(0, 0.1, (60, 2)),
+                np.ones((60, 2)),
+                np.repeat(np.eye(3), 20, axis=0),
+            )
+        )
+    return out
+
+
+def test_a_source_without_error_is_measured():
+    found = _judged(np.random.default_rng(0), 0.0, 0.3)
+    assert noise.undecided(found) == []
+    assert noise.shares(found).detector["side"] == pytest.approx(0.02)
+
+
+def test_recordings_that_cannot_say_whose_error_it_is_give_no_values(monkeypatch):
+    """Both sources agree on the sides but not with the outlines, cut by what
+    stands in front: nothing there tells the two apart."""
+    rng = np.random.default_rng(0)
+    found = _judged(rng, 0.0, 0.0)
+    for w in found:
+        cut = rng.normal(0.3, 0.2, 20)
+        w.detector[40:] += cut + rng.normal(0, 0.02, 20)
+        w.returns[40:] += cut + rng.normal(0, 0.02, 20)
+    (unsure,) = noise.undecided(found)
+    assert unsure.startswith("side (")
+    monkeypatch.setattr(noise, "_compared", lambda tracks: found)
+    with pytest.raises(noise.TooFewTracksError, match="side"):
+        noise.measure([])
+
+
 def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
     trk, truth = _car(short=0.8)
     trk.det[:, 4] += 0.1  # by as much as the returns, they would cancel

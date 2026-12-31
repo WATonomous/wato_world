@@ -1163,7 +1163,11 @@ def measure_noise(
             for bag_id, frames, summaries in todo
             for _, _, p in problems(load_bag(cfg, bag_id, frames, summaries), map_)
         ]
-        values, _ = noise.measure(found, map_=map_)
+        try:
+            values, _ = noise.measure(found, map_=map_)
+        except noise.TooFewTracksError as exc:
+            clips = "; ".join(f"{b['bag']} {', '.join(b['clips'])}" for b in bags)
+            raise noise.TooFewTracksError(f"{clips}: {exc}. No file written") from exc
     measured = dict(tracks=len(found), recordings=bags)
     noise.write(out_path, values, scanners.pop(), measured)
     log.info("noise of %d tracks written to %s", len(found), out_path)

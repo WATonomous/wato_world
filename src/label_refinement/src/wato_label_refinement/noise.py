@@ -29,8 +29,9 @@ for each of them (Grubbs 1948; the "three-cornered hat" of clock comparison).
 In an image, all three say how wide the object is across the view: the mask,
 the detector's box and the returns. `shares` solves for each source's variance
 on each kind of face from every such image. Each scale is then the square root
-of its source's share of the difference. What the camera can't see (the
-bottom) is split evenly: neither source is presumed the better one. The
+of its source's share of the difference. Recordings whose tracks, drawn again,
+give any share can't say whose error it is, and give no values (`undecided`).
+What the camera can't see (the bottom) is split evenly: neither source is presumed the better one. The
 detector's bottom also sits too high, by more the further off it is: that line in
 range (Noise.detector_bottom) comes out of its difference from the ground first.
 
@@ -100,6 +101,9 @@ START = Noise(
 )  # fmt: skip
 # Too few differences to pool a variance from.
 _MIN_COUNT = 30
+# A share is measured when its 95 % interval over tracks is narrower than this:
+# half of all it could be.
+_DECIDED = 0.5
 
 
 class NoiseValuesError(ValueError):
@@ -260,7 +264,9 @@ def _robust_line(A: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Shares:
-    detector: dict[str, float]  # of the detector-returns variance, by face group
+    # Of the detector-returns variance, by face group; NaN where the images show
+    # neither source any error.
+    detector: dict[str, float]
     width: float  # the outline's, of the outline-detector variance
     bearing: float
 
@@ -281,18 +287,40 @@ def shares(found: Sequence[Widths]) -> Shares:
     var_q, _ = nnls(faces, q * (q - d))
 
     def part(mine: float, other: float) -> float:
+        if mine == other == 0:
+            return float("nan")
         # Neither source is ever perfect, whatever a small sample says.
         return float(np.clip(mine / max(mine + other, 1e-9), 0.02, 0.98))
 
     both = float(np.mean(d * q)), float(np.mean(m[:, 0] * m[:, 1]))
     return Shares(
         {
-            g: part(var_d[i], var_q[i]) if var_d[i] + var_q[i] > 0 else 0.5
+            g: part(var_d[i], var_q[i])
             for i, g in enumerate(("seen", "end", "side"))
         },
         part(both[0], float(np.mean(d * (d - q)))),
         part(both[1], float(np.mean(m[:, 0] * (m[:, 0] - m[:, 1])))),
     )
+
+
+def undecided(found: Sequence[Widths], draws: int = 200) -> list[str]:
+    """The scales whose share these tracks can't tell, each with its interval:
+    drawing the tracks again gives shares further apart than _DECIDED. A share
+    close to none or all of the error is a measurement when it stays there."""
+    rng = np.random.default_rng(0)
+    drawn = []
+    for _ in range(draws):
+        s = shares([found[i] for i in rng.integers(len(found), size=len(found))])
+        drawn.append({**s.detector, "width": s.width, "bearing": s.bearing})
+    out = []
+    for g in drawn[0]:
+        x = np.array([d[g] for d in drawn])
+        # A draw that says nothing allows every share.
+        low = np.percentile(np.nan_to_num(x, nan=0.0), 2.5)
+        high = np.percentile(np.nan_to_num(x, nan=1.0), 97.5)
+        if high - low > _DECIDED:
+            out.append(f"{g} ({100 * low:.0f} to {100 * high:.0f} %)")
+    return out
 
 
 def _clip(series, scale: float):
@@ -312,10 +340,9 @@ def _power(d: np.ndarray, n: np.ndarray) -> tuple[float, float]:
     return float(a), min(float(b), 0.0)
 
 
-def _third_opinion(tracks):
-    """(Shares, (width, bearing) series of the detector's difference from the
-    outlines), or (None, None) where the recording has too few images all three
-    sources are in."""
+def _compared(tracks) -> list[Widths]:
+    """The tracks' images all three sources are in, or [] where the recording
+    has too few."""
     found = [
         w
         for trk, y, size in tracks
@@ -323,7 +350,14 @@ def _third_opinion(tracks):
         for w in [widths(trk, y[:, :3], size)]
         if len(w.t)
     ]
-    if sum(len(w.t) for w in found) < 10 * _MIN_COUNT:
+    return found if sum(len(w.t) for w in found) >= 10 * _MIN_COUNT else []
+
+
+def _third_opinion(tracks):
+    """(Shares, (width, bearing) series of the detector's difference from the
+    outlines), or (None, None) without images to compare."""
+    found = _compared(tracks)
+    if not found:
         return None, None
     series: tuple[list, list] = ([], [])
     for w in found:
@@ -346,6 +380,11 @@ def measure(
     """The noise of these tracks' measurements, and their estimates under it.
     tracks: (measurements, starting x / y / heading / bottom, starting size).
     Raises TooFewTracksError when they don't show every value."""
+    if (found := _compared(tracks)) and (unsure := undecided(found)):
+        raise TooFewTracksError(
+            "these clips don't tell whose error a disagreement is: the share of "
+            f"{', '.join(unsure)} is anywhere in its 95 % interval"
+        )
     noise, sols, unseen = scales(tracks, start, rounds, tolerance, map_)
     if unseen:
         raise TooFewTracksError(
@@ -458,7 +497,7 @@ def write(path: str, noise: Noise, scanner: str, measured: Mapping) -> None:
     data = dict(
         scanner=scanner,
         measured=dict(
-            on=datetime.now(timezone.utc).date().isoformat(),
+            date=datetime.now(timezone.utc).date().isoformat(),
             commit=environment()["git_commit"],
             **measured,
         ),

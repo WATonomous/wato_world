@@ -929,6 +929,9 @@ Main against both commits, all else equal, joint 95 % intervals over the cars:
 | over 0.7, moving | 87.9 % | 89.6 % | +1.7 [-2.1, +5.5] |
 | median heading error in a turn | 2.6° | 2.0° | |
 
+One of the 26 cars, the pickup 0005-5, stood in the reference 34 cm too short when
+this was scored (5.39 instead of 5.728 m); both columns used the same reference.
+
 No clear difference in overlap. Standing cars go from 100 to 95.4 % over 0.7, on
 too few cars to judge. Against the labels as drawn: over 0.5 86.9 to 86.8 %
 [-0.8, +0.7], average overlap 62.9 to 63.1 % [-0.7, +1.1].

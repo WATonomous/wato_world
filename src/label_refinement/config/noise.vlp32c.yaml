@@ -1,5 +1,15 @@
+# How far off each measurement is with a vlp32c: written by
+# `./watod run label_refinement measure-noise`. Measure again instead
+# of editing.
 scanner: vlp32c
-measured: {}
+measured:
+  date: '2026-12-31'
+  commit: 1fa32979f268c546a68f22c915de66618a4dba08
+  tracks: 265
+  recordings:
+  - bag: sensors_2026_07_07_23_01_24_2_with_eidos_mcap_v2
+    clips: ['0000', '0001', '0002', '0003', '0004', '0006', '0007', 0008, 0009, '0010']
+    left_out: ['0005']
 values:
   sigma: {seen: 0.055607840011267375, end: 0.2759119893885544, side: 0.03172818755342832,
     top: 0.08185433783105323, bottom: 0.06946760190832396, yaw: 0.024597002410237857, width: 0.018427611913803637,
