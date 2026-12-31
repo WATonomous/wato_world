@@ -14,8 +14,8 @@ Each beam that crosses the middle of the box is
   didn't come back may have met dark paint or the sky, and a return at the box
   but not on the observed one is a branch over it or a wall close behind.
 
-Its height is the beam's own at the range of the box's middle, with the box
-moved to the time the beam was fired. estimate.py asks its top, bottom plus
+Its height is the top of the beam's light at the range of the box's middle, with
+the box moved to the time the beam was fired. estimate.py asks its top, bottom plus
 height, to explain them (`Roof`).
 """
 
@@ -116,4 +116,6 @@ def crossing(
     # A round spot's light spreads over a quarter of its width.
     spot = b.scanner.beam_divergence_rad * along[m] / 4
     blur = np.hypot(spot, b.scanner.range_sigma_m)
-    return b.origin[2] + b.slope[m] * along[m], ~behind[m], blur
+    # A roof is grazed and sends back little: as soon as part of the light gets
+    # past it, the return comes from behind. The beam counts by its light's top.
+    return b.origin[2] + b.slope[m] * along[m] + spot, ~behind[m], blur

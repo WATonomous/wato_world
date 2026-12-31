@@ -9,7 +9,7 @@ import pytest
 
 from wato_common.schemas import Box3D
 from wato_common.sensor_model import get_sensor_model
-from wato_label_refinement import roof
+from wato_label_refinement import estimate, roof
 
 SCANNER = get_sensor_model("vlp32c")
 ORIGIN = np.array([0.0, 0.0, 2.0])
@@ -36,10 +36,27 @@ def _crossing(points, on, t=0.0, velocity=(0.0, 0.0), box=BOX, seen=BOX):
 
 def test_a_return_on_the_car_is_a_hit_and_one_behind_it_a_pass():
     z, hit, blur = _crossing([_at(19.0, 1.4), _at(35.0, 1.7)], [True, False])
-    np.testing.assert_allclose(z, [1.4, 1.7], atol=1e-5)
     assert hit.tolist() == [True, False]
     # The laser's spot at 20 m is 6 cm wide.
+    np.testing.assert_allclose(z, np.add([1.4, 1.7], 0.06 / 4), atol=1e-5)
     np.testing.assert_allclose(blur, np.hypot(0.06 / 4, 0.03), rtol=1e-3)
+
+
+def test_a_far_roof_hit_only_by_whole_beams_is_not_too_low():
+    # At 50 m a beam that is partly over the roof comes back from behind.
+    far = replace(BOX, cx=50.0)
+    light = SCANNER.beam_divergence_rad * 50 / 4
+    heights = np.arange(1.3, 1.9, 0.01)
+    on = heights + light <= 1.6
+    ends = np.where(on, 49.0, 60.0)
+    rise = (heights - ORIGIN[2]) / 50
+    points = np.column_stack([ends, 0 * ends, ORIGIN[2] + rise * ends])
+    z, hit, blur = _crossing(points, on, box=far, seen=far)
+    assert hit.sum() == on.sum() and len(z) == len(heights)
+    beams = estimate.Roof(np.zeros(len(z), int), z, hit, blur)
+    roofs = np.arange(1.4, 1.8, 0.001)
+    best = roofs[np.argmin([beams.surprise(r).sum() for r in roofs])]
+    assert best == pytest.approx(1.6, abs=0.015)
 
 
 @pytest.mark.parametrize(

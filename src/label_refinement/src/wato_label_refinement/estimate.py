@@ -190,7 +190,7 @@ class Roof:
     """The beams of a track that say how high it is (roof.py)."""
 
     frame: np.ndarray  # (B,) int
-    z: np.ndarray  # (B,) the beam's height at the vehicle's middle
+    z: np.ndarray  # (B,) the top of the beam's light at the vehicle's middle
     hit: np.ndarray  # (B,) bool; else it passed
     # (B,) the scale (m) the chance of a hit falls over at the roof: a spot half
     # on the roof hits it half the time.

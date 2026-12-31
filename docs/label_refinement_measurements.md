@@ -1012,6 +1012,28 @@ by 1.7 cm instead of 0.9 on July and by 8.3 instead of 6.0 on November, where th
 road was measured at another time than the car. On July 5 of 279 vehicles change
 height by over 5 cm.
 
+### A beam counts by the top of its light (2026-12-31)
+
+The farther a car, the lower its roof came out. On ten July clips the height at
+which half the beams pass over 80 cars seen from the end, against the same roofs
+from under 25 m, is 3.0 cm too low at 25-35 m, 3.5 at 35-45 m and 4.5 beyond. A
+roof is grazed and sends back little: a beam that is partly over it already
+comes back from behind. Its height is now the top of its light, a quarter of the
+beam's width (the value `blur` already uses) above its middle. Nothing is fitted.
+
+| | before | after |
+|---|---|---|
+| July, whole recording: mean height error of the 28 cars of known height | -2.5 cm | -0.3 cm |
+| the same without sign | 4.2 cm | 3.6 cm |
+| July: refined cars under 1.35 m | 14 | 10 |
+| November, 145 cars: middle height | 1.60 m | 1.62 m |
+| November: cars under 1.30 m | 3 | 2 |
+
+The July rows are without the parked vehicles' own bottoms, the November ones
+with them. Lengths and widths don't change. Each November car gets 1.7 cm taller
+in the middle, 1.2 nearer than 20 m and 2.1 beyond 50. Seen from the side, roofs
+beyond 35 m sink more, 12 to 20 cm, on too few cars to act on.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

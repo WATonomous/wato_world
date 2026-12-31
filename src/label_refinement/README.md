@@ -120,12 +120,13 @@ once, everything that measured it.
   The beams bracket it instead: one that came back from the vehicle's middle
   says the top is above it, one that came back from behind the vehicle that the
   top is below. A return before the vehicle, none at all, or one near it that
-  isn't on its observed box (a branch, a wall close behind) says nothing. Below
-  the roof a beam hits 9 times in 10 (windows let some through), above it 2 in
-  1000. This is where the top is, not how high the vehicle is: with a wrong
-  bottom under it, the bottom moves. The detector's top counts less how far it
-  sits above the bag's roofs, a straight line in range, so it decides only for
-  a vehicle no beam passed over.
+  isn't on its observed box (a branch, a wall close behind) says nothing. A beam
+  counts by the top of its light: a roof is grazed and sends back little, so one
+  that is partly over it comes back from behind. Below the roof a beam hits 9
+  times in 10 (windows let some through), above it 2 in 1000. This is where the
+  top is, not how high the vehicle is: with a wrong bottom under it, the bottom
+  moves. The detector's top counts less how far it sits above the bag's roofs, a
+  straight line in range, so it decides only for a vehicle no beam passed over.
 - **Parked.** A track tracking calls parked is the same estimate with one place,
   heading and size for every frame and no motion. As the ego passes, the returns
   show one side and then another; that drift is each face's own error, not a
