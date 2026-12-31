@@ -53,7 +53,8 @@ smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
 single place and heading with a bottom per frame, from the detector's boxes,
 the returns, the beams over its roof, the masks' outlines and the ground, with
-noise measured from how they disagree; then SLF's box shape and heading fit per
+noise measured once per scanner from how they disagree (`measure-noise`;
+`estimate.noise` names the files); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
@@ -142,7 +143,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles, measure-noise
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -394,7 +395,9 @@ doesn't load; the trim-bag end-to-end test skips).
   help). The car's node passes every scanner through, so the two differ only
   on VLP-32C recordings, not on the VLS-128 the car carries now.
   A new scanner, or another unit of the same model, needs its curve measured
-  first (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry
+  first (`docs/detection_3d_measurements.md`, "LiDAR brightness") and
+  label_refinement's noise (`./watod run label_refinement measure-noise`; without
+  a file for its scanner a run with `estimate.enabled` stops). Rig geometry
   does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,
