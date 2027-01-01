@@ -113,22 +113,13 @@ def test_every_nth_ring_shifts_by_one_from_sweep_to_sweep():
     assert len(points) == 5 * 2 * 3
 
 
-def test_the_earlier_sweeps_can_be_thinned_alone():
-    cfg = _points(past_every_nth_ring=8)
-    points, _ = inputs.assemble_points(_feed(_rings(16, 1), 3), np.eye(4), 10 * S, cfg)
-    assert _rings_by_age(points) == {0.0: set(range(16)), 0.1: {1, 9}, 0.2: {2, 10}}
-
-
-@pytest.mark.parametrize(
-    "thinning", [{"every_nth_ring": 4}, {"past_every_nth_ring": 8}]
-)
-def test_five_thinned_sweeps_of_the_densest_scan_lose_no_point(thinning):
+def test_five_thinned_sweeps_of_the_densest_scan_lose_no_point():
     """197k points in the box, the most a VLS-128 sweep had there (4 clips)."""
     dense = _rings(128, 197_000 // 128)
-    feed = _feed(dense, 5)
-    points, _ = inputs.assemble_points(feed, np.eye(4), 10 * S, _points(**thinning))
-    shares = [1 / 4] * 5 if "every_nth_ring" in thinning else [1] + [1 / 8] * 4
-    assert len(points) == round(sum(shares) * dense.n_points) < inputs.MAX_POINTS
+    points, _ = inputs.assemble_points(
+        _feed(dense, 5), np.eye(4), 10 * S, _points(every_nth_ring=4)
+    )
+    assert len(points) == 5 * dense.n_points // 4 < inputs.MAX_POINTS
     assert len(np.unique(points[:, 4])) == 5
 
 

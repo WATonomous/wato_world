@@ -51,7 +51,6 @@ def test_wato_vls128_profile_is_the_wato_profile_with_five_thinned_sweeps():
     assert wato["points"]["past_sweeps"] == 9
     assert vls["points"]["past_sweeps"] == 4
     assert vls["points"]["every_nth_ring"] == 4
-    assert vls["points"]["past_every_nth_ring"] is None
     wato["points"]["past_sweeps"] = 4
     wato["points"]["every_nth_ring"] = 4
     assert wato["points"]["sensor_model"]["profile"] == "vlp32c"
@@ -68,7 +67,6 @@ def test_the_vlp32c_profiles_feed_ten_whole_sweeps(name):
     assert points.past_sweeps == 9
     assert points.max_time_lag_s == 0.5
     assert points.every_nth_ring == 1
-    assert points.past_every_nth_ring is None
 
 
 def test_vls128_detections_of_one_whole_sweep_are_remade():
@@ -93,7 +91,6 @@ def test_only_the_vls128_profile_thins_its_sweeps():
     for path in others:
         cfg = load_config(str(path))
         assert cfg.points.every_nth_ring == 1
-        assert cfg.points.past_every_nth_ring is None
         now = made_from.Recipe.of(cfg, {})
         before = {k: v for k, v in now.settings.items() if "nth_ring" not in k}
         assert len(before) < len(now.settings)

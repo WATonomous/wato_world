@@ -88,8 +88,6 @@ class PointsConfig(BaseModel):
     # to sweep, so n sweeps together show all of them. Needs the sweeps' ring
     # numbers, which must run by height angle (inputs.kept_rings).
     every_nth_ring: int = Field(default=1, ge=1)
-    # The same for the earlier sweeps alone; None: every_nth_ring.
-    past_every_nth_ring: Optional[int] = Field(default=None, ge=1)
     # Which scanner each LiDAR is, as lidar_preprocessing's own sensor_model
     # says: its brightness is put on the training scanner's scale before the
     # model reads it (wato_common.sensor_model.AsTrained). hdl32e, the training

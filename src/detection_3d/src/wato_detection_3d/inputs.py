@@ -60,8 +60,6 @@ def kept_rings(s: SweepPoints, cfg: PointsConfig) -> Optional[np.ndarray]:
     The start depends on the place behind the frame's sweep, not on the sweep,
     so the frame's own sweep shows the same rings in every frame."""
     n = cfg.every_nth_ring
-    if s.back > 0 and cfg.past_every_nth_ring is not None:
-        n = cfg.past_every_nth_ring
     if n == 1:
         return None
     if s.sweep.ring is None:

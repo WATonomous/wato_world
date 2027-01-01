@@ -35,8 +35,7 @@ LiDAR — the model sees:
   points inside the voxel box, and a second would pass the engine's 300k
   budget. With one sweep every age is 0 and the model sees no movement.
   `points.every_nth_ring` feeds every n-th ring of each sweep so that several
-  fit, the rings shifted by one from sweep to sweep;
-  `points.past_every_nth_ring` sets another n for the earlier sweeps alone.
+  fit, the rings shifted by one from sweep to sweep.
   `detection_3d.wato_vls128.yaml` feeds five sweeps of every 4th ring (32 rings
   each, the training scanner's count); every other profile feeds all rings,
   since ten VLP-32C sweeps (~180k) fit. Past 300k points `assemble_points` cuts
