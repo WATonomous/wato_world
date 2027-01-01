@@ -1,11 +1,11 @@
 """A chunk's fused proposals as per-frame detections for the tracker.
 
-Each fused row is one detection. Its member rows say what backs it: a
-lidar_mos member is Step F motion evidence, a lifted member carries SAM2's
-instance id (the matching key), its masklets and its confidence, a fusion_detector member
-carries BEVFusion's score. A detection is strong when lidar_mos and lifted
-agree on it, its lift is confident, or it is detector-only with a high score
-(config `strong`). Matched detector scores never promote independent evidence.
+Each fused row is one detection. Its member rows say what backs it: a lidar_mos
+member is Step F motion evidence, a lifted member carries SAM2's instance id
+(the matching key), its masklets and its confidence, a fusion_detector member
+carries BEVFusion's score. A detection is strong when lidar_mos and lifted agree
+on it, its lift is confident, or it is detector-only with a high score (config
+`strong`). Matched detector scores never promote independent evidence.
 A detection is *confident* (its box is geometry a label can rest on) when LiDAR
 evidence backs it: a lidar_mos member, a lifted member proposal_generation
 verified against a distinct LiDAR segment, or a detector-only box scored to
@@ -16,17 +16,17 @@ doesn't count as two sources. A box backed only by the detector starts a
 track only when scored high enough (ByteTrack's birth rule); otherwise it can
 only extend one.
 
-Only frames with at least one fused row are stepped; a track coasting over
-empty frames is still predicted at each stepped frame's time.
+`frames` lists the frames with a fused row; tracker.with_left_over adds the
+others with any row, and the tracker steps them all.
 
-With `duplicates` on, each frame's boxes go through CenterPoint's circle NMS
-first: a second box on one object, beside the box its track takes, would
-otherwise start a second track (IoU 0 at ~1 m, so no overlap rule reaches it).
+With `duplicates` on, of two boxes on one vehicle in a frame only one is kept
+(CenterPoint's circle NMS, by the boxes themselves).
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Optional
@@ -52,13 +52,14 @@ class Detection:
     has_lidar_mos: bool
     detector_score: Optional[float] = None  # its fusion_detector member's
     can_birth: bool = True  # may start a track when no track takes it
-    masklets: tuple[str, ...] = ()  # its lifted member's masklets (appearance)
     # Its lifted member's LiDAR verification verdict (proposal_generation's
     # lidar_verified); None without a lifted member or without verification.
     lift_verified: Optional[bool] = None
     # Whether its lifted member's mask shows the thing the box is on
     # (mask_agrees); None when proposal_generation could not tell.
     mask_agrees: Optional[bool] = None
+    # A detector box no fused row holds (tracker.with_left_over).
+    left_over: bool = False
 
     @property
     def detector_only(self) -> bool:
@@ -69,14 +70,21 @@ class Detection:
         )
 
     @property
+    def sure_alone(self) -> bool:
+        """A detector-only box scored to start a track by itself."""
+        return self.detector_only and self.can_birth and not self.left_over
+
+    @property
     def confident(self) -> bool:
         """LiDAR evidence backs this frame's box: Step F motion, a lift a distinct LiDAR
-        segment backs, or a detector-only box scored to start a track. A
-        matched detector never adds to a lift's evidence."""
+        segment backs, a detector-only box scored to start a track, or one no
+        fused row holds (tracker.with_left_over). A matched detector never adds
+        to a lift's evidence."""
         return (
             self.has_lidar_mos
             or self.lift_verified is True
-            or (self.detector_only and self.can_birth)
+            or self.sure_alone
+            or self.left_over
         )
 
     @property
@@ -84,11 +92,12 @@ class Detection:
         """A confident frame that is evidence that the object exists,
         what MS3D++'s retroactive labelling counts: not a lift boxed on a distinct thing its
         mask doesn't show (the hedge in front of a car). The geometry of a
-        track so confirmed still comes from every confident frame."""
+        track so confirmed still comes from every confident frame. Boxes no
+        fused row holds count by their number alone (confirmation.min_detector_frames)."""
         return (
             self.has_lidar_mos
             or (self.lift_verified is True and self.mask_agrees is not False)
-            or (self.detector_only and self.can_birth)
+            or self.sure_alone
         )
 
     @property
@@ -140,21 +149,29 @@ def detection(
         has_lidar_mos=has_mos,
         detector_score=det.score if det is not None else None,
         can_birth=not detector_only or det.score >= cfg.min_detector_birth_score,
-        masklets=lift.supporting_masklet_ids if lift is not None else (),
         lift_verified=lift.lidar_verified if lift is not None else None,
         mask_agrees=lift.mask_agrees if lift is not None else None,
     )
 
 
+def _centre_inside(a: Box3D, b: Box3D) -> bool:
+    dx, dy = a.cx - b.cx, a.cy - b.cy
+    c, s = math.cos(b.heading), math.sin(b.heading)
+    return abs(c * dx + s * dy) <= b.l / 2 and abs(c * dy - s * dx) <= b.w / 2
+
+
+def same_place(a: Box3D, b: Box3D) -> bool:
+    """Whether the BEV centre of one box lies inside the other."""
+    return _centre_inside(a, b) or _centre_inside(b, a)
+
+
 def suppress_duplicates(
     dets: list[Detection], cfg: DuplicatesConfig
 ) -> list[Detection]:
-    """CenterPoint's circle NMS, independent boxes before detector-only additions
-    (config `duplicates`): each kept box drops lower-ranked boxes
-    of its class group whose BEV centres lie within sqrt(min_radius) of it.
-    Boxes with no class, or a class in no group, are always kept."""
-    radius = {c: g.min_radius for g in cfg.groups for c in g.classes}
-    group = {c: k for k, g in enumerate(cfg.groups) for c in g.classes}
+    """CenterPoint's circle NMS by the boxes themselves, independent boxes
+    before detector-only additions (config `duplicates`): each kept box drops
+    the lower-ranked boxes of its class that are at the same_place. Boxes with
+    no class, or a class not listed, are always kept."""
     order = sorted(
         range(len(dets)),
         key=lambda i: (
@@ -166,15 +183,11 @@ def suppress_duplicates(
     )
     dropped = [False] * len(dets)
     for a, i in enumerate(order):
-        ci = dets[i].proposal.cls
-        if dropped[i] or ci not in group:
+        cls = dets[i].proposal.cls
+        if dropped[i] or cls not in cfg.classes:
             continue
-        pi = dets[i].proposal
         for j in order[a + 1 :]:
-            pj = dets[j].proposal
-            if dropped[j] or group.get(pj.cls) != group[ci]:
-                continue
-            if (pi.cx - pj.cx) ** 2 + (pi.cy - pj.cy) ** 2 <= radius[ci]:
+            if dets[j].proposal.cls == cls and same_place(dets[i].box, dets[j].box):
                 dropped[j] = True
     return [d for d, x in zip(dets, dropped) if not x]
 

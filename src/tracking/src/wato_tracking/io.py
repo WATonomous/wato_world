@@ -64,6 +64,8 @@ CONFIRMATION_SCHEMA = pa.schema(
         # Verified lifts whose mask shows something else (mask_agrees).
         pa.field("n_mask_disagrees", pa.int64()),
         pa.field("n_detector_only", pa.int64()),
+        # Instants with a detector box scored confirmation.min_detector_score.
+        pa.field("n_detector_frames", pa.int64()),
         # Confirming instants it needs; null with confirmation off.
         pa.field("n_required", pa.int64()),
         # existence.py's log-odds that it is an object; null when not asked.

@@ -13,8 +13,9 @@ short to tell (3DAL judges tracks of at least 7 boxes).
 
 A track is dropped when it is both short and weak (Offline-Poly), and, with
 confirmation on, when it has too few confirming instants (MS3D++'s retroactive
-labelling, `confirmed`). How many it needs follows the first test alone: that
-a vehicle drove a few metres is no reason to doubt that it is there.
+labelling) and the detector saw it in too few of its frames (`confirmed`). How
+many it needs follows the first test alone: that a vehicle drove a few metres
+is no reason to doubt that it is there.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ def track_class(obs: list[Observation]) -> Optional[str]:
 def max_side(obs: list[Observation]) -> float:
     """The largest side (l, w or h) of any of the track's boxes: the object's
     size as the track saw it, which its visible-face drift stays within."""
-    return max(max(o.det.proposal.l, o.det.proposal.w, o.det.proposal.h) for o in obs)
+    return max(max(o.box.l, o.box.w, o.box.h) for o in obs)
 
 
 def detector_travel(obs: list[Observation], cfg: MotionConfig) -> Optional[float]:
@@ -80,7 +81,7 @@ def summarize(track_id: str, obs: list[Observation], cfg: MotionConfig) -> Track
     """obs: one per instant, in time order (a track linked across chunks
     takes each chunk's Kalman-filtered centres in turn)."""
     filtered = np.array([[o.filtered.cx, o.filtered.cy] for o in obs])
-    measured = np.array([[o.det.proposal.cx, o.det.proposal.cy] for o in obs])
+    measured = np.array([[o.box.cx, o.box.cy] for o in obs])
     t = [o.frame.t_ns for o in obs]
     cls = track_class(obs)
     net, score = track_motion(filtered, max_side(obs), cfg.endpoint_frames)
@@ -126,6 +127,11 @@ def required_confident(
     return cfg.min_confident_vehicle
 
 
+def detector_frames(obs: list[Observation], cfg: ConfirmationConfig) -> int:
+    """Instants whose row carries a detector box scored min_detector_score."""
+    return sum((o.det.detector_score or 0.0) >= cfg.min_detector_score for o in obs)
+
+
 def confirmed(
     summary: TrackSummary,
     obs: list[Observation],
@@ -133,6 +139,7 @@ def confirmed(
     cfg: ConfirmationConfig,
 ) -> bool:
     """obs: the summarized ones, one per instant."""
-    return sum(o.det.confirming for o in obs) >= required_confident(
+    often = detector_frames(obs, cfg) >= cfg.min_detector_frames
+    return often or sum(o.det.confirming for o in obs) >= required_confident(
         summary, obs, motion, cfg
     )

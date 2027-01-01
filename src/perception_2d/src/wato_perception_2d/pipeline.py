@@ -102,8 +102,8 @@ _COMPONENT = "perception_2d"
 #: The manifest's two parts: the masks need only the images, the depth is
 #: fitted to the LiDAR and can be redone alone (``redo_depth``).
 _MASKS, _DEPTH = "masks", "depth"
-#: Settings that can't change what a later stage reads. embeddings: their file
-#: names what made it, and tracking raises when it needs one that isn't there.
+#: Settings that can't change what a later stage reads. embeddings: no stage
+#: reads them, and their file names what made it.
 _UNRELATED = (
     "embeddings",
     "segmentation.mask_quality",

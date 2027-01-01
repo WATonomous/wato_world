@@ -282,7 +282,7 @@ def _object_rows(chunk_id, objects, frames=range(N)):
     sweep = position in `frames`). An object is a dict: name, cls, xy(k),
     mos (a lidar_mos member), lifted (a lifted member), verified (the set of
     frames whose lift a LiDAR segment backs; None: no verdict at all), detected
-    (a detector box that joined it)."""
+    (the score of a detector box that joined it, in the first `seen` frames)."""
     rows = []
     for s, k in enumerate(frames):
         for j, o in enumerate(objects):
@@ -324,16 +324,25 @@ def _object_rows(chunk_id, objects, frames=range(N)):
                     )
                 )
             box = None
-            if o.get("detected"):
+            if o.get("detected") and s < o.get("seen", N):
                 members.append(f"det-{o['name']}-{s}")
                 box = DetectorBox(
                     source="fusion_detector",
                     id=members[-1],
                     **dict(cx=x, cy=y, cz=0.8, w=1.9, l=4.7, h=1.6, heading=0.0),
-                    **dict(vx=0.0, vy=0.0, cls="car", score=0.3),
+                    **dict(vx=0.0, vy=0.0, cls="car", score=o["detected"]),
                 )
                 rows.append(
-                    _p(members[-1], s, x, y, "fusion_detector", k=k, detector=box)
+                    _p(
+                        members[-1],
+                        s,
+                        x,
+                        y,
+                        "fusion_detector",
+                        k=k,
+                        score=box.score,
+                        detector=box,
+                    )
                 )
             rows.append(
                 _p(
@@ -436,12 +445,12 @@ def test_a_moving_vehicle_needs_seven_confident_instants(n_verified, kept):
 
 def _creeping(n_verified, n=10):
     """A car that drives 3 m in n frames, less than its length, with the
-    detector's box on it in every one."""
+    detector's box on it in every one, too low to confirm it."""
     _object_rows(
         "0000",
         [
             _parked(verified=range(n_verified))
-            | dict(xy=lambda k: (0.33 * k, 10.0), detected=True)
+            | dict(xy=lambda k: (0.33 * k, 10.0), detected=0.29)
         ],
         frames=range(n),
     )
@@ -493,6 +502,44 @@ def test_confident_instants_are_counted_once_across_a_chunk_seam():
     assert (s.n_frames, s.n_confident) == (N, N)
 
 
+@pytest.mark.parametrize(
+    "n_seen, score, kept", [(9, 0.3, 0), (10, 0.3, 1), (N, 0.29, 0)]
+)
+def test_ten_detector_boxes_confirm_beside_an_unverified_lift(n_seen, score, kept):
+    _object_rows("0000", [_parked(verified=()) | dict(detected=score, seen=n_seen)])
+    _index((1_000, 1_600, 1_000, 1_600))
+    run(_confirming(), bag_id=BAG)
+    frames, summaries = tracks.read(BAG)
+    assert len(summaries) == kept
+    assert _judged()[("car", "parked")]["n_detector_frames"] == (
+        n_seen if score == 0.3 else 0
+    )
+    # Every box is still the lift's.
+    assert not any(f.confident for f in frames)
+
+
+@pytest.mark.parametrize("n_seen", [9, 10])
+def test_left_over_boxes_alone_are_a_track_from_ten_on(n_seen):
+    _object_rows("0000", [_driving(mos=True)])
+    rows = proposals.read(BAG, "0000")
+    for s in range(n_seen):
+        name = f"far-{s}"
+        at = DetectorBox(
+            source="fusion_detector",
+            id=name,
+            **dict(cx=40.0, cy=40.0, cz=0.8, w=1.9, l=4.7, h=1.6, heading=0.0),
+            **dict(vx=0.0, vy=0.0, cls="car", score=0.3),
+        )
+        place = (name, s, 40.0, 40.0, "fusion_detector")
+        rows.append(_p(*place, score=0.3, lidar_point_count=0, detector=at))
+    proposals.write(BAG, "0000", rows)
+    _index((1_000, 1_600, 1_000, 1_600))
+    run(_confirming(), bag_id=BAG)
+    frames, summaries = tracks.read(BAG)
+    assert len(summaries) == (2 if n_seen == 10 else 1)
+    assert all(f.confident for f in frames)
+
+
 def test_confirmation_without_verdicts_names_both_fixes():
     from wato_common.artifacts import ArtifactFormatError
 
@@ -530,8 +577,8 @@ def test_tracks_made_from_other_settings_or_proposals_are_not_reused():
     _stage()
     run(ComponentConfig(), bag_id=BAG)
     cfg = ComponentConfig()
-    cfg.association.max_centre_dist_m = 3.0
-    with pytest.raises(OutdatedOutputsError, match="max_centre_dist_m was 2.0"):
+    cfg.association.instance_bonus = 2.0
+    with pytest.raises(OutdatedOutputsError, match="instance_bonus was 1.0"):
         run(cfg, bag_id=BAG)
     manifest.write(
         component="proposal_generation",
@@ -589,16 +636,14 @@ def _join_detector(carry: bool):
     return boxes
 
 
-def test_the_detector_box_reaches_the_track_and_changes_nothing_else():
+def test_the_detector_box_reaches_the_track_and_its_boxes_stay_as_proposed():
     _stage()
     run(ComponentConfig(), bag_id=BAG)
-    without = tracks.read(BAG)
+    without = tracks.read(BAG)[0]
     boxes = _join_detector(carry=True)
     run(ComponentConfig(), bag_id=BAG, force=True)
-    frames, summaries = tracks.read(BAG)
-    assert ([dataclasses.replace(f, detector=None) for f in frames], summaries) == (
-        without
-    )
+    frames, _ = tracks.read(BAG)
+    assert [dataclasses.replace(f, detector=None) for f in frames] == without
     carried = [f.detector for f in frames if f.detector is not None]
     assert sorted(carried, key=lambda b: b.id) == boxes
 
@@ -744,7 +789,7 @@ def test_existence_judges_a_vehicle_on_its_whole_life():
 def test_a_record_that_cannot_be_saved_fails_the_run():
     """The outputs are written; without the record nothing says what made them."""
     _stage()
-    blocked = local_path(f"{chunk_root(BAG, "0000")}/manifest_tracking.json.tmp")
+    blocked = local_path(f"{chunk_root(BAG, '0000')}/manifest_tracking.json.tmp")
     os.makedirs(blocked)
     with pytest.raises(RuntimeError, match="manifest_tracking.json.*IsADirectoryError"):
         run(ComponentConfig(), bag_id=BAG)

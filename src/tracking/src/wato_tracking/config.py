@@ -2,92 +2,99 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from wato_common.tracking import ENDPOINT_FRAMES
 
 
 class AssociationConfig(BaseModel):
+    """What continues a track (tracker.py). Which box may is no setting: one
+    within half a thing of the track's place (places.py)."""
+
     model_config = ConfigDict(extra="forbid")
 
-    # "chen": Chen et al.'s cost and gates (wato_common.tracking, Step F's):
-    # centre distance, 1 − IoU, 1 − volume ratio; a pair over any of them
-    # starts a new track. "giou_3d": SimpleTrack's 1 − GIoU (3D) with one gate,
-    # max_one_minus_giou (GIoU > −0.5 for every class on nuScenes and WOD):
-    # IoU is 0 for a one-sided sliver beside the track's whole box, GIoU still
-    # ranks it by how far apart they are.
-    cost: Literal["chen", "giou_3d"] = "giou_3d"
-    max_centre_dist_m: float = 2.0
-    max_one_minus_iou: float = 0.95
-    max_one_minus_volume_ratio: float = 0.7
-    max_one_minus_giou: float = 1.5
-    # A track that misses frames keeps coasting on its prediction this long;
-    # None: until the chunk ends (Immortal Tracker: ending tracks early causes
-    # most ID switches). Only the frames it matched are output.
-    max_coast_s: Optional[float] = None
     # Cost taken off a pair whose box comes from the same lifted instance as
     # the track's last box: SAM2 already followed that object across frames.
     instance_bonus: float = 1.0
-    # Such a pair is held only to the distance gate (max_centre_dist_m): a
-    # one-sided box's IoU and volume swing as its visible face changes, and
-    # the shape gates (or the GIoU gate) exist to stop jumps to a neighbour,
-    # which the shared identity already rules out.
-    instance_opens_shape_gates: bool = True
-    # Opt-in: a box is never matched to a track of another known class, whatever
-    # its cost, instance or appearance: AB3DMOT and SimpleTrack track each class
-    # on its own, and CenterPoint's tracker makes a pair of different classes
-    # infeasible. A class-less box (lidar_mos only) may continue any track,
-    # and a class-less track takes the first class it is given. Without it, a
-    # pedestrian's track beside a parked truck took the truck's box for 61
-    # frames on the VLS-128 drive (docs/tracking_measurements.md, "Class
-    # gate"). Off because the class flickers per frame upstream: on the
-    # labelled WATO chunk it broke tracks whose class alternates car / truck
-    # (ID switches 23 -> 93). Turn it on once class is stable per track.
-    class_consistent: bool = False
+    # The detector's boxes no fused row holds take part from this score up,
+    # whatever their returns; `gaps` offers those below it.
+    min_left_over_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
-class DuplicateGroup(BaseModel):
+class KindNoise(BaseModel):
+    """What the forecast of one kind of thing is worth."""
+
     model_config = ConfigDict(extra="forbid")
 
-    classes: list[str]
-    min_radius: float  # squared BEV centre distance, m² (CenterPoint's unit)
+    # Growth of the forecast's uncertainty, m/s^1.5 (its variance after T s is
+    # this squared * T^3 / 3), up to 1 m/s and above.
+    accel: float = Field(gt=0)
+    accel_moving: float = Field(gt=0)
+    # Noise of the detector's box centre from one frame to the next, and the
+    # error of its velocity.
+    box_sigma_m: float = Field(gt=0)
+    box_velocity_sigma_mps: float = Field(gt=0)
+    # A box of the whole thing that isn't the detector's: how far it lies from
+    # the detector's in rows that have both.
+    own_box_sigma_m: float = Field(default=0.3, gt=0)
+    # Its speed before anything is known of it, per axis.
+    start_speed_mps: float = Field(default=10.0, gt=0)
+
+
+class NoiseConfig(BaseModel):
+    """The tracker's noise per kind of thing. It decides how long a track is
+    kept without a box: until its place is no longer known to half a thing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Vehicles. Standing: what label_refinement measured of the same recording's
+    # standing cars. Driving: how far the detector's boxes lay from a straight
+    # forecast 0.5 to 2 s ahead on the July 7 recording, 1.5 to 1.7 from 1 to 9
+    # m/s and 1.2 above; 1.7 on November's at 2 s. Box: that recording's tracks
+    # (0.047 m along, 0.024 m across; 1.25 and 0.48 m/s). People and two-wheelers,
+    # measured the same way on that recording: people drift alike standing and
+    # walking (0.3 to 0.4 at 0.5 s), and the moving two-wheeler's is the one
+    # cyclist of nuScenes scene 1100 (0.7 to 0.9).
+    vehicle: KindNoise = KindNoise(
+        accel=0.43, accel_moving=1.6, box_sigma_m=0.05, box_velocity_sigma_mps=1.25
+    )
+    pedestrian: KindNoise = KindNoise(
+        accel=0.4,
+        accel_moving=0.4,
+        box_sigma_m=0.03,
+        box_velocity_sigma_mps=0.27,
+        own_box_sigma_m=0.08,
+        start_speed_mps=1.2,
+    )
+    two_wheeler: KindNoise = KindNoise(
+        accel=0.4,
+        accel_moving=0.8,
+        box_sigma_m=0.045,
+        box_velocity_sigma_mps=0.51,
+        own_box_sigma_m=0.12,
+        start_speed_mps=1.3,
+    )
+
+    def noise_of(self, kind: str) -> KindNoise:
+        return getattr(self, kind)
 
 
 class DuplicatesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # CenterPoint's circle NMS (det3d/core/utils/circle_nms_jit.py), before
-    # association, per frame: within one group, a fused box whose BEV centre
-    # lies within sqrt(min_radius) of a higher-ranked kept box is dropped. The
-    # radii are CenterPoint's nuScenes task heads
-    # (nusc_centerpoint_pp_02voxel_two_pfn_10sweep_circular_nms.py) for the
-    # vehicle classes: [car] 4, [truck] 12, [bus] 10. Its [motorcycle,
-    # bicycle] 0.85 and [pedestrian] 0.175 heads are left out: on scene-1100
-    # the pedestrian one removed real neighbours (docs/tracking_measurements.md).
-    # A box with no class (lidar_mos only) is in no group. Independent boxes
-    # precede detector-only additions; within each tier rank strong first,
-    # then by LiDAR points.
+    # CenterPoint's circle NMS (det3d/core/utils/circle_nms_jit.py) with the
+    # box itself in place of its radii, before association, per frame: of two
+    # fused boxes of one of these classes where the BEV centre of one lies
+    # inside the other, the lower-ranked is dropped. A truck's radius (3.46 m)
+    # would reach the next lane and drop the car there; its own box doesn't.
+    # Each class is compared with itself alone, as CenterPoint's heads are.
+    # Independent boxes precede detector-only additions; within each tier rank
+    # strong first, then by LiDAR points.
     enabled: bool = True
-    groups: list[DuplicateGroup] = Field(
-        default_factory=lambda: [
-            DuplicateGroup(classes=["car"], min_radius=4.0),
-            DuplicateGroup(classes=["truck"], min_radius=12.0),
-            DuplicateGroup(classes=["bus"], min_radius=10.0),
-        ]
-    )
-
-    @model_validator(mode="after")
-    def _one_group_per_class(self) -> "DuplicatesConfig":
-        seen: set[str] = set()
-        for g in self.groups:
-            twice = seen.intersection(g.classes)
-            if twice:
-                raise ValueError(f"classes {sorted(twice)} are in two groups")
-            seen.update(g.classes)
-        return self
+    classes: tuple[str, ...] = ("car", "truck", "bus")
 
 
 class RelinkConfig(BaseModel):
@@ -95,50 +102,15 @@ class RelinkConfig(BaseModel):
 
     # Offline-Poly's STWO (arXiv 2602.13772 §IV-C) after the forward pass
     # (relink.py): two of a chunk's tracks that never exist at once are fused
-    # when, at a frame, their observed or predicted boxes overlap, one to one
-    # by the blossom algorithm.
+    # when, at a frame, their observed or predicted boxes lie within half a
+    # thing of each other, one to one by the blossom algorithm.
     enabled: bool = True
     # "Predictions exceeding 1 second are discarded".
     horizon_s: float = 1.0
-    # θ_blo: fuse at cost 1 − similarity below this; "optimal performance
-    # occurs under a moderately relaxed threshold (around 0.9)" (§V-E).
-    max_cost: float = 0.9
-    # Eq. 3's IoU, in BEV or 3D; giou_3d is the alternative of Table VIII.
-    metric: Literal["iou_bev", "iou_3d", "giou_3d"] = "iou_bev"
     # Never fuse two tracks whose classes are both known and differ.
     class_consistent: bool = True
-    # Tracks sharing a lifted instance fuse whatever their IoU when their
-    # states are within association.max_centre_dist_m.
+    # Of the pairs that may fuse, those sharing a lifted instance come first.
     shared_instance: bool = True
-
-
-class AppearanceConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    # Appearance ReID from perception_2d's masklet descriptors (appearance.py):
-    # two boxes whose masklets look alike, within the association's distance
-    # gate, may be one object whatever their overlap, at BoT-SORT's cost
-    # min(geometric, d_cos / 2). Needs masklet_embeddings.npz on every chunk,
-    # which perception_2d writes only with its embeddings.enabled or its
-    # `embed` command; tracking raises before any chunk without it.
-    # Off: on the nuScenes GT scenes it changes little, because most ID
-    # switches there are between two tracks alive at once, which no ReID
-    # joins (docs/tracking_measurements.md).
-    enabled: bool = False
-    # Where it counts. relink: two tracks that never exist at once and look
-    # alike fuse when their states are within the distance gate.
-    # association: a box may continue a track it looks like, per frame; off,
-    # since it doubled the ID switches of the night scene, where the
-    # descriptors separate objects poorly.
-    relink: bool = True
-    association: bool = False
-    # Descriptors kept per masklet, evenly over its images: DeepSORT's gallery
-    # budget (nn_budget = 100).
-    budget: int = Field(default=100, ge=1)
-    # θ_emb: two masklets look alike under this cosine distance. None:
-    # calibrated on the bag's own masklet pairs (appearance.calibrate), since
-    # no published value fits these descriptors.
-    max_cosine_distance: Optional[float] = Field(default=None, gt=0.0, le=2.0)
 
 
 class StrongConfig(BaseModel):
@@ -216,6 +188,13 @@ class ConfirmationConfig(BaseModel):
     # MIN_DETS_ABOVE_POS_TH_FOR_TRACKS_PED, for every non-vehicle class.
     min_confident_other: int = Field(default=1, ge=0)
     vehicle_classes: tuple[str, ...] = ("car", "truck", "bus")
+    # Also confirmed is a track, of any class, with min_detector_frames
+    # instants whose row carries a detector box scored min_detector_score or
+    # more, whatever lies beside it: what the detector sees where the track is
+    # that often is there. A frame so counted is no more confident: its box may
+    # still be an unverified lift's.
+    min_detector_frames: int = Field(default=10, ge=1)
+    min_detector_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
 class GapsConfig(BaseModel):
@@ -264,9 +243,9 @@ class ComponentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     association: AssociationConfig = Field(default_factory=AssociationConfig)
+    noise: NoiseConfig = Field(default_factory=NoiseConfig)
     duplicates: DuplicatesConfig = Field(default_factory=DuplicatesConfig)
     relink: RelinkConfig = Field(default_factory=RelinkConfig)
-    appearance: AppearanceConfig = Field(default_factory=AppearanceConfig)
     strong: StrongConfig = Field(default_factory=StrongConfig)
     motion: MotionConfig = Field(default_factory=MotionConfig)
     filter: FilterConfig = Field(default_factory=FilterConfig)

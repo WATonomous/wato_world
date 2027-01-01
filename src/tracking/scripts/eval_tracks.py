@@ -33,8 +33,8 @@ by the frame's score). From those matches:
 - **switch causes**: every IDSW the association metrics count
   (wato_common.eval.mot.id_switches), split as SimpleTrack splits them (Pang
   et al., arXiv 2111.09621, Fig. 6): *early termination*, the object's
-  previous track had no box in the switch frame (this tracker's tracks coast
-  instead of ending, so "terminated" means it had stopped matching), or
+  previous track had no box in the switch frame (it ended, or had stopped
+  matching), or
   *wrong association*, the previous track was matched to something else in
   that frame. Each switch also records, as descriptions: whether the new
   track was born from a detector-only row (no lifted instance id to hold its

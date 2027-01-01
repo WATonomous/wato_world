@@ -1,11 +1,10 @@
 """tracking pipeline orchestrator.
 
 1. Per chunk: its fused proposals as per-frame detections (detections.py),
-   tracks over them (tracker.py), and the tracks that never exist at once
-   fused where they are one object (relink.py), the frames they missed filled
-   with the detector's low-scored boxes (gaps.py), named "<chunk_id>-<n>". With
-   `appearance` on, both also read perception_2d's masklet descriptors
-   (appearance.py), under one threshold calibrated over the bag.
+   tracks over them and the detector's boxes none of them holds (tracker.py),
+   the tracks that never exist at once fused where they are one object
+   (relink.py), the frames they missed filled with the detector's low-scored
+   boxes (gaps.py), named "<chunk_id>-<n>".
 2. Each chunk's tracks linked to the next chunk's across the span they share
    (stitch.py). A chain of linked tracks is one track of the bag, named after
    its first.
@@ -41,7 +40,6 @@ from wato_common.artifact_store import (
     chunk_root,
     chunks_index_path,
     local_path,
-    masklet_embeddings_path,
     proposals_path,
     track_confirmation_path,
     track_summaries_path,
@@ -51,7 +49,6 @@ from wato_common.artifacts import ArtifactFormatError, proposals, tracks
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_tracking import (
-    appearance,
     detections,
     existence,
     gaps,
@@ -61,7 +58,6 @@ from wato_tracking import (
     summary,
     tracker,
 )
-from wato_tracking.appearance import Calibration, MemberCost
 from wato_tracking.config import ComponentConfig
 from wato_tracking.tracker import Observation
 
@@ -70,49 +66,27 @@ log = logging.getLogger(__name__)
 _COMPONENT = "tracking"
 
 
-def bag_appearance(
-    cfg: ComponentConfig, bag_id: str, chunk_ids: list[str]
-) -> tuple[dict[str, MemberCost], Optional[Calibration]]:
-    """Each chunk's appearance cost (config `appearance`), and the calibration
-    behind its threshold; ({}, None) with appearance off."""
-    if not cfg.appearance.enabled:
-        return {}, None
-    return appearance.for_bag(
-        bag_id,
-        chunk_ids,
-        cfg.appearance.budget,
-        cfg.appearance.max_cosine_distance,
-    )
-
-
 def track_chunk(
-    cfg: ComponentConfig,
-    bag_id: str,
-    chunk_id: str,
-    member_cost: Optional[MemberCost] = None,
+    cfg: ComponentConfig, bag_id: str, chunk_id: str
 ) -> list[list[Observation]]:
-    """The chunk's tracks, each its observations in time order. member_cost:
-    the chunk's entry of bag_appearance, None without appearance."""
+    """The chunk's tracks, each its observations in time order."""
     rows = io.load_proposals(bag_id, chunk_id)
     if cfg.confirmation.enabled:
         _require_verdicts(bag_id, chunk_id, rows)
-    det_frames = detections.frames(rows, cfg.strong, cfg.duplicates)
-    out = tracker.run(
-        det_frames,
-        cfg.association,
-        member_cost if cfg.appearance.association else None,
+    min_score = cfg.association.min_left_over_score
+    frames = tracker.with_left_over(
+        detections.frames(rows, cfg.strong, cfg.duplicates),
+        rows,
+        gaps.unused(rows),
+        min_score,
+        cfg.strong.min_detector_score,
     )
+    out = tracker.run(frames, cfg.association, cfg.noise)
     if cfg.relink.enabled:
-        out = relink.relink(
-            out,
-            det_frames,
-            cfg.relink,
-            cfg.association.max_centre_dist_m,
-            member_cost if cfg.appearance.relink else None,
-        )
+        out = relink.relink(out, frames, cfg.relink, cfg.noise)
     if cfg.gaps.enabled:
-        out = gaps.fill(out, rows, cfg.gaps, cfg.association, cfg.duplicates)
-    log.info("chunk %s: %d frames, %d tracks", chunk_id, len(det_frames), len(out))
+        out = gaps.fill(out, rows, cfg.gaps, cfg.duplicates, min_score)
+    log.info("chunk %s: %d frames, %d tracks", chunk_id, len(frames), len(out))
     return out
 
 
@@ -366,7 +340,8 @@ def _judgement(
         n_lift_verified=sum(d.lift_verified is True for d in dets),
         n_lift_unverified=sum(d.lift_verified is False for d in dets),
         n_mask_disagrees=sum(d.mask_agrees is False for d in dets),
-        n_detector_only=sum(d.detector_only and d.can_birth for d in dets),
+        n_detector_only=sum(d.sure_alone for d in dets),
+        n_detector_frames=summary.detector_frames(line, cfg.confirmation),
         n_required=(
             summary.required_confident(s, line, cfg.motion, cfg.confirmation)
             if cfg.confirmation.enabled
@@ -389,10 +364,6 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
         inputs["lidar_preprocessing"] = made_from.run_of(
             "lidar_preprocessing", bag_id, chunk_id
         )
-    if cfg.appearance.enabled:
-        inputs["masklet embeddings"] = made_from.file_id(
-            masklet_embeddings_path(bag_id, chunk_id)
-        )
     return made_from.Recipe.of(cfg, inputs)
 
 
@@ -401,7 +372,6 @@ def _write_chunk_manifest(
     chunk_id: str,
     config_path: Optional[str],
     cfg: ComponentConfig,
-    calibration: Optional[Calibration],
     made: made_from.Recipe,
 ) -> None:
     """Record the config and inputs behind this chunk's tracks."""
@@ -425,11 +395,6 @@ def _write_chunk_manifest(
                 if cfg.existence.enabled
                 else {}
             ),
-            **(
-                {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                if cfg.appearance.enabled
-                else {}
-            ),
         },
         outputs={
             "tracks": tracks_path(bag_id),
@@ -437,14 +402,7 @@ def _write_chunk_manifest(
             "track_confirmation": track_confirmation_path(bag_id),
         },
         config_path=config_path,
-        extra={
-            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
-            **(
-                {"appearance_calibration": dataclasses.asdict(calibration)}
-                if calibration is not None
-                else {}
-            ),
-        },
+        extra=made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
         filename=common_manifest.component_manifest_name("tracking"),
     )
 
@@ -493,10 +451,7 @@ def run(
             "(run proposal_generation)"
         )
     made = {cid: _recipe(cfg, bag_id, cid) for cid in chunk_ids}
-    costs, calibration = bag_appearance(cfg, bag_id, chunk_ids)
-    per_chunk = {
-        cid: track_chunk(cfg, bag_id, cid, costs.get(cid)) for cid in chunk_ids
-    }
+    per_chunk = {cid: track_chunk(cfg, bag_id, cid) for cid in chunk_ids}
     frames, summaries, judged = link_and_summarize(cfg, bag_id, index, per_chunk)
     for cid in chunk_ids:
         made_from.begin(_COMPONENT, bag_id, cid)
@@ -504,7 +459,7 @@ def run(
     io.write_confirmation(bag_id, judged)
     tracks.write(bag_id, frames, summaries)
     for cid in chunk_ids:
-        _write_chunk_manifest(bag_id, cid, config_path, cfg, calibration, made[cid])
+        _write_chunk_manifest(bag_id, cid, config_path, cfg, made[cid])
     log.info(
         "tracking complete for bag %s: %d chunks, %d tracks",
         bag_id,

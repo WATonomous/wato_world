@@ -66,6 +66,11 @@ class BoxKalmanFilter:
             + [n.meas_extent_sigma**2] * 3
         )
 
+    def measured_with(self, pos_sigma: float) -> None:
+        """Set the position noise of the boxes that follow, for a track whose
+        boxes come from sources of different accuracy."""
+        self._R[:3, :3] = np.eye(3) * pos_sigma**2
+
     def predict(self, dt: float) -> Box3D:
         """Advance the state by dt seconds; returns the predicted box."""
         dt = max(float(dt), 0.0)
