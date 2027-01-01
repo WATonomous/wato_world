@@ -4,9 +4,12 @@ map (trusted up close) and the sweep's own LiDAR returns."""
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from wato_common.sensor_model import get_sensor_model
 from wato_semantic_lifting.config import VisibilityConfig
 from wato_semantic_lifting.visibility import (
+    beam_step_px,
     depth_map_visible,
     lidar_occluder,
     pooled_occluder,
@@ -72,6 +75,63 @@ def test_lidar_occluder_is_the_nearest_return_in_the_cell_window():
     # Points 0/1 share a cell; point 2 is two cells away, outside a 1-cell window.
     occ = _lidar([10, 12, 30], [10, 10, 10], [20.0, 5.0, 3.0])
     assert occ.tolist() == [5.0, 5.0, 3.0]
+
+
+@pytest.mark.parametrize("step_deg", [0.4, 0.2])
+def test_a_pole_hides_what_is_behind_it_and_not_what_is_beside_it(step_deg):
+    """A pole 0.3 m wide at 10 m before a car at 30 m, every ring sampled at the
+    scanner's step. The car's returns behind the pole are hidden, all of them;
+    those two cells or more beside its outermost returns are not."""
+    focal, size = 1000.0, (640, 480)
+    az = np.radians(np.arange(-10, 10, step_deg) + 0.05)
+    u = 320 + focal * np.tan(az)
+    u, v = (x.ravel() for x in np.meshgrid(u, np.arange(200, 280, 20.0)))
+    half = 0.15 / 10 * focal  # of the pole, px
+    on_pole = np.abs(u - 320) < half
+    # The beams that meet the pole and, seen from a camera a little aside,
+    # the car behind it: one return each.
+    ui = np.round(np.concatenate([u, u[on_pole]])).astype(int)
+    vi = np.round(np.concatenate([v, v[on_pole]])).astype(int)
+    d = np.concatenate([np.where(on_pole, 10.0, 30.0), np.full(on_pole.sum(), 30.0)])
+    cell = beam_step_px(step_deg, focal)
+    occ = _lidar(ui, vi, d, size=size, cell_px=cell)
+    car = d == 30.0
+    hidden = occ < 30.0
+    off = np.abs(ui - 320)
+    assert hidden[car & (off < half)].all()
+    assert not hidden[car & (off > half + 2 * cell + 1)].any()
+    # Beside it some are hidden, but over no wider a strip than the window.
+    assert (car & ~hidden & (off < half + 3 * cell)).any()
+
+
+def test_a_surface_has_no_holes_between_its_returns():
+    """Whatever the phase, a point behind a surface sampled at the step has one
+    of its returns within the window."""
+    for step_deg, focal in ((0.4, 1030.0), (0.2, 1030.0), (0.332, 1266.0)):
+        cell = beam_step_px(step_deg, focal)
+        near = np.arange(100, 900, np.radians(step_deg) * focal)
+        far = np.arange(110, 890)
+        ui = np.concatenate([np.round(near).astype(int), far])
+        d = np.concatenate([np.full(len(near), 5.0), np.full(len(far), 30.0)])
+        occ = _lidar(ui, np.full(len(ui), 50), d, size=(1280, 100), cell_px=cell)
+        assert (occ == 5.0).all()
+
+
+def test_the_cell_is_the_beam_step_in_the_image():
+    vlp, vls = (get_sensor_model(s).azimuth_res_deg for s in ("vlp32c", "vls128"))
+    assert beam_step_px(vlp, 1030.0) == pytest.approx(7.16, abs=0.01)
+    assert beam_step_px(vls, 1030.0) == pytest.approx(3.58, abs=0.01)
+    # Another camera of the same rig, at half the focal length.
+    assert beam_step_px(vlp, 515.0) == pytest.approx(3.58, abs=0.01)
+    assert beam_step_px(vls, 100.0) == 1.0
+
+
+@pytest.mark.parametrize("cell_px", [1.0, 3.58, 7.16, 8.0])
+def test_every_pixel_of_the_image_has_a_cell(cell_px):
+    ui, vi = (x.ravel() for x in np.meshgrid(np.arange(64), np.arange(48)))
+    d = np.arange(len(ui), dtype=np.float32) + 1
+    occ = _lidar(ui, vi, d, cell_px=cell_px)
+    assert (occ <= d).all()
 
 
 def test_ground_never_occludes():

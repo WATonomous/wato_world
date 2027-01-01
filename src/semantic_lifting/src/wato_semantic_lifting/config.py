@@ -14,7 +14,6 @@ class VisibilityConfig(BaseModel):
     tolerance_m: float = 0.5
     neighborhood: int = 3
     depth_map_max_range_m: float = 10.0
-    lidar_cell_px: int = 8
     lidar_neighborhood_cells: int = 1
     lidar_tolerance_per_m: float = 0.05
 

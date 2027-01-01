@@ -44,10 +44,12 @@ projected points.
 ## Visibility: the LiDAR occluder
 
 The sweep's own non-ground returns, projected, give the nearest surface around
-a pixel: a z-buffer of `lidar_cell_px` cells, min-pooled over
+a pixel: a z-buffer of square cells, min-pooled over
 (2·`lidar_neighborhood_cells`+1)² cells, passed when
-`d ≤ occluder · (1 + lidar_tolerance_per_m) + tolerance_m`.
+`d ≤ occluder · (1 + lidar_tolerance_per_m) + tolerance_m`. A cell is as wide as
+the scanner's azimuth step in the image ("The cell follows the scanner", below).
 
+Measured with cells of a fixed size on the VLP-32C, whose step is 7.2 px there.
 Graded against the depth map where it is accurate (in-mask points at 5–10 m;
 34,347 the map calls visible, 5,394 occluded):
 
@@ -66,6 +68,50 @@ rejections are points on car bodies standing behind another car; at 8 px / 1
 cell the rejected far points sit in window glass (returns from behind the car)
 and above roofs. Ground is excluded as an occluder: it sits in front of an
 object's lower edge in the image without hiding it.
+
+### The cell follows the scanner (2027-01-01)
+
+Cells of 8 px fit the VLP-32C: its beams land 7.2 px apart (0.40° at fx 1030).
+The VLS-128's land 3.6 px apart (0.20°), so a near thing is sampled without
+holes, and 8 px cells hid everything within 8 to 16 px of its edge: up to 0.8 m
+at 50 m.
+
+Vehicles the 3D detector is sure of (score ≥ 0.5) that have a mask, every 20th
+frame of the July 7 recording (VLP-32C) and the November 24 one (VLS-128). A
+car's own returns are the non-ground ones inside the detector's box (0.3 m
+margin) and inside its mask:
+
+| Own returns kept | 0–15 m | 15–30 m | 30–45 m | 45–60 m |
+|---|---|---|---|---|
+| July 7, 8 px | 0.97 | 0.93 | 0.93 | 0.85 |
+| November 24, 8 px | 0.91 | 0.84 | 0.81 | 0.65 |
+| November 24, 4 px | 0.93 | 0.94 | 0.93 | 0.87 |
+
+| Cars that lose over 40% of them | 0–15 m | 15–30 m | 30–45 m | 45–60 m |
+|---|---|---|---|---|
+| July 7, 8 px | 0% | 2% | 2% | 0% |
+| November 24, 8 px | 0% | 7% | 20% | 43% |
+| November 24, 4 px | 0% | 1% | 0% | 3% |
+
+| Returns from behind the car that pass, per own return | 0–15 m | 15–30 m | 30–45 m | 45–60 m |
+|---|---|---|---|---|
+| July 7, 8 px | 1.6% | 1.2% | 2.1% | 3.6% |
+| November 24, 4 px | 0.3% | 0.5% | 1.4% | 2.9% |
+
+So a cell is the sweep's own azimuth step times the camera's focal length, at
+least 1 px: 7.1 px on July 7, 3.6 px on November 24, 7.3 px on nuScenes (4.6 px
+in its back camera). The step is measured on each sweep
+(`WorldSweep.azimuth_res_deg`): the first quartile of the angles between
+neighbouring returns of a ring. About 60 sweeps of each recording:
+
+| | data sheet | measured, smallest to largest |
+|---|---|---|
+| VLP-32C, July 7 | 0.398° | 0.389–0.400° |
+| VLS-128, November 24 | 0.199° | 0.198–0.201° |
+| HDL-32E, nuScenes | 0.332° | 0.327–0.329° |
+
+The mode or the median would be fragile on the VLS-128: along a ring, a third of
+the returns lie 0°, a third 0.2° and a third 0.4° from the one before.
 
 ## Visibility: the combined test
 

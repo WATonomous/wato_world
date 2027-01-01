@@ -51,7 +51,6 @@ from wato_semantic_lifting.pipeline import run
 MS = 1_000_000
 BAG, CHUNK, CAM, SEQ, SWEEP = "b", "0000", "CAM_FRONT", 7, 3
 W, H = 64, 48
-K = [[50.0, 0.0, 32.0], [0.0, 50.0, 24.0], [0.0, 0.0, 1.0]]
 # Camera looking along ego +x: optical z = ego x, x = -ego y, y = -ego z.
 EGO_T_CAM = [[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]]
 # World == ego (identity pose). Points 0-2 land inside the mask, 3 beside it,
@@ -73,12 +72,15 @@ def _stage_chunk(
     points: np.ndarray = POINTS,
     ground_mask: bool = True,
     ground: tuple[int, ...] = (),
+    focal: float = 50.0,
+    ring: np.ndarray | None = None,
 ) -> None:
     """One sweep of `points`; per (camera, det_score) one frame, all cameras
     looking along ego +x, a masklet m_<camera> over the pixels points 0-2 land
     on, and a depth map of depth_m everywhere (None: no depth artifact).
     The sweep's ground_mask marks the points in `ground` (ground_mask=False:
-    the sweep has none)."""
+    the sweep has none). focal: the cameras',
+    px. ring: the points', all one by default."""
     write_table(
         [
             {
@@ -138,7 +140,9 @@ def _stage_chunk(
         Calibration(
             cameras={
                 cam: CameraCalibration(
-                    cam_id=cam, K=np.array(K), ego_T_cam=np.array(EGO_T_CAM, float)
+                    cam_id=cam,
+                    K=np.array([[focal, 0, W / 2], [0, focal, H / 2], [0, 0, 1]]),
+                    ego_T_cam=np.array(EGO_T_CAM, float),
                 )
                 for cam, _ in cams
             },
@@ -158,6 +162,7 @@ def _stage_chunk(
             y=points[:, 1],
             z=points[:, 2],
             origin=np.zeros(3),
+            ring=np.zeros(len(points), np.uint16) if ring is None else ring,
             ground_mask=is_ground if ground_mask else None,
         ),
     )
@@ -305,6 +310,29 @@ def test_points_behind_a_nearer_lidar_return_take_no_label():
     assert labels.point_indices.tolist() == [5]
 
 
+def test_the_window_is_as_wide_as_the_sweeps_beam_step():
+    """A return of a car at 50 m, and one of a pole at 10 m, 8 px beside it. At 0.4
+    degrees a beam (7.2 px) the pole could reach there unseen, so the car's
+    return counts as hidden. At 0.2 (3.6 px) it could not, so it is seen. The
+    step is the one of the returns behind the camera."""
+    focal = 1030.0
+    points = np.array([[50.0, 0.0, 0.0], [10.0, -8 * 10 / focal, 0.0]])
+    found = {}
+    for step in (0.4, 0.2):
+        a = np.radians(np.arange(120, 240, step))
+        behind = 20 * np.column_stack([np.cos(a), np.sin(a), 0 * a])
+        _stage_chunk(
+            points=np.vstack([points, behind]),
+            depth_m=60.0,
+            focal=focal,
+            ring=np.array([1, 1] + [0] * len(a), np.uint16),
+        )
+        run(ComponentConfig(), bag_id=BAG, force=True)
+        labels = lifted_labels.read_sweep(BAG, CHUNK, SWEEP)
+        found[step] = labels.point_indices.tolist()
+    assert found == {0.4: [1], 0.2: [0, 1]}
+
+
 def test_a_return_outside_every_mask_still_hides_points_inside_one():
     """Point 0 (20 m) lands just inside the mask's left edge (pixel 21); a
     return at 5 m lands one z-buffer cell to its left (pixel 15), outside the
@@ -354,6 +382,15 @@ def test_ground_inside_a_mask_takes_no_label():
 def test_a_sweep_without_a_ground_mask_stops_the_run():
     _stage_chunk(ground_mask=False)
     with pytest.raises(ArtifactFormatError, match="ground_mask"):
+        run(ComponentConfig(), bag_id=BAG)
+
+
+def test_a_sweep_without_rings_stops_the_run():
+    """Nothing says how far apart its beams are."""
+    _stage_chunk()
+    world = lidar_sweeps.ProcessedSweeps.load(BAG, CHUNK).world(SWEEP)
+    lidar_sweeps.write_world(BAG, CHUNK, SWEEP, replace(world, ring=None))
+    with pytest.raises(ArtifactFormatError, match="no ring"):
         run(ComponentConfig(), bag_id=BAG)
 
 

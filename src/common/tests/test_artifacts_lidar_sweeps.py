@@ -4,6 +4,7 @@ and world sweeps + dynamic masks (lidar_preprocessing → consumers)."""
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -77,6 +78,61 @@ def test_world_round_trip():
 def test_world_arrays_must_share_n():
     with pytest.raises(ValueError, match="ground_mask"):
         ls.write_world(BAG, CHUNK, 7, _world(ground_mask=np.zeros(3, bool)))
+
+
+def _spin(step_deg: float, keep: np.ndarray | None = None, rings: int = 16):
+    """A full turn of a scanner at (5, -3), each ring's range its own."""
+    a = np.arange(0.0, 360.0, step_deg)
+    az, ring = (x.ravel() for x in np.meshgrid(np.radians(a), np.arange(rings)))
+    az = az - np.radians(0.3) * ring  # a laser points aside
+    order = np.argsort(np.tile(np.arange(len(a)), rings), kind="stable")  # firing
+    az, ring = az[order], ring[order]
+    if keep is not None:
+        az, ring = az[keep[: len(az)]], ring[keep[: len(ring)]]
+    r = 10.0 + ring
+    return ls.WorldSweep(
+        x=5 + r * np.cos(az),
+        y=-3 + r * np.sin(az),
+        z=np.zeros(len(az)),
+        origin=np.array([5.0, -3.0, 1.0]),
+        ring=ring.astype(np.uint16),
+    )
+
+
+@pytest.mark.parametrize("step_deg", [0.4, 0.332, 0.2])
+@pytest.mark.parametrize("missing", [0.0, 0.3, 0.6])
+def test_the_azimuth_step_survives_missing_returns(step_deg, missing):
+    """Single returns missing at random, and a third of the turn empty."""
+    rng = np.random.default_rng(0)
+    keep = rng.random(40000) >= missing
+    keep[:5000] = False
+    found = _spin(step_deg, keep).azimuth_res_deg()
+    assert found == pytest.approx(step_deg, rel=0.02)
+
+
+def test_two_returns_in_one_direction_are_no_step():
+    """The VLS-128's rings repeat one azimuth in three: 0, 0, 0.2, 0.6, 0.6, ..."""
+    a = np.radians((np.arange(0, 360, 0.6)[:, None] + [0.0, 0.0, 0.2]).ravel())
+    sweep = ls.WorldSweep(
+        x=10 * np.cos(a),
+        y=10 * np.sin(a),
+        z=0 * a,
+        origin=np.zeros(3),
+        ring=np.zeros(len(a), np.uint16),
+    )
+    assert sweep.azimuth_res_deg() == pytest.approx(0.2, rel=0.01)
+
+
+def test_the_azimuth_step_needs_rings_and_an_origin():
+    sweep = _spin(0.4)
+    for name in ("ring", "origin"):
+        with pytest.raises(ValueError, match="no ring or no origin"):
+            replace(sweep, **{name: None}).azimuth_res_deg()
+    alone = ls.WorldSweep(
+        x=np.ones(2), y=np.ones(2), z=np.ones(2), origin=np.zeros(3),
+        ring=np.array([0, 1], np.uint16),
+    )  # fmt: skip
+    assert alone.azimuth_res_deg() == 0.0
 
 
 def test_dynamic_mask_must_be_bool_and_aligned():
