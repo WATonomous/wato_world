@@ -407,9 +407,9 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
 
 
 def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
-    """(the track's measurements, the origin they are relative to). An untrusted frame's box and returns measure nothing:
-    the path carries the box through it. Its outline does: a mask is the
-    object's whatever the returns behind it hit."""
+    """(the track's measurements, the origin they are relative to). An untrusted
+    frame's box and returns measure nothing: the path carries the box through it.
+    Its outline does: a mask is the object's whatever the returns behind it hit."""
     frames, cls, trusted = b.line[tid], b.summary_of[tid].cls, b.trusted[tid]
     p3, still = b.boxes[tid], tid in b.parked
     seen = [

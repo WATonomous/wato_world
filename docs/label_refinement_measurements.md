@@ -962,38 +962,16 @@ Against main the height is better by 2.1 cm [0.8, 3.4].
   there the detector's share of it on the far side is anywhere from 0 to 100 % when
   the tracks are drawn again, on a seen face from 29 to 79 %. In July no share
   spreads over more than 16 points. `measure-noise` stops where one spreads over
-  more than 50. So November runs on July's file. Against November's own values
-  with the far side's error split evenly, 161 vehicles, no labels:
+  more than 50. So November runs on July's file (its cars: "Hidden ends are
+  bounds").
 
-  | | main | noise of the run | own values | July's file |
-  |---|---|---|---|---|
-  | over 0.8 m shorter than the detector | 20 | 25 | 22 | **14** |
-  | of those with a detector box over 4.4 m, under 3.0 m | 3 | 5 | 4 | **1** |
-  | car length, mean, m (detector 4.82) | 4.40 | 4.36 | 4.41 | 4.47 |
-  | the same, median | 4.43 | 4.43 | 4.49 | 4.51 |
-  | near end past the outermost return, spread of cars, 30-100 returns, cm | 13.1 | 2.9 | 3.2 | **4.9** |
-  | the same, 100-300 returns | 10.3 | 2.2 | 2.8 | **5.4** |
-  | the same, over 300 | 6.4 | 1.7 | 2.9 | **6.7** |
-  | bottom against measured road, 67 moving, mean size, cm | 4.6 | 6.6 | 6.7 | 6.3 |
-  | the same, 5 parked | 3.3 | 6.9 | 6.9 | 7.1 |
-  | roofs over 10 cm under the highest hit | 5 | 1 | 1 | 1 |
-
-  Seven cars something hides now and then, length in m, main, July's file and the
-  detector: 3.69, 4.46, 4.87; 3.57, 4.55, 4.94; 4.35, 4.76, 5.18; 2.45, 4.10,
-  5.08; 2.80, 4.08, 4.85; 4.50, 3.29, 4.81; 4.37, 3.83, 4.75. The last two get
-  shorter. Bottoms are worse than on main.
-
-  The spread misses the mark set beforehand, at most 0.5 cm more than with the own
-  values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
+  How far the near ends of cars spread misses the mark set beforehand, at most
+  0.5 cm more than with the own values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
   VLP-32C's by 9 to 11, so with July's values the box holds less tightly to them.
   A vehicle half a metre to two metres short is the larger error.
   A file of its own needs more VLS-128 recordings than these four clips. It would
   gain the near ends of close cars (over 300 returns), which spread by 2.9 cm with
   the own values and by 6.7 cm with July's.
-- **Partly hidden cars can come out short.** An outline or the returns that stop
-  at what stands in front are taken for the car's end. 12 of 244 vehicles are over
-  0.8 m shorter than the detector has them (13 on main), and the cars of known
-  size, all clearly visible, don't show it.
 
 ### Hidden ends are bounds (2026-12-31)
 
@@ -1041,8 +1019,6 @@ November recording (VLS-128), four clips, 161 vehicles, under the same file:
 | the same, 5 parked | 3.3 | 7.1 | 7.1 |
 | roofs over 10 cm under the highest hit | 5 | 1 | 1 |
 
-The seven cars listed in "One file for both scanners" come to 4.59, 4.66, 4.88,
-4.82, 4.28, 4.74 and 4.43 m: all longer than on main and with the file alone.
 Four of the six are two buses and two trucks. With the VLS-128's own values, the
 far side's error split evenly, the near ends of close cars spread by 2.6 cm
 instead of 7.0, but 10 vehicles stay short instead of 6.
