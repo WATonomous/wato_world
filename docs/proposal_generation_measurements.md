@@ -346,6 +346,26 @@ the bag takes about one chunk's time. Sharing one neighbour search at the
 largest radius across the six scales was 4–10× faster on most frames but
 1.4 s on a dense one, and is not used.
 
+### Clustering without the pair list (2027-01-01)
+
+On a pooled VLS-128 cloud clustering was nine tenths of a frame's proposals: a
+point has several hundred neighbours within the largest radius, and every pair
+was stored and walked once per radius. The kernel now looks only at pairs that
+decide a label (`_dbscan_kernel`). On 21 pooled clouds of three recordings every
+label at every radius is the same number as before. Processor time on one core:
+
+| cloud | returns | before | now |
+|---|---:|---:|---:|
+| VLP-32C, 6 frames | 79–122k | 0.7–1.3 s | 0.2–0.4 s |
+| HDL-32E pooled the same way, 6 frames | 44–78k | 0.2–0.8 s | 0.1–0.2 s |
+| VLS-128, 2 frames | 444k, 584k | 9.4 s, 8.7 s | 1.1 s, 1.4 s |
+| VLS-128, 7 frames | 705–969k | pair list 1.2–2.4 GB | 1.5–2.7 s |
+
+The seven largest don't fit the old kernel into the 2 GB the comparison had;
+there the same labelling ran with each pair looked at twice instead of stored.
+A whole VLS-128 frame of proposals takes 2–5 s of one core, 10.7 s before on the
+one frame measured both ways (2.1 s now), and the process peaks at 1.1 GB.
+
 ## Boxing the verified segment (`verified_clusters`, nuScenes, 2026-11-17)
 
 `lifted.support_method: verified_clusters` (opt-in): a verified instance's

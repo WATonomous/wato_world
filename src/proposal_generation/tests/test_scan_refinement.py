@@ -196,7 +196,7 @@ def _ordered_dbscan(xyz, radius, min_samples):
 
 @pytest.mark.parametrize("seed", range(5))
 def test_dbscan_matches_ordered_expansion(seed):
-    """Every radius from one neighbour pass gives ordered DBSCAN's labels,
+    """Every radius gives ordered DBSCAN's labels,
     numbering and border ties included, in the given radius order."""
     from wato_proposal_generation.scan_refinement import build_bank
 
@@ -228,6 +228,53 @@ def test_dbscan_counts_neighbours_at_exactly_the_radius(seed):
     for scale in build_bank(xyz, (r, r * 0.999), 5):
         expected = _ordered_dbscan(xyz, scale.radius_m, 5)
         np.testing.assert_array_equal(scale.labels, expected)
+
+
+@pytest.mark.parametrize("min_samples", [1, 2, 5, 40])
+@pytest.mark.parametrize("step", [0.1, 0.05])
+def test_dbscan_on_a_pooled_cloud(step, min_samples):
+    """A street's worth of a voxel-sampled cloud: walls, a car-sized box, thin
+    poles and stray returns, one per voxel and some on the voxel's corner. Most
+    cells are then full, and many pairs lie at a radius exactly."""
+    from wato_proposal_generation.scan_refinement import build_bank
+
+    rng = np.random.default_rng(int(step * 100) + min_samples)
+    wall = rng.uniform([0, 0, 0], [6, 0.2, 2], (1500, 3))
+    car = rng.uniform([1, 1.1, 0], [4, 2.4, 1.2], (1200, 3))
+    poles = rng.uniform(0, 0.15, (200, 3)) * [1, 1, 15] + np.repeat(
+        rng.uniform([0, 2, 0], [6, 5, 0], (8, 3)), 25, axis=0
+    )
+    stray = rng.uniform([-3, -3, 0], [9, 8, 4], (300, 3))
+    xyz = np.concatenate([wall, car, poles, stray])
+    on_corner = rng.random(len(xyz)) < 0.6
+    xyz[on_corner] = np.round(xyz[on_corner] / step) * step
+    xyz = np.unique(xyz, axis=0)
+    xyz = xyz[rng.permutation(len(xyz))] + np.array([512.0, -2048.0, 16.0])
+    radii = (1.25, 0.8, 0.5, 0.3, 0.1)
+    for scale in build_bank(xyz, radii, min_samples):
+        expected = _ordered_dbscan(xyz, scale.radius_m, min_samples)
+        np.testing.assert_array_equal(scale.labels, expected)
+
+
+def test_dbscan_radius_is_closed_to_the_last_bit():
+    """Two points exactly the radius apart are neighbours; at the next
+    representable distance they aren't."""
+    from wato_proposal_generation.scan_refinement import build_bank
+
+    r = 0.75
+    for gap in (r, np.nextafter(r, 0), np.nextafter(r, 1)):
+        xyz = np.array([[0.0, 0, 0], [gap, 0, 0], [0, 0, 9.0]])
+        for axes in ([0, 1, 2], [1, 2, 0], [2, 0, 1]):
+            (scale,) = build_bank(xyz[:, axes], (r,), 2)
+            assert scale.labels.tolist() == ([0, 0, -1] if gap <= r else [-1] * 3)
+
+
+@pytest.mark.parametrize("radii", [(), (0.5, 0.0)])
+def test_dbscan_needs_positive_radii(radii):
+    from wato_proposal_generation._dbscan_kernel import multiscale_dbscan
+
+    with pytest.raises(ValueError, match="positive"):
+        multiscale_dbscan(np.zeros((6, 3)), radii, 5)
 
 
 def test_dbscan_rejects_non_finite_points():
