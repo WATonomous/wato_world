@@ -46,7 +46,7 @@ tracking:
     min_detector_birth_score: 0.6    # a detector-only box starts a track only this sure (ByteTrack)
 
   motion:
-    min_frames: 7                    # fewer: "unknown"; else moving iff further than its largest box side
+    min_frames: 7                    # fewer: "unknown"; else moving iff further than its largest box side, or its detector boxes (this many) travelled > 1 m
     endpoint_frames: 3
 
   filter:                            # drop a track only if short AND weak

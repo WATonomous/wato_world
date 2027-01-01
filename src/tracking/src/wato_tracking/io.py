@@ -47,6 +47,9 @@ CONFIRMATION_SCHEMA = pa.schema(
         # the largest box side it must exceed (wato_common.tracking.motion).
         pa.field("net_displacement_m", pa.float64()),
         pa.field("max_side_m", pa.float64()),
+        # And how far the detector's boxes on it travelled; null under
+        # motion.min_frames of them.
+        pa.field("detector_travel_m", pa.float64()),
         pa.field("first_timestamp_ns", pa.int64()),
         pa.field("last_timestamp_ns", pa.int64()),
         pa.field("n_strong", pa.int64()),

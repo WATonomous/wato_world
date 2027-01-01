@@ -260,12 +260,17 @@ def test_strong_needs_two_sources_or_a_confident_dense_lift():
 
 def test_motion_state_is_further_than_its_own_size():
     cfg = MotionConfig()
-    assert summary.motion_state(3, 5.0, cfg) == "unknown"
+    assert summary.motion_state(3, 5.0, 5.0, cfg) == "unknown"
     # A parked car whose one-sided box slid 1.8 m along it as the ego drove
     # past (largest side 4.7 m) is parked; 1 m net used to call it moving.
-    assert summary.motion_state(100, 1.8 / 4.7, cfg) == "parked"
+    assert summary.motion_state(100, 1.8 / 4.7, None, cfg) == "parked"
     # One that drove further than its own length moved.
-    assert summary.motion_state(100, 6.0 / 4.7, cfg) == "moving"
+    assert summary.motion_state(100, 6.0 / 4.7, None, cfg) == "moving"
+    # A car that drove 3 m: less than its length, but its whole box went along.
+    assert summary.motion_state(100, 3.0 / 4.7, 2.9, cfg) == "moving"
+    assert summary.motion_state(100, 3.0 / 4.7, 0.4, cfg) == "parked"
+    # The detector's boxes can cover only the time it stood.
+    assert summary.motion_state(100, 6.0 / 4.7, 0.0, cfg) == "moving"
 
 
 # --------------------------------------------------------------------------
@@ -276,7 +281,8 @@ def _object_rows(chunk_id, objects, frames=range(N)):
     """Fused proposals for each object in each frame k of `frames` (chunk
     sweep = position in `frames`). An object is a dict: name, cls, xy(k),
     mos (a lidar_mos member), lifted (a lifted member), verified (the set of
-    frames whose lift a LiDAR segment backs; None: no verdict at all)."""
+    frames whose lift a LiDAR segment backs; None: no verdict at all), detected
+    (a detector box that joined it)."""
     rows = []
     for s, k in enumerate(frames):
         for j, o in enumerate(objects):
@@ -317,8 +323,30 @@ def _object_rows(chunk_id, objects, frames=range(N)):
                         ),
                     )
                 )
+            box = None
+            if o.get("detected"):
+                members.append(f"det-{o['name']}-{s}")
+                box = DetectorBox(
+                    source="fusion_detector",
+                    id=members[-1],
+                    **dict(cx=x, cy=y, cz=0.8, w=1.9, l=4.7, h=1.6, heading=0.0),
+                    **dict(vx=0.0, vy=0.0, cls="car", score=0.3),
+                )
+                rows.append(
+                    _p(members[-1], s, x, y, "fusion_detector", k=k, detector=box)
+                )
             rows.append(
-                _p(f"fused-{s:06d}-{j}", s, x, y, "fused", members, k=k, cls=o["cls"])
+                _p(
+                    f"fused-{s:06d}-{j}",
+                    s,
+                    x,
+                    y,
+                    "fused",
+                    members,
+                    k=k,
+                    cls=o["cls"],
+                    detector=box,
+                )
             )
     proposals.write(BAG, chunk_id, rows)
 
@@ -404,6 +432,33 @@ def test_a_moving_vehicle_needs_seven_confident_instants(n_verified, kept):
     assert _judged()[("car", "moving")]["decision"] == (
         "kept" if kept else "unconfirmed"
     )
+
+
+def _creeping(n_verified, n=10):
+    """A car that drives 3 m in n frames, less than its length, with the
+    detector's box on it in every one."""
+    _object_rows(
+        "0000",
+        [
+            _parked(verified=range(n_verified))
+            | dict(xy=lambda k: (0.33 * k, 10.0), detected=True)
+        ],
+        frames=range(n),
+    )
+    _index((1_000, 1_600, 1_000, 1_600))
+    run(_confirming(), bag_id=BAG)
+    return _judged()[("car", "moving")]
+
+
+@pytest.mark.parametrize("n_verified, kept", [(2, False), (4, True)])
+def test_a_car_only_the_detector_saw_move_keeps_the_parked_count(n_verified, kept):
+    row = _creeping(n_verified)
+    assert row["net_displacement_m"] < row["max_side_m"]
+    assert row["detector_travel_m"] > 1
+    assert (row["n_confirming"], row["n_required"]) == (n_verified, 3)
+    assert row["decision"] == ("kept" if kept else "unconfirmed")
+    _, summaries = tracks.read(BAG)
+    assert [s.motion_state for s in summaries] == ["moving"] * kept
 
 
 def test_a_vehicle_too_short_to_judge_needs_the_moving_count():

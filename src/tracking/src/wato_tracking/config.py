@@ -177,7 +177,8 @@ class MotionConfig(BaseModel):
     # visible points, so a parked car's centre drifts as its visible faces
     # change, but within the car: a fixed 1 m (3DAL's, MS3D's, for amodal
     # detector boxes) read parked cars and trucks as moving
-    # (docs/tracking_measurements.md).
+    # (docs/tracking_measurements.md). Or, with min_frames detector boxes on
+    # the track, iff those travelled over that 1 m (whole_box_travel).
     # Frames medianed at each end for the net displacement.
     endpoint_frames: int = ENDPOINT_FRAMES
 

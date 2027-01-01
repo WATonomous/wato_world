@@ -36,8 +36,10 @@ from wato_common.tracking.kalman import BoxKalmanFilter, KalmanNoise
 from wato_common.tracking.motion import (
     ENDPOINT_FRAMES,
     MOVING_SCORE,
+    WHOLE_BOX_MOVED_M,
     is_moving,
     track_motion,
+    whole_box_travel,
 )
 
 __all__ = [
@@ -47,6 +49,7 @@ __all__ = [
     "GIOU_3D",
     "MIN_EXTENT_M",
     "MOVING_SCORE",
+    "WHOLE_BOX_MOVED_M",
     "AssociationGates",
     "BoxKalmanFilter",
     "KalmanNoise",
@@ -67,5 +70,6 @@ __all__ = [
     "is_moving",
     "points_in_box",
     "track_motion",
+    "whole_box_travel",
     "wrap_heading_half_pi",
 ]

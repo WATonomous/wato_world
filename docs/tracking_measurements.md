@@ -188,6 +188,75 @@ against the change, shipped association and confirmation:
   forth); July 7's mostly 2 s tracks drifting ~2 m, as a parked car passed at
   speed shows.
 
+### Shorter than its own size, by the detector's boxes (2026-12-31)
+
+A car that drives less than its own length in view is parked by the test above
+and gets one fixed box, metres off. Since the tracks carry the detector's boxes
+(`det_*`), which are the whole object, 3DAL's and MS3D's 1 m can be asked of
+those. It adds to the test above and needs 7 such boxes. Two conditions came
+from looking at where 1 m on the centres alone goes wrong, on these same
+recordings: front and rear must both go (scene-0061's `0000-26` stands while
+the guess of its length grows from 0.7 to 9 m and its centre moves 2.9 m), and
+the metre must remain without the largest step (scene-0553's `0000-8` stands
+and jumps 3.3 m to its neighbour). So only the November clips below are a test
+of them.
+
+nuScenes, detector on, objects whose state is wrong (each object's dominant
+track, `eval_tracks.py`, all classes):
+
+| | 0061 | 0553 | 1077 | 1100 | all |
+|---|---:|---:|---:|---:|---:|
+| own size only | 8 of 51 | 0 of 19 | 3 of 51 | 5 of 28 | 16 |
+| or its detector boxes went 1 m | 7 of 51 | 0 of 19 | 2 of 51 | 4 of 28 | 13 |
+
+Right now: a car in 0061 and one in 1100, the bus in 1077. BEVFusion was
+trained on all of these scenes but 0553.
+
+July 7 (11 chunks, no ground truth; the finished box against the detector's in
+each frame): 14 vehicles with one fixed box drove, by their detector boxes and
+on the camera images. All 14 are called moving, none of the 55 that stand, and
+no track is lost or gained (412).
+
+| finished box against the detector's, median frame | own size only | or its detector boxes went 1 m |
+|---|---:|---:|
+| `0001-43` | 0.25 m | 0.10 m |
+| `0004-93` | 1.66 | 0.14 |
+| `0004-101` | 1.06 | 0.04 |
+| `0004-109` | 2.87 | 0.10 |
+| `0005-18` | 1.20 | 0.05 |
+| `0005-41` | 2.25 | 0.66 |
+| `0005-44` | 0.98 | 0.28 |
+| `0008-229` | 2.03 | 0.07 |
+| `0009-71` | 2.24 | 5.19 |
+| `0009-152` | 1.48 | 0.32 |
+| `0009-160` | 0.46 | 0.21 |
+| `0009-219` | 1.02 | 0.12 |
+| `0009-226` | 0.87 | 0.04 |
+| `0009-247` | 0.79 | 0.21 |
+
+`0004-101`, `0005-44` and `0009-152` were refined in a run of those three
+tracks alone. A pedestrian is also called moving; its boxes don't change. The
+other 397 tracks' boxes are the same to 1 cm.
+
+November (4 VLS-128 clips, 240 tracks, 196 of them vehicles, no ground truth):
+no state changes, and no track is lost or gained. So they show no harm, and
+nothing about cars it should find. Nine standing vehicles have detector
+centres that moved over 1 m (1.1-3.7 m); on the images all nine are parked or
+wait in a queue, and the two conditions keep them parked. Seven jump between
+two cars. The other two are close to the metre: `0005-9` at 0.98 m, over 62 s,
+and `0002-122` at 0.99 m.
+
+What it makes worse: `0009-71` holds two cars that pass one after the other.
+Its path follows the second, and over the frames of both it is 5.2 m (median)
+off, where the fixed box was 2.2 m off. `0005-41` stays 0.66 m from its
+detector boxes, which are 7 to 9 m long there with scores near 0.1; on the
+images the finished box fits the car better than they do.
+
+How many confirming instants a vehicle needs stays with the own-size test. Had
+it followed the new state (7 for a moving vehicle), six tracks would have gone,
+three on nuScenes and three on July 7, all cars that really drive and have 4 to
+6 confirming instants.
+
 ## Defaults on all three bags
 
 | | scene-0061 | scene-1100 | WATO (11 chunks, linked) |

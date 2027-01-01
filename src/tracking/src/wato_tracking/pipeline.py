@@ -286,7 +286,7 @@ def link_and_summarize(
         s = summary.summarize(tid, line, cfg.motion)
         whole[tid] = (s, chain, line, rows)
     confirmed = {
-        tid: summary.confirmed(s, line, cfg.confirmation)
+        tid: summary.confirmed(s, line, cfg.motion, cfg.confirmation)
         for tid, (s, _, line, _) in whole.items()
     }
     odds = (
@@ -356,6 +356,7 @@ def _judgement(
         n_frames=s.n_frames,
         net_displacement_m=s.net_displacement_m,
         max_side_m=summary.max_side(line),
+        detector_travel_m=summary.detector_travel(line, cfg.motion),
         first_timestamp_ns=s.first_timestamp_ns,
         last_timestamp_ns=s.last_timestamp_ns,
         n_strong=s.n_strong,
@@ -367,7 +368,7 @@ def _judgement(
         n_mask_disagrees=sum(d.mask_agrees is False for d in dets),
         n_detector_only=sum(d.detector_only and d.can_birth for d in dets),
         n_required=(
-            summary.required_confident(s, cfg.confirmation)
+            summary.required_confident(s, line, cfg.motion, cfg.confirmation)
             if cfg.confirmation.enabled
             else None
         ),

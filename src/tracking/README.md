@@ -85,9 +85,16 @@ step; then the chunks' tracks are linked and judged:
   fit to the visible points, so a parked car's centre drifts as its visible
   faces change, but stays on the car: a fixed 1 m (3DAL's and MS3D's, for
   amodal detector boxes) called parked cars and trucks moving. A vehicle
-  that creeps less than its own length reads as parked; box centres can't
-  tell that from drift. `track_confirmation.parquet` records the net
-  displacement and the largest side behind each verdict.
+  that drives less than its own length passes that test as parked. So the
+  track's detector boxes, which are the whole object, are asked too, where at
+  least 7 frames have one: it is also moving if they travelled over 3DAL's and
+  MS3D's 1 m (`wato_common.tracking.whole_box_travel`). Front and rear must
+  both have gone that far (a new guess of the length moves the centre and one
+  end), and the centre without its largest single step (a track that jumps to
+  the next parked car covers the distance in one). This only adds moving
+  verdicts: the detector may have seen just the part where the car stood.
+  `track_confirmation.parquet` records what each verdict rests on: the net
+  displacement, the largest side and `detector_travel_m`.
 - **Class**: the score-weighted vote over its frames' classes.
 - **Filter**: a track is dropped if it is both short (< 5 frames) and
   weak (no strong frame).
@@ -97,7 +104,10 @@ step; then the chunks' tracks are linked and judged:
   labelling. A track is a label only with enough confirming instants over the
   linked track, one frame per instant — a vehicle (car, truck, bus) 7, a
   parked one 3, any other class 1 (MS3D++'s code defaults) — and then keeps
-  its whole life, including the instants that weren't confirming. A camera
+  its whole life, including the instants that weren't confirming. Parked means
+  here that it stayed within its own size (the first test above), whatever its
+  detector boxes say: that a car drove a few metres is no reason to doubt that
+  it is there. So a track can be `moving` and need 3. A camera
   mask on the hedge in front of a car or the tree line behind it seldom gets
   a verified frame, but seldom isn't never: a small piece of hedge or sign
   inside the mask's frustum can verify in a few frames, and a parked track
@@ -228,7 +238,9 @@ Bag-level, through `wato_common.artifacts.tracks`:
   `n_confident` or `confident` predates it: re-run tracking.
 - `track_confirmation.parquet` (diagnostics, written first; no component
   reads it): every track that reached its summary, kept or dropped, with its
-  motion state's evidence (net displacement, largest box side), its
+  motion state's evidence (net displacement, largest box side, and
+  `detector_travel_m`, how far its detector boxes travelled; null under 7 of
+  them), its
   confident instants by kind (lidar_mos, verified lift, detector-only), the
   unverified lifts, the verified ones whose mask shows something else, the
   confirming instants, the count it needed and the decision (`kept`,

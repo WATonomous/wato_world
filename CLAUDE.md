@@ -346,10 +346,12 @@ doesn't load; the trim-bag end-to-end test skips).
   Step F's per-cluster `motion_score`, but with Step F's test
   (`wato_common.tracking.motion`, Chen et al.: moved further than its
   largest box side; a fixed distance reads a parked car's visible-face drift
-  as motion; `src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
+  as motion), or by the track's detector boxes having travelled over 1 m
+  (`src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
   needs `lifted.verification`), a track is kept only with enough confident
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
-  vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
+  vehicles 7, those that stayed within their own size 3 (also when their
+  detector boxes moved), others 1 (MS3D++'s retroactive labelling) —
   and then keeps its whole life; `track_confirmation.parquet` lists every
   judged track's evidence and decision. Frames a track missed are filled from
   the detector boxes no fused row holds, at any score (`gaps`, on by default):

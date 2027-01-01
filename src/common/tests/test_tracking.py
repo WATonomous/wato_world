@@ -25,6 +25,7 @@ from wato_common.tracking import (
     is_moving,
     points_in_box,
     track_motion,
+    whole_box_travel,
     wrap_heading_half_pi,
 )
 
@@ -460,3 +461,30 @@ def test_a_box_drifting_within_its_object_is_not_motion():
     drive = np.column_stack([np.linspace(0.0, 6.0, 50), np.zeros(50)])
     assert is_moving(track_motion(drive, max_side_m=4.5)[1])
     assert track_motion(slide[:1], 4.5) == (0.0, 0.0)
+
+
+def _boxes(front, rear):
+    """Boxes along x from their two ends."""
+    front, rear = np.asarray(front, float), np.asarray(rear, float)
+    xy = np.stack([(front + rear) / 2, np.zeros(len(front))], axis=1)
+    return xy, np.zeros(len(front)), front - rear
+
+
+def test_whole_boxes_travel_when_both_ends_go_and_keep_going():
+    n = 14
+    s = np.linspace(0, 3, n)
+    xy, yaw, length = _boxes(s + 4.8, s)
+    assert whole_box_travel(xy, yaw, length) == pytest.approx(3.0, abs=0.7)
+    # Backwards, and with the detector's direction flipped in some frames.
+    assert whole_box_travel(xy[::-1], yaw, length) > 2
+    assert whole_box_travel(xy, yaw + np.pi * (np.arange(n) % 3 == 0), length) > 2
+
+
+def test_a_box_that_grows_at_one_end_or_jumps_did_not_travel():
+    n = 14
+    late = np.arange(n) >= n // 2
+    # The rear comes into view: the centre moves 1.5 m, the front none.
+    assert whole_box_travel(*_boxes(np.full(n, 4.8), -3.0 * late)) < 0.1
+    # The next parked car's box, 5 m on, from one frame to the next.
+    assert whole_box_travel(*_boxes(4.8 + 5 * late, 5.0 * late)) < 0.1
+    assert whole_box_travel(*_boxes([4.8, 9.8], [0, 5])) == 0.0
