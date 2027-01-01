@@ -920,7 +920,7 @@ vehicle by 7 cm. Now
 and so size, a person could name, clearly visible ones by choice. Error is the
 mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
 
-| | main | noise of the run | noise from the file | file less run |
+| | before | noise of the run | noise from the file | file less run |
 |---|---|---|---|---|
 | length | 10.2 [8.1, 12.8] | 10.8 [9.1, 12.5] | **6.0 [4.7, 7.7]** | -4.8 [-6.2, -3.3] |
 | width | 5.7 [4.7, 6.8] | 5.8 [4.9, 6.8] | **3.3 [2.8, 3.7]** | -2.5 [-3.4, -1.7] |
@@ -930,9 +930,9 @@ mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
 | mean height | +3.1 | -0.2 | **-0.2** | |
 | over 20 cm off in length, of 118 | 12 | 16 | **4** | |
 
-"Main" is the code before the rear axle, each measurement's own time and the roof
+"Before" is the code before the rear axle, each measurement's own time and the roof
 from the beams; the two after it have those and a parked vehicle's own bottoms.
-Against main the height is better by 2.1 cm [0.8, 3.4].
+Against it the height is better by 2.1 cm [0.8, 3.4].
 
 - **The detector's excess is one constant for both scanners.** Asked of
   November's outlines it came out as 44 cm in length, but the detector's cars are

@@ -409,9 +409,17 @@ class Residuals:
         a, b, rho = a[keep], b[keep], rho[keep]
         scale = np.ones(m)
         scale[b] = 1 / np.sqrt(1 - rho**2)
-        D = sparse.diags(scale).tolil()
-        D[b, a] = -rho * scale[b]
-        D = D.tocsr()
+        # Built from its entries, not row by row: a near truck's roof has a row
+        # for each of millions of beams.
+        row = np.arange(m)
+        D = sparse.csr_matrix(
+            (
+                np.concatenate([scale, -rho * scale[b]]),
+                (np.concatenate([row, b]), np.concatenate([row, a])),
+            ),
+            shape=(m, m),
+        )
+        D.sort_indices()
         return replace(self, r=D @ self.r, J=D @ self.J)
 
 
