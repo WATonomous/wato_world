@@ -421,8 +421,9 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `lidar_preprocessing.wato_vls128.yaml` (`vls128` and the Patchwork authors'
   128-beam Patchwork++ values, `uprightness_thr` 0.707 where the car's 0.101
   passed walls as ground; the `.wato` file otherwise, a test fails on any
-  other drift) and `detection_3d.wato_vls128.yaml` (one
-  sweep: it fills BEVFusion's 300k point budget), and `ingest.wato.yaml` and
+  other drift) and `detection_3d.wato_vls128.yaml` (every
+  4th ring of five sweeps: two whole ones pass BEVFusion's 300k point budget,
+  and from one it sees no movement), and `ingest.wato.yaml` and
   every other stage's `.wato` config through the prefix fallback.
   `docs/lidar_preprocessing_measurements.md` ("VLS-128") has what was
   measured; the `.wato` values it inherits are unmeasured on this sensor. The

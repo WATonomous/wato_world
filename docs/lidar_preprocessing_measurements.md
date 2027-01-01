@@ -283,7 +283,8 @@ The car's `lidar_cc` changed from a VLP-32C to a Velodyne VLS-128 on
   (the profile's usable guard). Intensity 0–255 (p99 72).
 - **BEVFusion input**: one cloud is about the ten VLP-32C clouds the `.wato`
   profile accumulates (~180k points) under the engine's 300k budget, and two
-  (~353k) pass it, so `detection_3d.wato_vls128.yaml` feeds one.
+  (~353k) pass it, so `detection_3d.wato_vls128.yaml` feeds every 4th ring of
+  five.
 
 **Multi-frame verification needs CPD's voxel sampling** (2026-11-25, this
 recording with MapAnything poses; three frames of chunk 0000,
