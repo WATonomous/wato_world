@@ -101,17 +101,14 @@ MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
 MODEL = ("acc", "slip", "turn", "climb", "sink", "size")
 # What a vehicle's outline lacks of its box (m): its corners are round, by this
 # radius, and it is this much longer than its outlines then make it, for bumpers
-# are bowed. One fit of 1,331 outlines of 26 cars of published size, placed by
-# the laser: 0.655 [0.599, 0.729] and 0.054 [0.025, 0.104]
-# (docs/label_refinement_measurements.md, "Shape and noise come from outside").
+# are bowed (docs/label_refinement_measurements.md, "Shape and noise come from
+# outside").
 ROUNDED_M = 0.655
 BOWED_M = 0.054
 # What the detector's boxes are too long and too wide by (m), taken off before
-# anything is compared: how far they stick out of the outlines of 265 July
-# vehicles, less that shape. The same for every scanner: its cars are as long on
-# the VLS-128 as on the VLP-32C (4.80 and 4.83 m in the mean). Not measured with
-# the noise: outlines of partly hidden cars are cut, more so far away, and the
-# detector's boxes then look too long.
+# anything is compared. The same for every scanner, and not measured with the
+# noise: outlines of partly hidden cars are cut, and the detector's boxes then look
+# too long.
 DETECTOR_EXCESS_M = (0.1735, 0.1574)
 ROOF = "roof"
 GROUPS = (*MEASURED, *MODEL, ROOF)
@@ -250,7 +247,6 @@ class Track:
     ground_z: np.ndarray  # (N,) ground height, where measured under the box
     size_mean: np.ndarray  # (3,) the class's l, w, h
     slips: bool  # its velocity may cross its heading (a person's)
-    cls: str = ""
     outlines: Outlines = field(default_factory=Outlines.none)
     roof: Roof = field(default_factory=Roof.none)
     still: bool = False  # parked: every frame has the one pose, but its bottom

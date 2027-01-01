@@ -630,87 +630,17 @@ trained on both scenes.
   cars 29.4 → 23.1 at 0.5 and 18.1 → 0.0 at 0.7. A track without a detector
   box therefore keeps today's steps.
 
-### Noise
+### Noise and a third source
 
-A hand-set noise did better, and isn't shipped. The prototype gave both
-sources about 0.3 m on every face and scored +5 to +7 at IoU 0.5 and +6 at 0.7
-on the same chunk. Its gain came from two errors cancelling: on WATO the
-detector's boxes are about 0.3 m too long and the returns stop short by about
-as much, so weighing them equally lands near the middle. Nothing in the data
-says that weighting is right.
-
-What was tried to measure the noise instead, all without labels:
-
-| noise from | IoU ≥ 0.5 | IoU ≥ 0.7 |
-|---|---|---|
-| today's steps, on the same tracks | 70.8 | 40.2 |
-| expectation-maximization on every scale | 71.6 | 31 |
-| disagreement, weights divided by the errors' correlation time | 37.6 | |
-| disagreement split evenly, errors correlated in time | 70.5 | 33.5 |
-| the same, returns only a bound on unseen faces | 71.2 | 21.3 |
-| **the same, returns' error on unseen faces by their number (shipped)** | 73.8 | 34.5 |
-
-Expectation-maximization puts all its trust in whichever source agrees best
-with itself. The shipped one was chosen for its reasoning before it was
-scored, but it is the last of five, so its own gain is a little flattered.
-
-**Sensitivity.** Halving or doubling any one scale, or every correlation time,
-moves IoU 0.5 within 70.5-75.5 and 0.7 within 30.9-37.0 (74.3 and 35.2 as
-measured). Neither end reaches today's 40.2 at 0.7: no value of the noise is
-the missing piece.
-
-**What was missing** is a third source. The detector and the returns disagree
-about the far side of a car, and their difference can't say which is biased.
-On nuScenes 1100 the back of one car, seen for 389 frames with 638 returns a
-frame, spans 1.7 m of length where the detector says 4.7. An even split blames
-the detector for half of that.
-
-### Outlines: the returns are wrong, not the detector
-
-`outlines.py` adds where each mask starts and ends across the image. Chunk
-0005, step-free poses, images whose mask shows both edges and which have a
-detector box and returns: 1,522 of 37 cars. Beyond the outline, per face, by a
-robust fit with 95% intervals over cars:
-
-| | length, each end | width, each side |
-|---|---|---|
-| detector | +0.01 m [−0.05, +0.09] | −0.01 m [−0.05, +0.02] |
-| returns | −0.23 m [−0.32, −0.16] | −0.07 m [−0.11, −0.02] |
-| returns, under 30 of them | −0.45 m [−0.60, −0.35] | −0.13 m [−0.17, −0.07] |
-
-- **The detector's boxes are not too long.** They stick out of the outline by
-  0.24 m head-on and 0.25 m side-on but by 0.64 m from a corner: the car's
-  corners are round and the box's aren't. A corner radius explains it, 0.84 m
-  here and 0.75 m on nuScenes 1100, measured separately.
-- **Of what the two disagree by, the detector's part is 5-10 %**, not half, by
-  the three-cornered hat (`noise.shares`). On the shipped even split it was
-  given 50 %.
-
-Scored on chunk 0005 as above, cars, step-free poses, SLF off:
-
-| | today's steps | estimate, even split | estimate, outlines |
-|---|---|---|---|
-| IoU ≥ 0.5 | 73.6 % | 76.8 % | 77.1 %, +3.5 [−0.2, +8.0] |
-| IoU ≥ 0.7 | 40.6 % | 34.3 % | 33.9 %, −6.7 [−14.4, +1.8] |
-| median width error, all classes | 0.168 m | 0.201 m | 0.141 m |
-| 2D IoU against SAM 3's boxes | 0.704 | 0.715 | 0.713 |
-| nuScenes 0061, 0.5 / 0.7 | 43.4 / 11.5 | 44.4 / 6.5 | 44.4 / 6.5 (171 outlines, too few to use) |
-| nuScenes 1100, 0.5 / 0.7 | 19.2 / 3.0 | 18.8 / 4.7 | 17.9 / 4.7 |
-
-Better sizes, and still no better at 0.7, so the estimate stayed off then. It was
-0.22 m longer than the labels at the median and its centre 0.16 m further from
-the car, which is what a label drawn on returns that stop short looks like:
-
-- The largest losses are on labels of a size few cars have: one 3.65 m long
-  (detector 4.40 m), one 1.52 m wide (1.8 m).
-- Against the outlines, the labels' own widths are off by 0.16 m at the median,
-  today's steps' by 0.14 m and the estimate's by 0.06 m; but the estimate was
-  fit to them, so that is a hint and not a score.
-- Most of what either misses at 0.7 is height, not length: with the labels' heights,
-  today's steps score 65 % and the estimate 69 %. The masks put the estimate's
-  heights (0.06 m past the mask) nearer than the labels' (0.12 m).
-
-These labels can't decide 0.7. Labels drawn from nothing can.
+The detector and the returns disagree about the far side of a car, and their
+difference can't say which is wrong. Expectation-maximization on every scale trusts
+whichever agrees best with itself. Weighing both equally on every face scored
+better on chunk 0005 only because the detector's boxes are too long by about as
+much as the returns stop short. So `outlines.py` adds where each mask starts and
+ends across the image, and the three-cornered hat (`noise.shares`) says whose a
+disagreement is: 5-10 % the detector's, by 1,522 images of 37 cars. A box's corners
+stick out of an outline that a car's round ones don't reach, which the comparison
+allows for.
 
 ### Slow and parked cars (2026-12-23)
 
@@ -886,55 +816,9 @@ share left (-0.10 +- 0.07 and -0.11 +- 0.09): it isn't the laser's time that is
 off. What it is, is not known; at 10 m/s across the view it is 4 to 9 cm between
 the two ends of a sweep.
 
-Chunk 0005's hand labels, which are drawn on the returns where the laser saw
-them, don't change, and nothing is lost in turns (over 0.7 overlap, as drawn):
-
-| boxes | at the stamp | own times | change |
-|---|---|---|---|
-| all, 5,804 | 29.5 % | 29.8 % | +0.3 [-0.3, 0.9] |
-| turns (1° or more), 1,750 | 38.5 % | 38.3 % | -0.2 [-1.4, 1.0] |
-| tight turns (3° or more), 460 | 25.9 % | 25.4 % | -0.4 [-1.7, 1.1] |
-
-A parked car is one pose, so no measurement of it is moved to another time.
-Before, its estimate had a speed nothing held at zero, which moved its outlines
-between the stamp and the image and could take up a camera's angle error. The
-257 labelled boxes of cars tracking calls parked (8 cars), only this changed,
-bottoms on the measured road: 6.6 % to 6.2 % over 0.7 [-1.3, 0.0] with the
-recording's camera angles. With the corrected ones (`calibration_rotfix_v3`)
-6.6 % to 5.4 % [-2.3, -0.3]: 3 of the 257 boxes are lost at 0.7, from
-0.701-0.708 to 0.699. The mean overlap goes from 0.580 to 0.578 and no car's
-position error changes by more than 2 mm. The clip says little about parked
-cars: only 2 of its 45 labelled ones stand still throughout.
-
-### Both together on chunk 0005 (2026-12-26)
-
-The hand labels stand 12 to 14 cm off the points on the faces the scanner sees,
-so a box that fits the car scores as wrong against them. This reference takes
-from a label only which car it is and its heading: the size is the published one
-of the car's model (28 cars), the bottom the measured road, and the place where
-the laser hit its near end and side, on one smooth path per car. Bumper returns
-end 7 cm inside the published length, door returns at the published width,
-measured on cars seen from both sides. Of their boxes 205 are left out because a
-sweep's start is on the car, and 1,145 because no road was measured under them
-(left out after a first scoring, which had the labels' own bottoms there); 2,985
-of 26 cars are scored.
-
-Main against both commits, all else equal, joint 95 % intervals over the cars:
-
-| | main | both | change |
-|---|---|---|---|
-| found | 99.4 % | 99.4 % | |
-| average overlap | 78.9 % | 79.6 % | +0.6 [-0.2, +1.5] |
-| over 0.7 | 88.4 % | 89.8 % | +1.4 [-2.2, +5.1] |
-| over 0.7, moving | 87.9 % | 89.6 % | +1.7 [-2.1, +5.5] |
-| median heading error in a turn | 2.6° | 2.0° | |
-
-One of the 26 cars, the pickup 0005-5, stood in the reference 34 cm too short when
-this was scored (5.39 instead of 5.728 m); both columns used the same reference.
-
-No clear difference in overlap. Standing cars go from 100 to 95.4 % over 0.7, on
-too few cars to judge. Against the labels as drawn: over 0.5 86.9 to 86.8 %
-[-0.8, +0.7], average overlap 62.9 to 63.1 % [-0.7, +1.1].
+A parked car is one pose, so no measurement of it is moved to another time: a speed
+nothing held at zero moved its outlines between the stamp and the image and could
+take up a camera's angle error.
 
 ### The roof from the beams (2026-12-26)
 
@@ -945,19 +829,7 @@ those that come back from it bracket its roof instead (`roof.py`), and the
 detector's top and bottom count less how far they sit from the roofs and the
 ground, a straight line in range each.
 
-Chunk 0005, noise measured on the chunk itself, against "Both together" above:
-
-| | both together | + roof | + detector's bottom |
-|---|---|---|---|
-| height less the published one, median of 28 cars | +10.6 cm | -3.7 cm | -2.1 cm [-3.5, -0.1] |
-| mean error of a car's height, without sign | 10.3 cm | 5.5 cm | 3.7 cm |
-| cars whose height is off by over 10 cm | 15 | 4 | 2 |
-| bottom from frame to frame, beyond 35 m, mean | 1.15 cm | 1.28 cm | 1.40 cm |
-| the same, nearer | 1.23 cm | 1.42 cm | 1.48 cm |
-
-Against the labels as drawn nothing is clear: average overlap 63.1 to 62.7 %
-[-2.0, +1.0], over 0.5 86.8 to 86.0 % [-3.5, +1.8]. Against published sizes see
-"Shape and noise come from outside".
+Against published heights see "Shape and noise come from outside".
 
 **On road nobody measured vehicles still stand too high.** A top held in place
 moves the bottom instead where no ground says where that is. Four cars showed it
@@ -969,8 +841,7 @@ after that run: the nearest road the laser measured is 8 to 18 m from those four
 cars, so nothing the pipeline has says where theirs is. Nothing changes for them
 by a rule of its own.
 
-The bottom moves 2.5 mm more from frame to frame beyond 35 m. Whether it got
-worse was asked beforehand without a size; the limit since is 5 mm.
+The bottom moves 2.5 mm more from frame to frame beyond 35 m.
 
 The chance that a beam comes back from below the roof is set, 0.9, as is that
 from above it, 0.002. The first between 0.7 and 0.97 moves the median height
@@ -1005,10 +876,7 @@ Parked cars, one bottom, a bottom per frame at 10 cm, and at 4 cm:
 The two cars beside which the world sank go from 0.82 to 1.52 m and from 1.27 to
 1.51 m. The one still under 1.20 m comes out at 1.10 m; its own sweeps show 1.15
 to 1.3 m from the lowest returns around it to the edge of its roof. Moving
-vehicles' errors against road and roof don't change. Only 4 parked cars on each
-recording have measured road under them, too few to tell: their bottoms are off
-by 1.7 cm instead of 0.9 on July and by 8.3 instead of 6.0 on November, where the
-road was measured at another time than the car. On July 5 of 279 vehicles change
+vehicles' errors against road and roof don't change. On July 5 of 279 vehicles change
 height by over 5 cm.
 
 ### A beam counts by the top of its light (2026-12-31)

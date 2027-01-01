@@ -851,23 +851,23 @@ def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, neighbour=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, region, *_ = gather(*args, parked_points="region")
-    _, own, *_ = gather(*args)
+    region = gather(*args, parked_points="region").pools["0000-0"][0]
+    own = gather(*args).pools["0000-0"][0]
     # Every frame's box grown by the margin reaches the neighbour, 0.2 m away
     # (chained to the car at the 0.5 m cluster radius); its lift doesn't.
-    assert (region["0000-0"][:, 1] > 6.0).any()
-    assert not (own["0000-0"][:, 1] > 6.0).any()
-    box = refine.refine_parked(own["0000-0"], None, ParkedConfig())
+    assert (region[:, 1] > 6.0).any()
+    assert not (own[:, 1] > 6.0).any()
+    box = refine.refine_parked(own, None, ParkedConfig())
     assert box.w == pytest.approx(1.8, abs=0.15)
-    assert refine.refine_parked(region["0000-0"], None, ParkedConfig()).w > 1.95
+    assert refine.refine_parked(region, None, ParkedConfig()).w > 1.95
 
 
 def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, before, _, seen, *_ = gather(*args, measured={"0000-0": "car"})
-    n = {k: r.n for k, r in seen.items()}
+    before = gather(*args, measured={"0000-0": "car"})
+    n = {k: r.n for k, r in before.returns.items()}
     # Of P's 60 returns a frame, the mover's mask takes the first 10 as well,
     # and the next 10 move.
     own = np.arange(60)
@@ -877,13 +877,16 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
         moves[10:20] = True
         lidar_sweeps.write_dynamic_mask(BAG, CHUNK, sid, moves)
     for points in ("lifted", "region"):
-        _, after, _, seen, *_ = gather(
+        after = gather(
             *args, parked_points=points, measured={"0000-0": "car", "0000-1": "car"}
         )
-        assert len(after["0000-0"]) < 0.75 * len(before["0000-0"])
-        assert all(seen["0000-0", k].n == n["0000-0", k] - 20 for k in range(N))
+        assert len(after.pools["0000-0"][0]) < 0.75 * len(before.pools["0000-0"][0])
+        seen = {k: r.n for k, r in after.returns.items()}
+        assert all(
+            seen["0000-0", CHUNK, k] == n["0000-0", CHUNK, k] - 20 for k in range(N)
+        )
         # They are only as much the mover's: its own returns are untouched.
-        assert all(seen["0000-1", k].n == 60 for k in range(N))
+        assert all(seen["0000-1", CHUNK, k] == 60 for k in range(N))
 
 
 def test_untrusted_frames_add_no_points_to_the_parked_pool():
@@ -893,10 +896,8 @@ def test_untrusted_frames_add_no_points_to_the_parked_pool():
     frames, _ = tracks.read(BAG)
     parked = [f for f in frames if f.track_id == "0000-0"]
     cfg = ComponentConfig(slf=SlfConfig(enabled=False), size_gate=ClassSizeGate())
-    _, pool, *_ = gather(
-        BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05
-    )
-    _, one, *_ = gather(
+    pool = gather(BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05)
+    one = gather(
         BAG,
         CHUNK,
         frames,
@@ -904,9 +905,9 @@ def test_untrusted_frames_add_no_points_to_the_parked_pool():
         cfg.parked.box_margin_m,
         None,
         0.05,
-        untrusted={("0000-0", f.sweep_id) for f in parked[1:]},
+        untrusted={("0000-0", CHUNK, f.sweep_id) for f in parked[1:]},
     )
-    assert 0 < len(one["0000-0"]) < len(pool["0000-0"])
+    assert 0 < len(one.pools["0000-0"][0]) < len(pool.pools["0000-0"][0])
     # trusted_frames: per frame against the track's class; all when none is.
     assert trusted_frames(cfg, parked, "car").all()
     huge = [replace(f, l=12.0) if i < 3 else f for i, f in enumerate(parked)]
@@ -1086,15 +1087,15 @@ def test_returns_are_timed_when_they_were_fired():
     for sid in range(N):
         xyz = np.concatenate([_parked_face(sid), _mover_face(sid)])
         _stage_raw(CHUNK, sid, _t(sid), xyz, np.repeat([-0.01, -0.04], 60))
-    _, _, _, seen, passed, beams = gather(
+    g = gather(
         BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1": "car"}
     )
-    assert len(seen) == N
-    for key, r in seen.items():
-        assert passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
+    assert len(g.returns) == N
+    for key, r in g.returns.items():
+        assert g.passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
         np.testing.assert_allclose(r.hull[:, 2], -0.04)
-    for (tid, sid), (b,) in beams.items():
-        assert tid == "0000-1" and 0 < b.on.sum() <= seen[(tid, sid)].n
+    for key, (b,) in g.beams.items():
+        assert key[0] == "0000-1" and 0 < b.on.sum() <= g.returns[key].n
         np.testing.assert_allclose(b.t[b.on], -0.04, rtol=1e-6)
 
 

@@ -16,6 +16,8 @@ from wato_common.geometry import CameraModel
 from wato_label_refinement import estimate, noise, outlines
 from wato_label_refinement.views import Chunk
 
+from .test_estimate import NOISE
+
 SIZE = np.array([4.5, 1.9, 1.6])
 CORNER = estimate.ROUNDED_M
 ORIGIN = np.array([0.0, 0.0, 1.5])
@@ -136,7 +138,6 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         ground_z=rng.normal(0, 0.03, n),
         size_mean=np.array([4.63, 1.97, 1.74]),
         slips=False,
-        cls="car",
         outlines=estimate.Outlines(
             np.arange(n),
             np.zeros(n, int),
@@ -239,23 +240,11 @@ def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
     trk, truth = _car(short=0.8)
     trk.det[:, 4] += 0.1  # by as much as the returns, they would cancel
     # Boxes and returns this wrong need a drive whose noise says they can be.
-    start = estimate.Noise(
-        sigma=dict(
-            seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-            width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10,
-            sink=estimate.SINK, size=0.29,
-        ),
-        memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
-        reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
-        returns_seen=0.08,
-        detector_top=(0.0, 0.0),
-        detector_bottom=(0.0, 0.0),
-    )  # fmt: skip
     size = np.array([3.7, 1.5, 1.5])
     blind = estimate.solve(
-        replace(trk, outlines=estimate.Outlines.none()), truth, size, start
+        replace(trk, outlines=estimate.Outlines.none()), truth, size, NOISE
     )
-    sighted = estimate.solve(trk, truth, size, start)
+    sighted = estimate.solve(trk, truth, size, NOISE)
     assert abs(sighted.size[0] - SIZE[0]) < 0.6 * abs(blind.size[0] - SIZE[0])
 
 

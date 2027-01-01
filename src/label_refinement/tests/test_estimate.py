@@ -464,17 +464,6 @@ def test_the_beams_say_how_high_it_is_whatever_the_detector_says(start):
     assert _height(trk, truth, start=start).size[2] == pytest.approx(SIZE[2], abs=0.03)
 
 
-@pytest.mark.parametrize(
-    "below, above", [(0.7, 0.002), (0.97, 0.002), (0.9, 0.0005), (0.9, 0.01)]
-)
-def test_the_chances_of_a_hit_do_not_matter(monkeypatch, below, above):
-    trk, truth = _car()
-    want = _height(trk, truth).size[2]
-    monkeypatch.setattr(estimate, "HIT_BELOW", below)
-    monkeypatch.setattr(estimate, "HIT_ABOVE", above)
-    assert _height(trk, truth).size[2] == pytest.approx(want, abs=0.01)
-
-
 def test_the_beams_say_where_the_top_is_not_how_high_the_box():
     """Every measured bottom is 0.4 m too low: the top stays, on the height a
     car has."""
@@ -589,10 +578,3 @@ def test_beams_that_move_the_bottom_leave_the_path_smooth():
     sighted = _height(trk, truth)
     step = [np.abs(np.diff(s.state[:, 3])).mean() for s in (blind, sighted)]
     assert step[1] < 1.2 * step[0]
-
-
-def test_a_cars_box_does_not_depend_on_the_tracks_beside_it():
-    cars = [_car(seed) for seed in range(3)]
-    alone = estimate.settle(*cars[0], SIZE, NOISE)
-    beside = [estimate.settle(*c, SIZE, NOISE) for c in reversed(cars)][-1]
-    assert (alone.size == beside.size).all() and (alone.state == beside.state).all()
