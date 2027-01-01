@@ -133,6 +133,7 @@ def _write_chunk(sweep_ms=(0, 100, 200, 300), cams_missing_after_ms=None):
             z=xyz[:, 2],
             intensity=np.full(3, 20.0, np.float32),
             origin=np.zeros(3),
+            ring=np.arange(3, dtype=np.uint16),
         )
         metas.append(
             ProcessedSweepMeta(
@@ -239,6 +240,20 @@ def test_every_frame_runs_with_earlier_sweeps_and_world_boxes():
     assert d.heading == pytest.approx(0.0, abs=1e-6)
     assert (d.vx, d.vy) == pytest.approx((2.0, 0.0))
     assert d.model_rot == pytest.approx(-math.pi / 2)
+
+
+def test_the_rings_kept_shift_with_each_sweep_further_back():
+    """Every 2nd ring: the far point, on ring 0, comes from the frame's own
+    sweep and the one two back; the sweep between shows its odd ring only,
+    whose point is too close to the sensor."""
+    _write_chunk()
+    fake = _Fake()
+    _run(_cfg(points={"every_nth_ring": 2}), fake)
+    frames, _ = detections_3d.read(BAG, CHUNK)
+    assert [f.input_sweep_ids for f in frames] == [(0,), (1,), (0, 2), (1, 3)]
+    for points, _ in fake.calls[2:]:
+        np.testing.assert_allclose(points[:, 0], [10.0, 10.0])
+        np.testing.assert_allclose(points[:, 4], [0.0, 0.2], atol=1e-6)
 
 
 def test_images_arrive_as_the_models_1600x900_with_their_calibration():

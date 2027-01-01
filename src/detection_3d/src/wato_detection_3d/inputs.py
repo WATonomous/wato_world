@@ -49,6 +49,26 @@ class SweepPoints:
     # drops them from earlier sweeps only) — as far as the world sweep still
     # has them: lidar_preprocessing's remove_close_m drops them upstream.
     sensor_T_world: Optional[np.ndarray]
+    # How many of its LiDAR's sweeps before the frame's own: 0 is that one.
+    back: int = 0
+
+
+def kept_rings(s: SweepPoints, cfg: PointsConfig) -> Optional[np.ndarray]:
+    """(N,) bool, the points on the rings cfg feeds of this sweep: every n-th,
+    starting one ring higher for each sweep further back. None: all of them.
+
+    The start depends on the place behind the frame's sweep, not on the sweep,
+    so the frame's own sweep shows the same rings in every frame."""
+    n = cfg.every_nth_ring
+    if s.back > 0 and cfg.past_every_nth_ring is not None:
+        n = cfg.past_every_nth_ring
+    if n == 1:
+        return None
+    if s.sweep.ring is None:
+        raise ValueError(
+            f"sweep {s.sweep_id} has no ring numbers; feeding every {n}th ring needs them"
+        )
+    return np.asarray(s.sweep.ring).astype(np.int64) % n == s.back % n
 
 
 def assemble_points(
@@ -75,6 +95,9 @@ def assemble_points(
         scanner = cfg.sensor_model.build(s.lidar_id)
         xyz = s.sweep.xyz
         keep = np.ones(xyz.shape[0], dtype=bool)
+        rings = kept_rings(s, cfg)
+        if rings is not None:
+            keep &= rings
         if s.sensor_T_world is not None and cfg.remove_close_m > 0:
             local = transform_points(s.sensor_T_world, xyz)
             keep &= ~close_to_sensor(local, cfg.remove_close_m)

@@ -34,7 +34,11 @@ LiDAR — the model sees:
   `detection_3d.wato_vls128.yaml` sets `past_sweeps: 0`: one VLS-128 sweep is
   ~177k points inside the voxel box (ten VLP-32C sweeps ~180k), a second would
   pass the engine's 300k budget and `assemble_points` cuts the oldest points in
-  array order, an angular sector of that sweep.
+  array order, an angular sector of that sweep. With one sweep every age is 0
+  and the model sees no movement. `points.every_nth_ring` (1: off, in every
+  profile) feeds every n-th ring of each sweep so that several fit, the rings
+  shifted by one from sweep to sweep; `points.past_every_nth_ring` sets another
+  n for the earlier sweeps alone.
 - **LiDAR brightness on the training scanner's scale.** nuScenes' HDL-32E and
   WATO's scanners read the same surface differently, and by an amount that
   depends on its distance: past 13 m the VLP-32C reads 3-5 times as bright.

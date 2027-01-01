@@ -57,6 +57,18 @@ def test_wato_vls128_profile_is_the_wato_profile_with_one_sweep():
     assert vls == wato
 
 
+def test_no_shipped_profile_thins_its_sweeps():
+    """And detections made before the setting existed are not remade for it."""
+    for path in CONFIG_DIR.glob("*.yaml"):
+        cfg = load_config(str(path))
+        assert cfg.points.every_nth_ring == 1
+        assert cfg.points.past_every_nth_ring is None
+        now = made_from.Recipe.of(cfg, {})
+        before = {k: v for k, v in now.settings.items() if "nth_ring" not in k}
+        assert len(before) < len(now.settings)
+        assert made_from._differences({"settings": before, "inputs": {}}, now) == []
+
+
 def test_every_model_file_is_pinned():
     with pytest.raises(ValidationError, match="must pin"):
         ComponentConfig.model_validate(

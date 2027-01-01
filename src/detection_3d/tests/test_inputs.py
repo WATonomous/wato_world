@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -67,6 +69,84 @@ def test_assemble_points_caps_by_dropping_the_oldest(monkeypatch):
     assert len(points) == 3
     assert {7.0, 8.0} <= set(points[:, 0].tolist())
     assert (points[:, 4] == 0.0).sum() == 2
+
+
+def _rings(n_rings: int, per_ring: int) -> WorldSweep:
+    """per_ring points on each ring, x telling the ring, all in the box."""
+    ring = np.repeat(np.arange(n_rings, dtype=np.uint16), per_ring)
+    xyz = np.column_stack([2.0 + 0.25 * ring, np.zeros(len(ring)), np.zeros(len(ring))])
+    return replace(_sweep(xyz), ring=ring)
+
+
+def _feed(sweep: WorldSweep, n: int) -> list[inputs.SweepPoints]:
+    """The frame's sweep and its n - 1 predecessors at 10 Hz, all alike."""
+    return [
+        inputs.SweepPoints(
+            "cc", 10 - k, 10 * S - k * S // 10, sweep, np.eye(4) if k else None, k
+        )
+        for k in range(n)
+    ]
+
+
+def _rings_by_age(points: np.ndarray) -> dict[float, set[int]]:
+    return {
+        round(float(a), 2): set(
+            np.rint((points[points[:, 4] == a, 0] - 2.0) / 0.25).astype(int).tolist()
+        )
+        for a in np.unique(points[:, 4])
+    }
+
+
+def test_every_nth_ring_shifts_by_one_from_sweep_to_sweep():
+    cfg = _points(every_nth_ring=4)
+    points, used = inputs.assemble_points(
+        _feed(_rings(8, 3), 5), np.eye(4), 10 * S, cfg
+    )
+    assert used == (6, 7, 8, 9, 10)
+    assert _rings_by_age(points) == {
+        0.0: {0, 4},
+        0.1: {1, 5},
+        0.2: {2, 6},
+        0.3: {3, 7},
+        0.4: {0, 4},
+    }
+    assert len(points) == 5 * 2 * 3
+
+
+def test_the_earlier_sweeps_can_be_thinned_alone():
+    cfg = _points(past_every_nth_ring=8)
+    points, _ = inputs.assemble_points(_feed(_rings(16, 1), 3), np.eye(4), 10 * S, cfg)
+    assert _rings_by_age(points) == {0.0: set(range(16)), 0.1: {1, 9}, 0.2: {2, 10}}
+
+
+@pytest.mark.parametrize(
+    "thinning", [{"every_nth_ring": 4}, {"past_every_nth_ring": 8}]
+)
+def test_five_thinned_sweeps_of_the_densest_scan_lose_no_point(thinning):
+    """197k points in the box, the most a VLS-128 sweep had there (4 clips)."""
+    dense = _rings(128, 197_000 // 128)
+    feed = _feed(dense, 5)
+    points, _ = inputs.assemble_points(feed, np.eye(4), 10 * S, _points(**thinning))
+    shares = [1 / 4] * 5 if "every_nth_ring" in thinning else [1] + [1 / 8] * 4
+    assert len(points) == round(sum(shares) * dense.n_points) < inputs.MAX_POINTS
+    assert len(np.unique(points[:, 4])) == 5
+
+
+def test_without_thinning_the_points_are_what_they_were():
+    """Also of a sweep that has no ring numbers."""
+    sweep = _rings(16, 2)
+    args = (np.eye(4), 10 * S, _points())
+    points, used = inputs.assemble_points(_feed(sweep, 3), *args)
+    plain, same = inputs.assemble_points(_feed(replace(sweep, ring=None), 3), *args)
+    assert used == same and len(points) == 3 * 32
+    np.testing.assert_array_equal(points, plain)
+
+
+def test_thinning_needs_ring_numbers():
+    with pytest.raises(ValueError, match="ring"):
+        inputs.assemble_points(
+            _feed(_sweep([[5.0, 0, 0]]), 1), np.eye(4), 0, _points(every_nth_ring=4)
+        )
 
 
 def test_assemble_points_needs_intensity():
