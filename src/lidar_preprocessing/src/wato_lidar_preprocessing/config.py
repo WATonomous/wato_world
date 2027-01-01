@@ -73,6 +73,9 @@ class PatchworkParams(BaseModel):
     enable_RNR: bool = False
     verbose: bool = False
     ground_cell_size_m: float = 0.25
+    # How far from its sweep's sensor a return may show the road beyond the
+    # grid's own (Step C's far_road).
+    far_road_m: float = 35.0
 
     @property
     def inner_zone_m(self) -> float:
@@ -80,7 +83,8 @@ class PatchworkParams(BaseModel):
         ``min_range_z2_``: (7 min_range + max_range) / 8). Only there does it
         run every false-ground check: vertical-plane removal (R-VPF) is zone 0
         only, and past its first rings any level-looking patch is ground with
-        no height check. Step C builds the ground grid from this zone alone."""
+        no height check. Step C builds the ground grid from this zone alone, and
+        takes the road past it only as far as it connects (far_road)."""
         return (7.0 * self.min_range + self.max_range) / 8.0
 
     def to_patchwork_dict(self) -> dict[str, Any]:

@@ -147,6 +147,68 @@ one largest surface cost 38-69 % of the ground in eight of eleven July 7 chunks
 ingested with poses that jump in height by up to 1.4 m, which split the road.
 Asked per sweep, the same chunks lose at most 6 %.
 
+### Road seen from up to 35 m (2027-01-01)
+
+The grid's own road covers little of what other vehicles drive on, so Step C
+keeps, beside it, the road that only sweeps 12-35 m away saw (`far_road`). The
+grid is the same bit for bit with and without it on all 19 clips tried (11 of
+July 7, 4 of Nov 24, 4 nuScenes scenes).
+
+| clip | near cells | far cells | time | peak memory |
+|---|---:|---:|---|---|
+| July 7 `0005` | 110,398 | 141,175 | 8 s | 0.85 GB |
+| Nov 24 clip, VLS-128 | 40,990 | 84,403 | 13 → 26 s | 0.57 → 1.5 GB |
+
+Each sweep gives a cell one return. Against every return on July 7 `0005`:
+141,102 cells in both, 3,833 only with every return, 73 only without; the
+median difference is 0, and 2,440 cells (1.7 %) differ by over 5 cm.
+
+Road less the detector's bottom on July 7, a vehicle's median, over vehicles
+(the detector's own offset is in all of them):
+
+| | vehicles | 10 % | median | 90 % |
+|---|---:|---:|---:|---:|
+| moving, near road | 165 | −0.15 m | −0.06 m | +0.06 m |
+| moving, far road | 141 | −0.18 m | −0.06 m | +0.06 m |
+| parked, far road | 48 | −0.15 m | +0.08 m | +0.47 m |
+
+So moving vehicles take it and parked ones don't. On 24 % of the boxes of
+moving vehicles the far road is all there is; 60 % have near road.
+
+nuScenes gets none. Its poses have no height (z is 0 throughout), so on a slope
+a place seen from 35 m away is at another height than the same place from near
+by. The far road was 0.81 m (0061) and 0.87 m (1100) off the labels' bottoms
+without sign at the median under moving vehicles that had nothing else. Step C
+writes no far road where every pose has the same height.
+
+Refined labels before and after, same tracks, both on the code of #67 before it
+was merged (not measured again since #68 to #73). "After" also seats a box on the
+median of the near cells under it instead of the cell at its middle, the only
+difference on nuScenes:
+
+| | before | after |
+|---|---:|---:|
+| July 7, 28 known cars of one clip, height off | 3.7 cm | 3.1 cm |
+| July 7, 107 known cars of the other clips, height off | 4.3 cm | 3.5 cm |
+| July 7, moving vehicles with a bottom > 15 cm off | 27 of 227 | 20 of 227 |
+| Nov 24, moving vehicles with a bottom > 15 cm off | 7 of 93 | 6 of 93 |
+| nuScenes, bottom against the labels, median | 8.4 cm | 8.2 cm |
+| nuScenes, bottom against the labels, 90 % | 23.6 cm | 23.7 cm |
+
+No vehicle moved by over 10 cm along or sideways. Two parked cars of Nov 24 got
+a bottom 11 and 21 cm higher, further from their lowest returns: the few near
+cells under them are not road, and the median takes more of them than the
+middle did.
+
+The far road is as good as the poses. It is measured when the vehicle is within
+35 m, and a box may stand on it seconds later. Ground seen again from 40-60 m
+is within 2-3 cm of it at the median on July 7 (two clips), but 3-22 cm off on
+Nov 24 (four clips, camera-based poses), where one spot moves by up to 0.8 m
+within a clip. It shows on people, whose boxes stand on the same road. Of their
+boxes whose bottom changed by over 15 cm, the new one is closer to the ground
+seen beside them in the same sweep in 98 % on July 7 (23 → 4 cm at the median)
+and in 45 % on Nov 24 (16 → 17 cm; 90 %: 30 → 57 cm).
+
 ## GroundGrid against Patchwork++ (2026-11-19)
 
 GroundGrid (Steinke et al., RA-L 2024) builds a terrain map from every

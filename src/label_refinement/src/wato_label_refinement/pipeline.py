@@ -403,6 +403,7 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
         cfg.moving,
         cls=summary.cls,
         trusted=trusted,
+        drives=summary.motion_state == "moving",
     )
 
 
@@ -412,6 +413,8 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
     Its outline does: a mask is the object's whatever the returns behind it hit."""
     frames, cls, trusted = b.line[tid], b.summary_of[tid].cls, b.trusted[tid]
     p3, still = b.boxes[tid], tid in b.parked
+    # Road seen only from further away counts too.
+    drives = b.summary_of[tid].motion_state == "moving"
     seen = [
         (k, o) for k, f in enumerate(frames) for o in b.seen.outlines.get(_key(f), ())
     ]
@@ -449,8 +452,9 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
             for part in b.seen.beams.get(_key(f), ()):
                 z, hit, blur = roof.crossing(part, box, lag[i], p3.velocity[i])
                 over.append((np.full(len(z), i), z - origin[2], hit, blur))
-        if ground is not None and ground.measured_under(bev_corners(box)):
-            ground_z[i] = ground.height_at(np.array([[box.cx, box.cy]]))[0] - origin[2]
+        if ground is not None:
+            road = ground.road_under(bev_corners(box), far=drives)
+            ground_z[i] = np.nan if road is None else road - origin[2]
     covered = np.zeros((len(seen), 2), bool)
     for j, (k, o) in enumerate(seen):
         r = b.seen.returns.get(_key(frames[k]))

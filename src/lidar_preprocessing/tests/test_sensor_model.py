@@ -153,6 +153,7 @@ def test_wato_vls128_profile_is_the_wato_profile_with_the_other_scanner():
         "enable_RNR": False,
         "verbose": False,
         "ground_cell_size_m": 0.25,
+        "far_road_m": 35.0,
     }
     for d in (wato, vls):
         del d["sensor_model"]

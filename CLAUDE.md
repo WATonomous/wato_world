@@ -234,9 +234,14 @@ doesn't load; the trim-bag end-to-end test skips).
   further out Patchwork++ labels truck sides and walls ground. Of that, only
   returns on the connected surface each sweep sees most of stay
   (`_on_the_road`): Patchwork++ labels a car's bonnet and roof ground too.
+  The same test lets road seen from up to 35 m in as `far_road`, beside the
+  grid and never in it, in cells no near return shows: label_refinement reads
+  it under moving vehicles only (`GroundGrid.road_under(far=)`), since next to
+  a parked car a far sweep sees only the higher ground beside the road. None
+  where the poses carry no height (nuScenes).
   The per-sweep `ground_mask` still includes them. A filled cell's height can come from tens
   of metres away: label_refinement reads the grid `with_measured` and seats a
-  box on it only where a ground return lies under the box, else keeps the
+  box on the median of the measured cells under it, else keeps the
   track's own bottoms; proposal_generation still reads the filled grid.
 - **Lifted instances are chunk-local merged masklets.** `tracking` (the owner
   of cross-camera identity) runs after semantic_lifting, so lifting merges one

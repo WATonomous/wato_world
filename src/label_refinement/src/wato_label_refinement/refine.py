@@ -42,7 +42,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from wato_common.artifacts.ground import GroundGrid
-from wato_common.geometry.objects import largest_group, to_ground
+from wato_common.geometry.objects import largest_group, lowered_to
 from wato_common.schemas import Box3D
 from wato_common.tracking import bev_corners, fit_bev_box, wrap_heading_half_pi
 from wato_label_refinement.config import MovingConfig, ParkedConfig
@@ -99,11 +99,12 @@ def refine_parked(
     box = fit_bev_box(group, cfg.fit)
     if cfg.size_gate.too_big(box, cls):
         return None
-    # Over a hole the grid holds the nearest measured cell's height, however
-    # far that is: the points' own bottom is the better evidence.
-    if ground is not None and not ground.measured_under(bev_corners(box)):
-        return box
-    return to_ground(box, ground)
+    # Only the road measured from near by: what a far sweep sees beside a parked
+    # car is the higher ground next to it. Where none was measured, the points'
+    # own bottom is the better evidence. Returns rarely reach the road, so the
+    # box is lowered to it, never raised.
+    road = None if ground is None else ground.road_under(bev_corners(box), far=False)
+    return box if road is None else lowered_to(box, road)
 
 
 def local_linear(
@@ -207,19 +208,21 @@ def _bottoms(
     trusted: np.ndarray,
     grounds: Sequence[Optional[GroundGrid]],
     window_s: float,
+    drives: bool,
 ) -> np.ndarray:
     """(N,) each frame's box bottom, all arguments in time order.
 
-    Where a ground return was measured under the placed box, the ground grid's
-    height at its centre. Elsewhere the grid only repeats its nearest measured
-    cell, tens of metres away for a far object, so the box keeps the track's
-    own bottom: the observed boxes' (own) at the trusted frames, smoothed as
-    their centres are, linear in time between them and held past the ends."""
+    Where the road was measured under the placed box, its height there
+    (GroundGrid.road_under; drives: also as seen from further away). Elsewhere
+    the box keeps the track's own bottom: the observed boxes' (own) at the
+    trusted frames, smoothed as their centres are, linear in time between them
+    and held past the ends."""
     path, _, _ = local_linear(t[trusted], own[trusted, None], window_s)
     out = np.interp(t, t[trusted], path[:, 0])
     for j, (box, ground) in enumerate(zip(placed, grounds)):
-        if ground is not None and ground.measured_under(bev_corners(box)):
-            out[j] = ground.height_at(np.array([[box.cx, box.cy]]))[0]
+        if ground is not None:
+            road = ground.road_under(bev_corners(box), far=drives)
+            out[j] = out[j] if road is None else road
     return out
 
 
@@ -232,6 +235,7 @@ def refine_moving(
     cfg: MovingConfig,
     cls: Optional[str] = None,
     trusted: Optional[np.ndarray] = None,
+    drives: bool = False,
 ) -> Refined:
     """Boxes for a moving (or unknown) track, one per frame in input order.
 
@@ -247,6 +251,9 @@ def refine_moving(
     smoothed as before, with the track's size and the heading held. SLF
     (slf.py) starts from these boxes and, where accepted, replaces them with
     its own evaluated poses.
+
+    drives: the track is known to move, so road seen only from further away holds
+    it up too (_bottoms).
     """
     n = len(boxes)
     order = np.argsort(t_ns, kind="stable")
@@ -330,7 +337,7 @@ def refine_moving(
     ]
     own = np.array([boxes[i].cz - boxes[i].h / 2 for i in order])
     bottoms = _bottoms(
-        t, placed, own, good, [grounds[i] for i in order], cfg.smooth_window_s
+        t, placed, own, good, [grounds[i] for i in order], cfg.smooth_window_s, drives
     )
     out: list[Optional[Box3D]] = [None] * n
     for j, i in enumerate(order):
