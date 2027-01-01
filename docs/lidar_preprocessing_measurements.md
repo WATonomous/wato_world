@@ -238,9 +238,9 @@ along the firing order (`wato_common.sweep_times`).
 - **nuScenes stamps a sweep at its end.** At all 39 labelled instants of scene
   0061 the six images lie 0 to 43 ms before the LiDAR's stamp, in the order the
   beam passes the cameras.
-- **nuScenes' points are already at the stamp.** The 32 lasers of a firing share
-  one direction, so points moved afterwards show it: the direction then depends
-  on 1 / range. On 20 driving sweeps of scene 0061 the first firings were moved
+- **nuScenes' points are already at the stamp.** The 32 lasers of a firing point
+  within 0.26° of each other, so points moved afterwards show it: the direction
+  then depends on 1 / range. On 20 driving sweeps of scene 0061 the first firings were moved
   by 45 ms of driving, the last by 1 ms, falling evenly in between (0.0 ms
   everywhere on July 7); the authors say the same (arXiv 2512.02448, II-B).
   Deskew moved them a second time, and from the wrong end. At 5 to 10 m/s the
@@ -254,6 +254,43 @@ along the firing order (`wato_common.sweep_times`).
 
 The nuScenes numbers elsewhere in `docs/` were measured on the sweeps as they
 were placed before.
+
+## The direction each return was fired in (2027-01-01)
+
+The public Velodyne driver records some returns in another direction than they
+were fired in (ros-drivers/velodyne
+[issue 569](https://github.com/ros-drivers/velodyne/issues/569),
+[issue 230](https://github.com/ros-drivers/velodyne/issues/230),
+[pull request 588](https://github.com/ros-drivers/velodyne/pull/588)). Step A
+turns them back where the cloud shows the fault.
+
+- **VLS-128.** Every third firing has the direction of the one before it: from one
+  firing to the next the direction moves by 1, 0 and 2 steps of 0.2°, in all 22
+  sweeps sampled over the Nov 24 recording. The turn within a firing is there.
+- **VLP-32C.** The 32 returns of a firing lie exactly where their lasers point
+  aside (0.000° over the rings), so the 0.25° the scanner turns until the last one
+  fires is missing, in all 73 sweeps sampled over July 7.
+- **nuScenes' HDL-32E** has neither. Where the car stands, its rings follow the
+  turn to 0.003°; where it drives, its points were moved and fit neither. All
+  1,571 sweeps of four scenes come out as they went in.
+
+Flat upright surfaces seen while the car stands say how far a return lies from
+where it was fired: off by an angle, it leaves the surface in proportion to its
+range.
+
+| | as recorded | corrected |
+|---|---:|---:|
+| VLS-128 (7 sweeps, about 870 surfaces): third firing against the first two | −0.170° | 0.000° |
+| VLS-128: returns about their surface, median | 7.3 cm | 6.3 cm |
+| VLP-32C (16 sweeps, about 490 surfaces): error per µs after the firing's start | −0.0049° | +0.0006° |
+| VLP-32C: returns about their surface, median | 7.2 cm | 7.0 cm |
+
+The VLP-32C's missing turn is −0.0072° per µs; the surfaces show about three
+quarters of an error that grows over the firing, because part of it also fits a
+slightly turned surface. What labels do with the corrected clouds is not measured
+yet.
+
+The correction takes 22 ms a VLP-32C sweep and 180 ms a VLS-128 one, on one core.
 
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 

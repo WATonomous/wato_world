@@ -8,6 +8,9 @@ float64 world-frame NPZ per sweep plus a lidar_proc_index.parquet summary.
 Patchwork++ runs on the raw sensor-frame xyz BEFORE deskewing (mirrors the
 wato_monorepo C++ node). The resulting boolean mask rides along in the
 world NPZ as `ground_mask` so downstream stages don't re-run Patchwork++.
+
+Before both, returns the driver recorded in another direction than they were
+fired in are turned back (``_beam_directions``); the raw files stay as they are.
 """
 
 from __future__ import annotations
@@ -32,6 +35,10 @@ from wato_common.pose_lookup import PoseLookup
 from wato_common.schemas import PROCESSED_SWEEPS_SCHEMA, ProcessedSweepMeta
 from wato_common.sweep_times import NoPointTimesError, SweepClock
 from wato_lidar_preprocessing._inputs import load_ego_T_lidar_dict
+from wato_lidar_preprocessing.deskew._beam_directions import (
+    DirectionFaults,
+    correct_directions,
+)
 from wato_lidar_preprocessing.config import (
     ComponentConfig,
     FrameSyncParams,
@@ -204,16 +211,19 @@ def _deskew_sweep(
     ego_T_lidar: np.ndarray,
     pw: Optional[Any],
     allow_uncompensated_motion: bool = False,
-) -> tuple[dict[str, np.ndarray], str]:
+) -> tuple[dict[str, np.ndarray], str, DirectionFaults]:
     """Transform one sweep from sensor frame to world frame (float64 xyz).
 
-    Returns (arrays, time_source).  ``arrays`` holds WorldSweep's fields
+    Returns (arrays, time_source, faults).  ``arrays`` holds WorldSweep's fields
     (x, y, z, origin, and intensity / ring / ground_mask when available —
     ground_mask needs Patchwork++).  ``time_source`` says where the per-point times
     came from: "point_time" (the sweep's own field), "azimuth" (synthesized)
-    or "none" (every point at the header pose — not deskewed).
+    or "none" (every point at the header pose — not deskewed). ``faults``: what
+    was wrong with the returns' recorded directions, corrected here.
     """
-    raw = read_raw(raw_path)
+    # First of all, as the returns' order and holes tell what to correct, and the
+    # times synthesized from azimuth read the directions.
+    raw, faults = correct_directions(read_raw(raw_path), clock.sensor(lidar_id))
     # One keep mask for every per-point array, before Patchwork++ and before
     # the returns' times (the azimuth's anchor is the first kept point), so the
     # world sweep and every per-sweep file downstream index the same points.
@@ -276,7 +286,32 @@ def _deskew_sweep(
         out["ring"] = ring
     if ground_mask is not None:
         out["ground_mask"] = ground_mask
-    return out, time_source
+    return out, time_source, faults
+
+
+def _log_directions(chunk_id: str, lidar_id: str, found: list[DirectionFaults]) -> None:
+    """One line per LiDAR on what its clouds' directions needed."""
+    unchecked = sum(not f.checked for f in found)
+    if unchecked:
+        log.warning(
+            "chunk %s, %s: %d of %d clouds are not firings x rings in firing order; "
+            "their returns' directions can't be checked and stay as recorded",
+            chunk_id,
+            lidar_id,
+            unchecked,
+            len(found),
+        )
+    if any(f.any for f in found):
+        log.info(
+            "chunk %s, %s: of %d clouds, %d had every third firing in the direction "
+            "of the one before and %d a firing's rings all in its first direction; "
+            "corrected",
+            chunk_id,
+            lidar_id,
+            len(found),
+            sum(f.late_firings > 0 for f in found),
+            sum(bool(f.turn_missing) for f in found),
+        )
 
 
 def process_chunk(
@@ -307,6 +342,7 @@ def process_chunk(
     results: list[DeskewResult] = []
     meta_rows: list[dict] = []
     n_zero_time_field = 0
+    faults_by_lidar: dict[str, list[DirectionFaults]] = {}
 
     for row in tqdm(
         sweep_rows,
@@ -354,7 +390,7 @@ def process_chunk(
         ego_T_lidar = ego_T_lidar_by_id[lid]
 
         try:
-            arrays, time_source = _deskew_sweep(
+            arrays, time_source, faults = _deskew_sweep(
                 raw_path=raw_path,
                 header_timestamp_ns=header_ts,
                 has_point_time=has_pt,
@@ -393,6 +429,7 @@ def process_chunk(
         if has_pt and time_source != "point_time":
             n_zero_time_field += 1
         deskewed = time_source != "none"
+        faults_by_lidar.setdefault(lid, []).append(faults)
 
         out_uri = write_world(bag_id, chunk_id, sweep_id, WorldSweep(**arrays))
 
@@ -452,6 +489,9 @@ def process_chunk(
             chunk_id,
             n_zero_time_field,
         )
+
+    for lid, found in sorted(faults_by_lidar.items()):
+        _log_directions(chunk_id, lid, found)
 
     write_table(meta_rows, PROCESSED_SWEEPS_SCHEMA, index_uri)
     log.info("deskewed %d sweeps for chunk %s", len(results), chunk_id)
