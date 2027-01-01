@@ -1007,7 +1007,7 @@ larger than with the noise of the run, and the interval leaves out zero.
 
 November recording (VLS-128), four clips, 161 vehicles, under the same file:
 
-| | main | noise from the file | + hidden ends |
+| | before | noise from the file | + hidden ends |
 |---|---|---|---|
 | over 0.8 m shorter than the detector has them | 20 | 14 | **6** |
 | of those with a detector box over 4.4 m, under 3.0 m | 3 | 1 | **0** |
@@ -1022,6 +1022,16 @@ November recording (VLS-128), four clips, 161 vehicles, under the same file:
 Four of the six are two buses and two trucks. With the VLS-128's own values, the
 far side's error split evenly, the near ends of close cars spread by 2.6 cm
 instead of 7.0, but 10 vehicles stay short instead of 6.
+
+Two limits of what these numbers say:
+
+- **The labelled chunk's hand labels put the centres of 28 known cars worse** than
+  before (median per car 26.0, 27.9 with the noise file, 28.8 cm with hidden ends).
+  The labels end 23 cm too early. Against boxes of published size placed by the laser's
+  returns it is 16.0, 12.4 and 12.7 cm: 3.3 cm better than before [1.1, 5.4].
+- **Of 111 vehicles with one fixed box, 18 have detector boxes that move by over
+  1 m.** 14 drive and 4 jump between two cars. Tracking calls a vehicle parked that
+  moves by less than its own length, so that is tracking's to cure.
 
 ## WATO
 
