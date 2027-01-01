@@ -287,8 +287,21 @@ range.
 
 The VLP-32C's missing turn is −0.0072° per µs; the surfaces show about three
 quarters of an error that grows over the firing, because part of it also fits a
-slightly turned surface. What labels do with the corrected clouds is not measured
-yet.
+slightly turned surface.
+
+Finished vehicle boxes of the Nov 24 VLS-128 recording, from the clouds as recorded
+and corrected, both with the occlusion window that follows the scanner and one box
+size rule for who continues a track (neither on main when this was measured):
+
+| | as recorded | corrected |
+|---|---:|---:|
+| vehicle boxes | 26,739 | 27,445 |
+| own returns in the mask that lifting keeps, 0–15 / 15–30 / 30–45 / 45–60 m | 92.1 / 93.7 / 90.5 / 88.3 % | 92.6 / 93.9 / 91.4 / 89.5 % |
+| impossible car size | 8.24 % | 8.57 % |
+
+The gain is in the clouds; the boxes stay about as they were. The lengths of 77 cars
+moved by about 1 cm (−1.05 cm on average, −3.6 to +0.6); nothing independent says
+which is nearer to the truth on this recording.
 
 The correction takes 22 ms a VLP-32C sweep and 180 ms a VLS-128 one, on one core.
 
