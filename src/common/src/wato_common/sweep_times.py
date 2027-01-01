@@ -101,28 +101,24 @@ class SweepClock:
         try:
             with open(path, encoding="utf-8") as fh:
                 made = json.load(fh)["made_from"]["outputs"]["settings"]
-            return cls._of(made)
+            per = "sensor_model.per_lidar."
+            return cls(
+                made["sensor_model.profile"],
+                {k[len(per) :]: v for k, v in made.items() if k.startswith(per)},
+                made["header_stamp_at"],
+                made["synthesize_per_point_times"],
+                made["point_time_unit"],
+                made["filter_nonfinite_points"],
+                made["remove_close_m"],
+                # Records older than the setting: its default, as made_from takes it.
+                made.get("points_at_stamp", False),
+            )
         except (FileNotFoundError, KeyError, TypeError) as exc:
             raise ArtifactFormatError(
                 path,
                 "doesn't say how the sweeps were timed "
                 f"({type(exc).__name__}: {exc}); re-run lidar_preprocessing",
             ) from exc
-
-    @classmethod
-    def _of(cls, settings: Mapping[str, Any]) -> "SweepClock":
-        per = "sensor_model.per_lidar."
-        return cls(
-            settings["sensor_model.profile"],
-            {k[len(per) :]: v for k, v in settings.items() if k.startswith(per)},
-            settings["header_stamp_at"],
-            settings["synthesize_per_point_times"],
-            settings["point_time_unit"],
-            settings["filter_nonfinite_points"],
-            settings["remove_close_m"],
-            # Records older than the setting: its default, as made_from takes it.
-            settings.get("points_at_stamp", False),
-        )
 
     def sensor(self, lidar_id: str) -> SensorModel:
         return get_sensor_model(self.per_lidar.get(lidar_id, self.profile))

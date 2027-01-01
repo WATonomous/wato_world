@@ -375,11 +375,7 @@ def _third_opinion(tracks):
 
 
 def measure(
-    tracks: Sequence[tuple[Track, np.ndarray, np.ndarray]],
-    start: Noise = START,
-    rounds: int = 25,
-    tolerance: float = 0.05,
-    map_: Callable = map,
+    tracks: Sequence[tuple[Track, np.ndarray, np.ndarray]], map_: Callable = map
 ) -> tuple[Noise, list[Solution]]:
     """The noise of these tracks' measurements, and their estimates under it.
     tracks: (measurements, starting x / y / heading / bottom, starting size).
@@ -389,7 +385,7 @@ def measure(
             "these clips don't tell whose error a disagreement is: the share of "
             f"{', '.join(unsure)} is anywhere in its 95 % interval"
         )
-    noise, sols, unseen = scales(tracks, start, rounds, tolerance, map_)
+    noise, sols, unseen = scales(tracks, map_=map_)
     if unseen:
         raise TooFewTracksError(
             f"too few frames of these clips measure {', '.join(unseen)}"
@@ -399,17 +395,15 @@ def measure(
 
 def scales(
     tracks: Sequence[tuple[Track, np.ndarray, np.ndarray]],
-    start: Noise = START,
     rounds: int = 25,
-    tolerance: float = 0.05,
     map_: Callable = map,
 ) -> tuple[Noise, list[Solution], list[str]]:
     """measure(), with the groups these tracks don't show, whose scales stay
-    start's."""
+    START's."""
     unseen: list[str] = []
-    sigma, memory = dict(start.sigma), dict(start.memory_s)
+    sigma, memory = dict(START.sigma), dict(START.memory_s)
     share, views = _third_opinion(tracks)
-    returns_seen, below = start.returns_seen, start.detector_bottom
+    returns_seen, below = START.returns_seen, START.detector_bottom
     found = [disagreements(t, y[:, :3], s) for t, y, s in tracks]
     for g in BY_DIFFERENCE:
         series = [x for d in found for x in d[g]]
@@ -435,7 +429,7 @@ def scales(
             memory[g] = _memory(_clip(series, scale))
     else:
         unseen += OUTLINE
-    reach = dict(start.reach)
+    reach = dict(START.reach)
     for g in UNSEEN:
         series = [x for d in found for x in d[g]]
         if sum(len(x[1]) for x in series) < 10 * _MIN_COUNT:
@@ -454,7 +448,7 @@ def scales(
         sigma,
         memory,
         **given,
-        detector_top=start.detector_top,
+        detector_top=START.detector_top,
         detector_bottom=below,
     )
     sols: list[Solution] = []
@@ -485,7 +479,7 @@ def scales(
             *(abs(np.log(sigma[g] / noise.sigma[g])) for g in sigma),
         )
         noise = Noise(sigma, memory, **given, detector_top=above, detector_bottom=below)
-        if change < tolerance:
+        if change < 0.05:
             break
     return noise, sols, unseen + still
 

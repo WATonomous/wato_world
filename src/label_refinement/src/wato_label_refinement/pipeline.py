@@ -38,10 +38,10 @@ import os
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from types import MappingProxyType
-from typing import Iterable, Mapping, Optional, Union
+from typing import Collection, Iterable, Mapping, Optional, Union
 
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
@@ -125,6 +125,29 @@ def _box(f: Union[TrackFrame, DetectorBox]) -> Box3D:
     return Box3D(cx=f.cx, cy=f.cy, cz=f.cz, w=f.w, l=f.l, h=f.h, heading=f.heading)
 
 
+Key = tuple[str, str, int]  # a track's frame: (track, chunk, sweep)
+
+
+def _key(f: TrackFrame) -> Key:
+    return f.track_id, f.chunk_id, f.sweep_id
+
+
+@dataclass
+class Gathered:
+    """What the sweeps hold of the tracks' frames."""
+
+    counts: dict[Key, int] = field(default_factory=dict)  # returns in its box
+    # Each parked track's returns to fit its box to, chunk by chunk.
+    pools: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    kept: dict[Key, np.ndarray] = field(default_factory=dict)  # for SLF's views
+    returns: dict[Key, Returns] = field(default_factory=dict)  # where it has any
+    # When the laser passed the box's middle, s less the frame's stamp.
+    passed: dict[Key, float] = field(default_factory=dict)
+    beams: dict[Key, list[roof.Beams]] = field(default_factory=dict)  # by sweep
+    # Its masks' outlines, found before; gather() adds what is beside them.
+    outlines: dict[Key, list[outlines.Outline]] = field(default_factory=dict)
+
+
 def _ground(bag_id: str, chunk_id: str) -> Optional[GroundGrid]:
     try:
         return ground_artifact.read(bag_id, chunk_id, with_measured=True)
@@ -153,35 +176,24 @@ def gather(
     box_margin_m: float,
     canonical_lidar: Optional[str],
     voxel_m: float,
-    keep_points: Optional[set[tuple[str, int]]] = None,
+    keep_points: Collection[Key] = (),
     point_margin_m: float = 0.0,
-    untrusted: Optional[set[tuple[str, int]]] = None,
+    untrusted: Collection[Key] = (),
     parked_points: str = "lifted",
-    measured: Optional[dict[str, str]] = None,
-    seen: Mapping[tuple[str, int], list[outlines.Outline]] = MappingProxyType({}),
-) -> tuple[
-    dict[tuple[str, int], int],
-    dict[str, np.ndarray],
-    dict[tuple[str, int], np.ndarray],
-    dict[tuple[str, int], Returns],
-    dict[tuple[str, int], float],
-    dict[tuple[str, int], list[roof.Beams]],
-    dict[tuple[str, int], list[outlines.Outline]],
-]:
-    """For the chunk's frames: (points per (track, sweep_id) box, each `parked`
-    track's points inside each of its frames' boxes but the `untrusted` (track,
-    sweep_id) ones, grown by box_margin_m, one per voxel_m cell, for each
-    (track, sweep_id) in keep_points the returns on its observed box grown by
-    point_margin_m, each `measured` track's (its class by id) Returns per frame
-    with any, when the laser passed the middle of each of its boxes, s less the
-    frame's stamp, the beams of each sweep that go near it, and its outlines
-    `seen` with what each sweep has beside them). parked_points
-    (config parked.points) "lifted" pools only the returns the frame's lifted
-    instance claims, "region" every non-ground return. A return another track's
-    masks claim in the same frame is in no pool and no Returns, nor is one that
-    moves (Step B's dynamic mask) in a parked track's: someone walking or
-    riding past a parked car is inside its grown box, and one stray frame of
-    them stretches it for good."""
+    measured: Mapping[str, str] = MappingProxyType({}),
+    into: Optional[Gathered] = None,
+) -> Gathered:
+    """into with the chunk's frames added. A `parked` track's pool holds the points
+    inside each of its frames' boxes but the `untrusted` ones, grown by
+    box_margin_m, one per voxel_m cell; the frames in keep_points keep the returns
+    on their observed box grown by point_margin_m; returns, passed and beams are of
+    the `measured` tracks (their class by id). parked_points (config
+    parked.points) "lifted" pools only the returns the frame's lifted instance
+    claims, "region" every non-ground return. A return another track's masks claim
+    in the same frame is in no pool and no Returns, nor is one that moves (Step B's
+    dynamic mask) in a parked track's: someone walking or riding past a parked car
+    is inside its grown box, and one stray frame of them stretches it for good."""
+    out = Gathered() if into is None else into
     sweeps = ProcessedSweeps.load(bag_id, chunk_id)
     frame_of = {f.reference_sweep_id: f for f in sweeps.frames(canonical_lidar)}
     at_sweep: dict[int, list[TrackFrame]] = defaultdict(list)
@@ -194,16 +206,10 @@ def gather(
             for i in lifted_labels.read_instances(bag_id, chunk_id)
             for m in i.masklet_ids
         }
-        if any(f.track_id in parked or f.track_id in (measured or ()) for f in frames)
+        if any(f.track_id in parked or f.track_id in measured for f in frames)
         else {}
     )
-    counts: dict[tuple[str, int], int] = {}
     parts: dict[str, list[np.ndarray]] = defaultdict(list)
-    kept: dict[tuple[str, int], np.ndarray] = {}
-    returns: dict[tuple[str, int], Returns] = {}
-    passed: dict[tuple[str, int], float] = {}
-    beams: dict[tuple[str, int], list[roof.Beams]] = defaultdict(list)
-    looked: dict[tuple[str, int], list[outlines.Outline]] = {}
     times = SweepTimes.load(bag_id, chunk_id) if measured else None
     for sid, tfs in at_sweep.items():
         frame = frame_of.get(sid)
@@ -213,14 +219,9 @@ def gather(
                 f"canonical LiDAR {canonical_lidar!r}; frames.canonical_lidar "
                 "differs from the one the proposals were made with"
             )
-        pooling = [
-            f
-            for f in tfs
-            if f.track_id in parked
-            and (untrusted is None or (f.track_id, sid) not in untrusted)
-        ]
+        pooling = [f for f in tfs if f.track_id in parked and _key(f) not in untrusted]
         pts, moves, fired, whole = [], [], [], []
-        timed = [f for f in tfs if measured and f.track_id in measured]
+        timed = [f for f in tfs if f.track_id in measured]
         claims: dict[str, list[np.ndarray]] = defaultdict(list)
         n = 0
         any_parked = any(f.track_id in parked for f in tfs)
@@ -245,7 +246,7 @@ def gather(
                     at = np.array([[f.cx, f.cy] for f in timed]) - w.origin[:2]
                     rays = w.xyz[:, :2] - w.origin[:2]
                     for f, i in zip(timed, _same_way(rays, at)):
-                        passed[(f.track_id, sid)] = float(t[i] * 1e-9)
+                        out.passed[_key(f)] = float(t[i] * 1e-9)
             if instance_of:
                 at = np.full(w.n_points, -1)
                 at[up] = n + np.arange(up.size)
@@ -269,25 +270,22 @@ def gather(
         claimed = sum(own.values(), np.zeros(n, int))
         for f in tfs:
             on = points_in_box(xyz, _box(f), _COUNT_MARGIN_M)
-            counts[(f.track_id, sid)] = int(on.sum())
-            if measured and f.track_id in measured:
-                if (f.track_id, sid) in seen:
-                    looked[(f.track_id, sid)] = [
+            out.counts[_key(f)] = int(on.sum())
+            if f.track_id in measured:
+                if _key(f) in out.outlines:
+                    off = [
+                        (xyz[first : first + up.size][~on[first : first + up.size]], s)
+                        for s, _, up, first, _ in whole
+                    ]
+                    out.outlines[_key(f)] = [
                         replace(
                             o,
                             beside=tuple(
-                                outlines.beside(
-                                    o,
-                                    xyz[first : first + up.size][
-                                        ~on[first : first + up.size]
-                                    ],
-                                    _box(f),
-                                    times.sensor(s),
-                                )
-                                for s, _, up, first, _ in whole
+                                outlines.beside(o, p, _box(f), times.sensor(s))
+                                for p, s in off
                             ),
                         )
-                        for o in seen[(f.track_id, sid)]
+                        for o in out.outlines[_key(f)]
                     ]
                 # The fused box may be fit to the returns, and end where they do.
                 whose = _box(f.detector or f)
@@ -309,13 +307,14 @@ def gather(
                 if f.track_id in parked:
                     on &= ~moving
                 if on.any():
-                    returns[(f.track_id, sid)] = Returns.of(
+                    out.returns[_key(f)] = Returns.of(
                         xyz[on], np.concatenate(fired)[on], behind
                     )
+                out.beams[_key(f)] = []
                 for s, w, up, first, t in whole:
                     hit = np.zeros(w.n_points, bool)
                     hit[up] = on[first : first + up.size]
-                    beams[(f.track_id, sid)].append(
+                    out.beams[_key(f)].append(
                         roof.near(
                             w.xyz,
                             w.origin,
@@ -331,15 +330,12 @@ def gather(
             cand = xyz[(mine if lifted else True) & (claimed <= mine) & ~moving]
             parts[f.track_id].append(cand[points_in_box(cand, _box(f), box_margin_m)])
         for f in tfs:
-            if keep_points and (f.track_id, sid) in keep_points:
-                kept[(f.track_id, sid)] = views.object_points(
-                    xyz, _box(f), point_margin_m
-                )
-    accumulated = {
-        tid: refine.one_per_voxel(np.concatenate(p), voxel_m)
-        for tid, p in parts.items()
-    }
-    return counts, accumulated, kept, returns, passed, beams, looked
+            if _key(f) in keep_points:
+                out.kept[_key(f)] = views.object_points(xyz, _box(f), point_margin_m)
+    for tid, p in parts.items():
+        pool = refine.one_per_voxel(np.concatenate(p), voxel_m)
+        out.pools.setdefault(tid, []).append(pool)
+    return out
 
 
 def _same_way(rays: np.ndarray, at: np.ndarray) -> list[int]:
@@ -365,7 +361,7 @@ def refine_track(
     cfg: ComponentConfig,
     frames: list[TrackFrame],
     summary: TrackSummary,
-    counts: dict[tuple[str, str, int], int],
+    counts: dict[Key, int],
     points: Optional[np.ndarray],
     grounds: dict[str, Optional[GroundGrid]],
     poses: dict[str, PoseLookup],
@@ -401,7 +397,7 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
     return refine.refine_moving(
         np.array([f.reference_timestamp_ns for f in frames], dtype=np.int64),
         [_box(f) for f in frames],
-        np.array([counts[(f.track_id, f.chunk_id, f.sweep_id)] for f in frames]),
+        np.array([counts[_key(f)] for f in frames]),
         ego,
         [grounds[f.chunk_id] for f in frames],
         cfg.moving,
@@ -410,22 +406,15 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
     )
 
 
-def measurements(
-    frames: list[TrackFrame],
-    cls: str,
-    p3: Phase3,
-    returns: dict[tuple[str, str, int], Returns],
-    passed: dict[tuple[str, str, int], float],
-    beams: dict[tuple[str, str, int], list[roof.Beams]],
-    grounds: dict[str, Optional[GroundGrid]],
-    trusted: np.ndarray,
-    seen: list[tuple[int, outlines.Outline]],
-    still: bool = False,
-) -> tuple[estimate.Track, np.ndarray]:
-    """(the track's measurements, the origin they are relative to). seen: its
-    outlines, by frame. An untrusted frame's box and returns measure nothing:
+def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
+    """(the track's measurements, the origin they are relative to). An untrusted frame's box and returns measure nothing:
     the path carries the box through it. Its outline does: a mask is the
     object's whatever the returns behind it hit."""
+    frames, cls, trusted = b.line[tid], b.summary_of[tid].cls, b.trusted[tid]
+    p3, still = b.boxes[tid], tid in b.parked
+    seen = [
+        (k, o) for k, f in enumerate(frames) for o in b.seen.outlines.get(_key(f), ())
+    ]
     n = len(frames)
     stamps = np.array([f.reference_timestamp_ns for f in frames], np.int64)
     stamps = (stamps - stamps[0]) * 1e-9
@@ -447,29 +436,27 @@ def measurements(
                 d.w - estimate.DETECTOR_EXCESS_M[1],
                 d.h,
             )
-        key = (f.track_id, f.chunk_id, f.sweep_id)
-        r = returns.get(key)
-        lag[i] = passed.get(key, 0.0)  # an empty sweep passed nothing
+        r = b.seen.returns.get(_key(f))
+        lag[i] = b.seen.passed.get(_key(f), 0.0)  # an empty sweep passed nothing
         # Fewer than three returns span no footprint.
         if trusted[i] and r is not None and r.n >= 3:
             hulls[i] = r.hull - [*origin[:2], 0.0]
             n_returns[i], lag[i] = r.n, r.t
             if r.hidden is not None:
                 behind[i] = r.hidden
-        ground, b = grounds[f.chunk_id], p3.boxes[i]
+        ground, box = b.grounds[f.chunk_id], p3.boxes[i]
         if trusted[i]:
-            for part in beams.get(key, ()):
-                z, hit, blur = roof.crossing(part, b, lag[i], p3.velocity[i])
+            for part in b.seen.beams.get(_key(f), ()):
+                z, hit, blur = roof.crossing(part, box, lag[i], p3.velocity[i])
                 over.append((np.full(len(z), i), z - origin[2], hit, blur))
-        if ground is not None and ground.measured_under(bev_corners(b)):
-            ground_z[i] = ground.height_at(np.array([[b.cx, b.cy]]))[0] - origin[2]
+        if ground is not None and ground.measured_under(bev_corners(box)):
+            ground_z[i] = ground.height_at(np.array([[box.cx, box.cy]]))[0] - origin[2]
     covered = np.zeros((len(seen), 2), bool)
     for j, (k, o) in enumerate(seen):
-        f = frames[k]
-        r = returns.get((f.track_id, f.chunk_id, f.sweep_id))
+        r = b.seen.returns.get(_key(frames[k]))
         if r is not None:
             v = np.zeros(2) if still else p3.velocity[k]
-            covered[j] = outlines.covered(o, r.hull, _box(f), v)
+            covered[j] = outlines.covered(o, r.hull, _box(frames[k]), v)
     if still:  # nothing moves it to another time
         lag[:] = 0
     t = estimate.frame_times(stamps + lag, stamps)
@@ -486,7 +473,6 @@ def measurements(
         ground_z=ground_z,
         size_mean=np.array(CLASS_MEAN_SIZE_M[cls]),
         slips=cls == "pedestrian",
-        cls=cls,
         outlines=(
             estimate.Outlines(
                 frame=np.array([k for k, _ in seen]),
@@ -542,8 +528,8 @@ def _estimable(
 
 def _find_outlines(
     bag_id: str, lines: dict[str, list[TrackFrame]], chunks, calib, workers
-) -> dict[tuple[str, str, int], list[outlines.Outline]]:
-    """The tracks' outlines, by (track, chunk, sweep)."""
+) -> dict[Key, list[outlines.Outline]]:
+    """The tracks' outlines."""
     t0 = time.monotonic()
     with _pool(workers) as map_:
         found = outlines.find(bag_id, lines, chunks, calib, partial(map_, chunksize=8))
@@ -556,8 +542,7 @@ def _find_outlines(
     out = defaultdict(list)
     for tid, seen in found.items():
         for k, o in seen:
-            f = lines[tid][k]
-            out[(tid, f.chunk_id, f.sweep_id)].append(o)
+            out[_key(lines[tid][k])].append(o)
     return dict(out)
 
 
@@ -566,29 +551,13 @@ def problems(b: "Bag") -> list[tuple]:
     where its estimate starts, its size there)) of every track to estimate,
     starting from its Phase 3 boxes."""
     out = []
-    for tid, fs in _estimable(b.line, b.estimated, b.trusted).items():
-        still = tid in b.parked
-        trk, origin = measurements(
-            fs,
-            b.summary_of[tid].cls,
-            b.boxes[tid],
-            b.returns,
-            b.passed,
-            b.beams,
-            b.grounds,
-            b.trusted[tid],
-            [
-                (k, o)
-                for k, f in enumerate(fs)
-                for o in b.outlines.get((tid, f.chunk_id, f.sweep_id), ())
-            ],
-            still,
-        )
+    for tid in _estimable(b.line, b.estimated, b.trusted):
+        trk, origin = measurements(b, tid)
         bs = b.boxes[tid].boxes
         start = np.array([(x.cx, x.cy, x.heading, x.cz - x.h / 2) for x in bs])
         start[:, [0, 1, 3]] -= origin
         size = np.array([bs[0].l, bs[0].w, bs[0].h])
-        if still:
+        if trk.still:
             # A pooled box can be a quarter turn off, which no gradient leaves.
             pose, size = estimate.detector_median(trk)
             start[:, :3] = pose[:3]
@@ -907,8 +876,7 @@ def _write_chunk_manifest(
 
 @dataclass(frozen=True)
 class Bag:
-    """A bag's tracks, what is measured of them by (track, chunk, sweep), and
-    their boxes so far."""
+    """A bag's tracks, what is measured of them, and their boxes so far."""
 
     cfg: ComponentConfig
     bag_id: str
@@ -918,15 +886,11 @@ class Bag:
     parked: set[str]
     estimated: set[str]  # of the classes estimate.py takes
     trusted: dict[str, np.ndarray]  # trusted_frames() of each line
+    outlined: bool  # whether their masks' outlines are measured
     chunks: dict[str, views.Chunk]  # empty where no mask is read
     calib: Optional[Calibration]
     selected: dict[str, list[views.View]]  # SLF's views
-    kept: dict[tuple[str, str, int], np.ndarray]  # those frames' points
-    returns: dict[tuple[str, str, int], Returns]
-    passed: dict[tuple[str, str, int], float]
-    beams: dict[tuple[str, str, int], list[roof.Beams]]
-    outlined: bool  # whether their masks' outlines are measured
-    outlines: dict[tuple[str, str, int], list[outlines.Outline]]
+    seen: Gathered
     grounds: dict[str, Optional[GroundGrid]]
     boxes: dict[str, Phase3]
 
@@ -954,10 +918,7 @@ def load_bag(
         tid: trusted_frames(cfg, fs, summary_of[tid].cls) for tid, fs in line.items()
     }
     untrusted = {
-        (tid, f.chunk_id, f.sweep_id)
-        for tid, fs in line.items()
-        for f, ok in zip(fs, trusted[tid])
-        if not ok
+        _key(f) for tid, fs in line.items() for f, ok in zip(fs, trusted[tid]) if not ok
     }
 
     estimated: set[str] = set()
@@ -997,25 +958,16 @@ def load_bag(
             )
             if len(sel) >= cfg.slf.min_views:
                 selected[tid] = sel
-    keep = {
-        (tid, line[tid][v.frame].chunk_id, line[tid][v.frame].sweep_id)
-        for tid, sel in selected.items()
-        for v in sel
-    }
+    keep = {_key(line[tid][v.frame]) for tid, sel in selected.items() for v in sel}
 
-    counts: dict[tuple[str, str, int], int] = {}
-    parts: dict[str, list[np.ndarray]] = defaultdict(list)
-    kept: dict[tuple[str, str, int], np.ndarray] = {}
-    returns: dict[tuple[str, str, int], Returns] = {}
-    passed: dict[tuple[str, str, int], float] = {}
-    beams: dict[tuple[str, str, int], list[roof.Beams]] = {}
-    edges: dict[tuple[str, str, int], list[outlines.Outline]] = {}
+    seen = Gathered()
     if outlined:
         some = _estimable(line, estimated, trusted)
-        edges = _find_outlines(bag_id, some, chunks, calib, cfg.estimate.workers)
-    looked: dict[tuple[str, str, int], list[outlines.Outline]] = {}
+        seen.outlines = _find_outlines(
+            bag_id, some, chunks, calib, cfg.estimate.workers
+        )
     for cid in chunk_ids:
-        c, acc, pts, seen, when, fired, beside = gather(
+        gather(
             bag_id,
             cid,
             [f for fs in line.values() for f in fs if f.chunk_id == cid],
@@ -1023,21 +975,13 @@ def load_bag(
             cfg.parked.box_margin_m,
             cfg.frames.canonical_lidar,
             cfg.parked.voxel_m,
-            {(tid, sid) for tid, ch, sid in keep if ch == cid},
+            keep,
             cfg.slf.point_margin_m,
-            {(tid, sid) for tid, ch, sid in untrusted if ch == cid},
+            untrusted,
             cfg.parked.points,
             {t: summary_of[t].cls for t in estimated},
-            {(tid, sid): o for (tid, ch, sid), o in edges.items() if ch == cid},
+            seen,
         )
-        looked.update({(tid, cid, sid): o for (tid, sid), o in beside.items()})
-        returns.update({(tid, cid, sid): r for (tid, sid), r in seen.items()})
-        passed.update({(tid, cid, sid): t for (tid, sid), t in when.items()})
-        beams.update({(tid, cid, sid): b for (tid, sid), b in fired.items()})
-        counts.update({(tid, cid, sid): n for (tid, sid), n in c.items()})
-        kept.update({(tid, cid, sid): p for (tid, sid), p in pts.items()})
-        for tid, p in acc.items():
-            parts[tid].append(p)
     grounds = {cid: _ground(bag_id, cid) for cid in chunk_ids}
     poses = {cid: PoseLookup.load(bag_id, cid) for cid in chunk_ids}
     p3 = {
@@ -1045,8 +989,8 @@ def load_bag(
             cfg,
             fs,
             summary_of[tid],
-            counts,
-            np.concatenate(parts[tid]) if tid in parked and parts[tid] else None,
+            seen.counts,
+            np.concatenate(seen.pools[tid]) if tid in seen.pools else None,
             grounds,
             poses,
             trusted[tid],
@@ -1063,15 +1007,11 @@ def load_bag(
         parked,
         estimated,
         trusted,
+        outlined,
         chunks,
         calib,
         selected,
-        kept,
-        returns,
-        passed,
-        beams,
-        outlined,
-        looked,
+        seen,
         grounds,
         p3,
     )
@@ -1139,11 +1079,8 @@ def run(
 
     for tid, sel in b.selected.items():
         fs = line[tid]
-        on = {
-            k: b.kept[(tid, f.chunk_id, f.sweep_id)]
-            for k, f in enumerate(fs)
-            if (tid, f.chunk_id, f.sweep_id) in b.kept
-        }
+        kept = b.seen.kept
+        on = {k: kept[_key(f)] for k, f in enumerate(fs) if _key(f) in kept}
         prob = slf_problem(
             cfg, fs, summary_of[tid], p3[tid], sel, on, b.chunks, b.calib
         )
