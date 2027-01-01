@@ -366,6 +366,12 @@ there the same labelling ran with each pair looked at twice instead of stored.
 A whole VLS-128 frame of proposals takes 2–5 s of one core, 10.7 s before on the
 one frame measured both ways (2.1 s now), and the process peaks at 1.1 GB.
 
+`largest_group` listed the pairs too, within 2 m: 4 GB for a truck of 38,501
+returns beside the VLS-128. It now grows each group from its lowest row, with
+nearest-point searches. The groups are the clustering kernel's (`min_samples` 1)
+on all 1,260 outlines of 31 November frames, and the pair list's on 632 of them
+of up to 5,000 returns. It takes 0.02 s of a frame, 0.2 s with that truck in it.
+
 ## Boxing the verified segment (`verified_clusters`, nuScenes, 2026-11-17)
 
 `lifted.support_method: verified_clusters` (opt-in): a verified instance's
