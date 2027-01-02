@@ -7,7 +7,7 @@ import pytest
 
 from wato_common.schemas import Box3D
 from wato_common.sensor_model import get_sensor_model
-from wato_label_refinement.hidden import beams_to_end, hidden_end
+from wato_label_refinement.hidden import beams_past_side, beams_to_end, hidden_ends
 
 VLP32C = get_sensor_model("vlp32c")
 SCANNER = np.array([0.0, 0.0, 2.0])
@@ -17,7 +17,7 @@ CAR = Box3D(cx=20.0, cy=0.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
 def _sweep(car, *others):
     """(returns, which are the car's) of a scanner's beams on boxes with the
     axes of the world: ground returns aren't among them."""
-    azimuth = np.radians(np.arange(-20, 20, 0.4))
+    azimuth = np.radians(np.arange(-180, 180, VLP32C.azimuth_res_deg))
     slope = np.tan(np.radians(np.arange(-15, 3, 0.33)))
     a, s = (x.ravel() for x in np.meshgrid(azimuth, slope))
     way = np.column_stack([np.cos(a), np.sin(a), s])
@@ -37,14 +37,22 @@ def _sweep(car, *others):
 def _hidden(car, *others, turned=0.0):
     xyz, on = _sweep(car, *others)
     box = Box3D(car.cx, car.cy, car.cz, car.w, car.l, car.h, car.heading + turned)
-    return hidden_end(box, [beams_to_end(xyz, SCANNER, on, box, VLP32C)])
+    return hidden_ends(
+        box,
+        [
+            beams_to_end(xyz, SCANNER, on, box, VLP32C),
+            *beams_past_side(xyz, SCANNER, on, box, VLP32C),
+        ],
+    )
 
 
 def test_a_car_in_front_hides_the_near_end():
     parked = Box3D(cx=14.0, cy=0.0, cz=0.7, w=1.9, l=4.5, h=1.4, heading=0.0)
-    np.testing.assert_allclose(_hidden(CAR, parked), [-1, 0], atol=1e-9)
+    front, rear = _hidden(CAR, parked)
+    np.testing.assert_allclose([*front, *rear], [0, 0, -1, 0], atol=1e-9)
     # The same end, whichever way round the box's heading is.
-    np.testing.assert_allclose(_hidden(CAR, parked, turned=np.pi), [-1, 0], atol=1e-9)
+    front, rear = _hidden(CAR, parked, turned=np.pi)
+    np.testing.assert_allclose([*front, *rear], [-1, 0, 0, 0], atol=1e-9)
 
 
 @pytest.mark.parametrize(
@@ -58,17 +66,44 @@ def test_a_car_in_front_hides_the_near_end():
     ],
 )
 def test_an_end_most_beams_reach_is_in_sight(other):
-    assert _hidden(CAR, *([other] if other else [])) is None
+    assert not _hidden(CAR, *([other] if other else [])).any()
 
 
-def test_beside_a_car_neither_end_faces_the_scanner():
-    beside = Box3D(cx=0.5, cy=6.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
-    assert beams_to_end(
-        np.array([[0.5, 5.05, 1.0]]), SCANNER, np.array([True]), beside, VLP32C
-    ) == (0.0, 0, 0)
+# The scanner sees its side, all along.
+ASIDE = Box3D(cx=12.0, cy=6.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
+BESIDE = Box3D(cx=0.0, cy=6.0, cz=0.8, w=1.9, l=4.5, h=1.6, heading=0.0)
+
+
+def _post(x, y, w=0.6, h=2.0):
+    return Box3D(cx=x, cy=y, cz=h / 2, w=w, l=w, h=h, heading=0.0)
+
+
+@pytest.mark.parametrize("turned", [0.0, np.pi])
+@pytest.mark.parametrize("mirrored", [1, -1])
+def test_what_stands_before_the_far_end_hides_it(mirrored, turned):
+    def at(b, y):
+        return Box3D(b.cx, y * mirrored, b.cz, b.w, b.l, b.h, b.heading)
+
+    car = at(ASIDE, 6.0)
+    way = np.cos(turned)
+    hides = _post(11.0, 3.95, w=1.1)
+    found = _hidden(car, at(hides, hides.cy), turned=turned)
+    np.testing.assert_allclose(found.sum(0), [1, 0], atol=1e-9)
+    assert (found[0 if way > 0 else 1] != 0).any()
+    # A bollard below the bonnet, or a post whose far side shows more of it.
+    assert not _hidden(car, at(_post(11.0, 3.95, w=1.1, h=0.4), 3.95)).any()
+    assert not _hidden(car, at(_post(8.0, 3.6, w=0.3), 3.6)).any()
+
+
+def test_beside_a_car_either_end_can_be_hidden():
+    assert not _hidden(BESIDE).any()
+    found = _hidden(BESIDE, _post(1.2, 3.0))
+    np.testing.assert_allclose(found, [[1, 0], [0, 0]], atol=1e-9)
+    found = _hidden(BESIDE, _post(1.2, 3.0), _post(-1.2, 3.0))
+    np.testing.assert_allclose(found, [[1, 0], [-1, 0]], atol=1e-9)
 
 
 def test_a_frames_sweeps_count_together():
-    assert hidden_end(CAR, [(-1.0, 6, 6), (-1.0, 0, 20)]) is None
-    assert hidden_end(CAR, [(-1.0, 6, 6), (-1.0, 0, 5)]) is not None
-    assert hidden_end(CAR, [(0.0, 0, 0)]) is None
+    assert not hidden_ends(CAR, [(-1.0, 6, 6), (-1.0, 0, 20)]).any()
+    assert hidden_ends(CAR, [(-1.0, 6, 6), (-1.0, 0, 5)]).any()
+    assert not hidden_ends(CAR, [(0.0, 0, 0)]).any()

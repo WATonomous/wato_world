@@ -142,6 +142,7 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         det=det,
         hulls=hulls,
         n_returns=np.full(n, 100.0),
+        step_rad=np.full(n, np.radians(0.4)),
         ground_z=rng.normal(0, 0.03, n),
         size_mean=np.array([4.63, 1.97, 1.74]),
         slips=False,

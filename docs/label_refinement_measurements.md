@@ -1038,6 +1038,73 @@ Two limits of what these numbers say:
   calls one moving whose detector boxes travelled over 1 m as well
   (`whole_box_travel`); the tables were not made again on those tracks.
 
+### The far end by geometry (2027-01-01)
+
+The end the scanner isn't in front of was taken to lie at the last return, less
+surely the fewer returns the whole vehicle had. Seen straight from the front or
+back, all of them are on the near end: a garbage truck with 3,800 came out 3.46 m
+long where the detector has 8.2. Now the angle to the side and the distance
+between two beams there say how far the end lies beyond the last return and how
+surely (README, "The far end"); an end without a side in sight is a bound. The
+returns' scale there is 0.179 m and 0.525 per metre between beams, the detector's
+0.133 m (0.229 before, when it was fit at the most returns).
+
+A far end's errors last 0.90 s, not the 0.16 s their correlation from one frame to
+the next says: a quarter of each is new every frame, and that was read as
+forgetting (`noise._lasting_memory`).
+
+Full runs on top of the detector's headings ("Headings of vehicles that stop"),
+against those alone:
+
+| | July 7 before | after | November 24 before | after |
+|---|---|---|---|---|
+| vehicles over 0.8 m shorter than the detector says | 3 of 323 | 3 | 5 of 156 | 2 |
+| over 0.8 m longer than its boxes | 0 of 323 | 0 | 1 of 156 | 2 |
+| impossible car sizes, boxes | 2.43 % | 2.43 % | 8.24 % | 8.24 % |
+| boxes in another vehicle | 0.02 % | 0.02 % | 0.28 % | 0.28 % |
+
+"Shorter" takes the detector's usual excess of 0.17 m off its length, "longer"
+does not.
+
+The garbage truck comes out 8.62 m long instead of 5.86. One November van goes
+the other way, from 6.43 to 7.65 m where the detector says 6.2 and its maker 5.93
+(`0001-18`). Returns of a wall 2 m behind it, seen between its corner and a
+pillar, count as its own: its masks claim a few of them, the lifted box is fit to
+those too and reaches the wall, and refinement takes every return in that box, in
+150 of the 259 frames with returns. The pillar stops the next beams, so in 146 of
+the 150 the end counts as hidden and the wall as the least the van reaches. Without
+the wall's returns the same solve gives 6.29 m (5.76 before the change, whose 6.4
+had the wall in it too).
+
+It is made for long vehicles seen from one end. Cars change by millimetres, and
+where they are cut short, within chance. Length error without sign of vehicles cut
+to the third of their frames that see the side under the smallest angle (measured
+before the heading change), and of the cars of known size:
+
+| | vehicles | before | after | difference per vehicle |
+|---|---|---|---|---|
+| cut, longer than a car | 16 | 1.08 m | 0.35 m | −0.73 [−1.26, −0.27] |
+| cut cars with detector boxes, July | 131 | 17.0 cm | 16.3 cm | −0.7 [−2.0, +0.5] |
+| cut cars with detector boxes, November | 61 | 13.1 cm | 14.9 cm | +1.8 [−1.5, +5.6] |
+| cars of known size, July, full run | 118 | 5.5 cm | 5.3 cm | −0.3 [−0.5, −0.1] |
+
+nuScenes misses three marks set beforehand, all on the vehicles whose side was
+never seen under more than 4 degrees: 0.05 m less length error per track (got 0.034
+[−0.033, +0.102], so it may be chance), 0.10 m less per box (got 0.055) and 0.01
+more overlap with the labels (got 0.007). Over all vehicles the overlap rises by
+0.002. Length error against the labels, m (mean with sign), four scenes, the same
+tracks before and after, before the heading change:
+
+| | tracks | before | after | detector |
+|---|---|---|---|---|
+| side never seen under more than 4 degrees | 18 | 0.369 (−0.212) | 0.335 (−0.141) | 0.297 |
+| the same, per box | | 0.448 | 0.393 | 0.336 |
+| all others | 79 | 0.290 (−0.124) | 0.300 (−0.155) | 0.373 (−0.355) |
+
+Counting the places on the side that had a return, in place of the distance
+between beams, describes July's ends better but leaves its cut cars 2.3 cm
+[+0.4, +4.5] worse and November's no better, so the distance between beams stays.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:
