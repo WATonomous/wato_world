@@ -1,13 +1,15 @@
 """Move a bag's labels into the world frame of another ingest of the same bag.
 
-Labels are world coordinates, so they belong to the poses they were drawn on.
-Ingesting the bag again under another pose topic gives another world frame: at
-each instant t the two differ by
+Labels are world coordinates, so they belong to the path they were drawn on.
+Ingesting the bag again under another pose topic, or under the same one and
+taking the laser's path (lidar_preprocessing's `laser-path`), gives another
+world frame: at each instant t the two differ by
 
     new_T_old(t) = new_world_T_ego(t) @ inv(old_world_T_ego(t))
 
 which carries a label to the same place relative to the car, and so to the same
-returns and pixels. Where the old poses step, new_T_old steps with them, and
+returns and pixels. Where the old poses step (the two recorded paths tell: the
+laser's moves a little everywhere and steps nowhere), new_T_old steps with them, and
 two kinds of box can't be carried across; they are converted, marked unsure
 (left out of scoring) and listed as needing redrawing:
 
@@ -68,12 +70,17 @@ class Redraw:
 class FrameChange:
     """new_T_old(t) for one bag, from both ingests' poses."""
 
-    def __init__(self, pairs: list[tuple[PoseLookup, PoseLookup]]) -> None:
-        """pairs: (old, new) poses of each chunk."""
+    def __init__(
+        self,
+        pairs: list[tuple[PoseLookup, PoseLookup]],
+        recorded: Optional[list[tuple[PoseLookup, PoseLookup]]] = None,
+    ) -> None:
+        """pairs: (old, new) poses of each chunk. recorded: the same of the
+        recorded paths, where those aren't the pairs' own."""
         self._pairs = pairs
         steps = {
             (s.t_before_ns, s.t_after_ns): s
-            for old, new in pairs
+            for old, new in recorded or pairs
             for s in pose_steps(old.samples, new.samples)
         }
         self.steps: list[PoseStep] = [steps[k] for k in sorted(steps)]
@@ -84,13 +91,16 @@ class FrameChange:
             {r["chunk_id"] for r in read_rows(chunks_index_path(b))}
             for b in (old_bag_id, new_bag_id)
         ]
-        both = sorted(chunks[0] & chunks[1])
+        both = [
+            c
+            for c in sorted(chunks[0] & chunks[1])
+            if _has_poses(old_bag_id, c) and _has_poses(new_bag_id, c)
+        ]
         return cls(
-            [
-                (PoseLookup.load(old_bag_id, c), PoseLookup.load(new_bag_id, c))
-                for c in both
-                if _has_poses(old_bag_id, c) and _has_poses(new_bag_id, c)
-            ]
+            *(
+                [(read(old_bag_id, c), read(new_bag_id, c)) for c in both]
+                for read in (PoseLookup.load, PoseLookup.recorded)
+            )
         )
 
     def at(self, t_ns: int) -> np.ndarray:

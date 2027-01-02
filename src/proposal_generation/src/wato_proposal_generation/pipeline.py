@@ -63,7 +63,6 @@ from wato_common.artifact_store import (
     lifted_stats_path,
     local_path,
     motion_clusters_path,
-    poses_path,
     proposals_path,
     proposal_refinement_path,
     semantic_lifting_dir,
@@ -79,6 +78,7 @@ from wato_common.artifacts import (
 from wato_common.artifacts.ground import GroundGrid
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.proposals import Proposal
+from wato_common.pose_lookup import car_path
 from wato_proposal_generation import (
     _dbscan_kernel,
     detector,
@@ -347,7 +347,7 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
         )
         inputs["calibration"] = made_from.calibration_id(bag_id, ["cameras"])
         inputs["frame_index"] = made_from.file_id(frame_index_path(bag_id, chunk_id))
-        inputs["poses"] = made_from.file_id(poses_path(bag_id, chunk_id))
+        inputs["poses"] = made_from.file_id(car_path(bag_id, chunk_id))
     return made_from.Recipe.of(cfg, inputs)
 
 
@@ -374,7 +374,7 @@ def _write_chunk_manifest(
         image_inputs = {
             "calibration": calibration_path(bag_id),
             "frame_index": frame_index_path(bag_id, chunk_id),
-            "poses": poses_path(bag_id, chunk_id),
+            "poses": car_path(bag_id, chunk_id),
         }
     upstream = {
         f"manifest_{c}": f"{root}/{common_manifest.component_manifest_name(c)}"

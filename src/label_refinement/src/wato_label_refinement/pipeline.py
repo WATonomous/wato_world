@@ -52,7 +52,6 @@ from wato_common.artifact_store import (
     chunk_root,
     chunks_index_path,
     frame_index_path,
-    poses_path,
     refined_labels_path,
     track_summaries_path,
     tracks_path,
@@ -76,7 +75,7 @@ from wato_common.artifacts.refined_labels import (
 )
 from wato_common.artifacts.tracks import PARKED, TrackFrame, TrackSummary
 from wato_common.io.parquet_io import read_rows
-from wato_common.pose_lookup import PoseLookup
+from wato_common.pose_lookup import PoseLookup, car_path
 from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
 from wato_common.schemas import Box3D
 from wato_common.sweep_times import SweepTimes
@@ -740,7 +739,7 @@ def _recipe(
         "lidar_preprocessing": made_from.run_of(
             "lidar_preprocessing", bag_id, chunk_id
         ),
-        "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+        "poses": made_from.file_id(car_path(bag_id, chunk_id)),
     }
     if cfg.parked.aggregate_classes or cfg.estimate.enabled:
         inputs["semantic_lifting"] = made_from.run_of(

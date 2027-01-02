@@ -238,9 +238,11 @@ extrinsics and declared lens models are validated before image processing.
 ## Poses
 
 Every pose in the pipeline — a sweep's, a deskewed point's, a camera frame's —
-is interpolated (linear translation, SLERP rotation) between the two
-`poses.parquet` samples around it, through `wato_common.pose_lookup`, at that
-datum's own timestamp. Constant velocity is assumed in between, so the stream
+is interpolated (linear translation, SLERP rotation) between the two samples of
+the car's path around it, through `wato_common.pose_lookup`, at that
+datum's own timestamp. That path is `poses.parquet`, as recorded, or, on our car's
+recordings, `poses_laser.parquet`: the same samples, corrected by
+lidar_preprocessing's `laser-path`, with ingest's verdicts. Constant velocity is assumed in between, so the stream
 must be dense and smooth. Ingest applies the rules once, when it writes
 `poses.parquet`, and records a verdict for each stretch between samples; every
 component honours those verdicts.
@@ -505,7 +507,8 @@ upload, label backups, releasing an app change) is `deploy/annotator/`.
 ### Converting labels to another ingest's poses
 
 Labels are world coordinates of the poses they were drawn on. After ingesting
-the same bag again under another pose topic and a new `--bag-id`:
+the same bag again under a new `--bag-id`, with another pose topic or to take the
+laser's path (run `laser-path` on the new one first):
 
 ```bash
 # in the ingest_dev container
@@ -515,7 +518,9 @@ python /ws/src/ingest/scripts/convert_labels.py <old_bag_id> <new_bag_id> \
 
 Each box goes to the same place relative to the car at its own instant
 (`wato_ingest.label_frames`), in copies under the new bag: `gt_boxes`,
-`gt_instants` and the annotator's stores. The old bag is only read, and a new
+`gt_instants` and the annotator's stores. Scoring the new bag then reads the
+copies. Steps are looked for in the recorded paths, as the laser's moves a little
+everywhere and steps nowhere. The old bag is only read, and a new
 bag that already has labels is refused. A box drawn in a frame at a step (its
 sweep was deskewed through the step, so its points were smeared), or
 interpolated between reviewed boxes on either side of one, can't be carried

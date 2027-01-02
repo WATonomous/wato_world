@@ -185,7 +185,7 @@ doesn't load; the trim-bag end-to-end test skips).
   SAM2 got the process SIGKILLed on a 30 s WATO chunk. lidar_preprocessing
   doesn't read it: it checks each sweep's pose with `PoseLookup` itself.
 - **Every pose is looked up at its datum's own time**: a sweep's, a deskewed
-  point's, a camera frame's, all interpolated from `poses.parquet` through
+  point's, a camera frame's, all interpolated from the car's path through
   `wato_common.pose_lookup.PoseLookup`, which honours ingest's per-stretch
   verdicts. frame_index stores no pose; projecting into an image uses
   `FrameIndex`'s `CameraFrame.world_T_ego`, looked up at the image's time, not
@@ -196,10 +196,18 @@ doesn't load; the trim-bag end-to-end test skips).
   A track's row carries its sweep's stamp, but its box, refined or not, is where
   the laser saw the object, up to a sweep earlier; label_refinement's estimate
   times its frames by that.
-- **`poses_laser.parquet` is read by nothing yet.** `./watod run lidar_preprocessing
-  laser-path` writes it beside `poses.parquet`: the recorded path corrected by the
-  sweeps laid on each other. Before making a component read it, see
-  `src/lidar_preprocessing/README.md` ("The path the laser agrees on").
+- **Our car's path is the one its LiDAR agrees on.** lidar_preprocessing's
+  `laser-path` (first thing after ingest in `watod pipeline`) lays sweeps on each
+  other, corrects the recorded path by them over the whole recording and writes
+  `poses_laser.parquet`; ingest's `poses.parquet` is never changed.
+  `wato_common.pose_lookup.car_path` is the one place that says which file is read:
+  use `PoseLookup.load` / `car_path`, never `poses_path`, outside ingest and
+  `laser-path`. On for the WATO profiles, off for nuScenes (`laser_path`; its labels
+  are written in its own path); never per recording. It changes the world frame, so a
+  labelled bag is refused: new `--bag-id`, then `convert_labels.py`. It gives counts of
+  the pairs that hold a pose, and no error in cm, as the claimed one was measured
+  wrong. Before changing it, read `src/lidar_preprocessing/README.md` ("The path the
+  laser agrees on").
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be

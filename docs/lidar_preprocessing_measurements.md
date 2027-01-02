@@ -305,6 +305,57 @@ which is nearer to the truth on this recording.
 
 The correction takes 22 ms a VLP-32C sweep and 180 ms a VLS-128 one, on one core.
 
+## The path the laser agrees on (2027-01-01)
+
+How far the way driven over 2 s is off, on July 7 (VLP-32C), against a check that
+lays one sweep on the other by trying every place around. Half the pairs are within
+the first number, 90 % within the second; in brackets the range over resampled pairs.
+The mark was 2 and 6 cm. Beside it the path another program makes of the same drive.
+
+| chunk | recorded path | laser's path | other program |
+|---|---:|---:|---:|
+| 0003 | 13.7 / 25.4 cm | 2.03 [1.52, 2.67] / 5.88 [4.53, 6.32] cm | 1.83 / 5.67 cm |
+| 0004 | 7.5 / 25.7 cm | 1.29 [1.11, 1.82] / 3.12 [2.65, 4.16] cm | 1.03 / 3.54 cm |
+| 0005, all 64 pairs | | 1.60 / 140.4 cm | 1.58 / 140.9 cm |
+| 0005, the 49 with a match | | 1.38 / 7.59 cm | 1.13 / 6.56 cm |
+
+- **0003 misses the mark** by 0.03 cm in the half.
+- **0005** has 15 pairs, in its last seconds, where the check finds no match on any
+  path and returns the edge of its range: the car passes a smooth wall there. The
+  rule for "has a match" was written after seeing them. Against the other program
+  these 15 are 3.8 / 9.6 cm off along the road, and the recorded path 28.2 / 42.2 cm.
+- **Nov 24 (VLS-128), four chunks**: against pairs 3 s apart measured independently,
+  90 % are within 1.3 cm along, 1.0 sideways and 0.8 up. Standing places seen again
+  lie under 5 cm apart in 89.4 / 90.2 / 88.5 / 90.4 %.
+
+**How sure a pair says it is, was wrong.** Share of pairs 3 s apart, held back from the
+graph, within three times what they claim, along / sideways / up; the mark was 90 %:
+
+| | |
+|---|---:|
+| Nov 24 | 100 / 100 / 100 % |
+| nuScenes 0061 | 94 / 100 / 100 % |
+| nuScenes 1077 (17 pairs) | 88 / 88 / 88 % |
+| July 7 (87 pairs) | 82 / 94 / 84 % |
+
+Seven of July's are 0.6 to 1.8 m off, about 50 m apart, five of them starting in
+the first 8 s of 0003. The path over the same 3 s is within 5.0 cm of the other
+program's in 90 %, and never 50 cm off. Widening the claims by how far pairs disagree
+with the path solved without them didn't help (0003: 2.18 / 6.10 cm) and was
+dropped, and so was the output of an error per pose.
+
+**Laying points on planes instead of GICP** was tried first and is out: 0003 came to
+3.83 / 25.93 cm, and the result hung on how many points had to face a direction for it
+to count as held.
+
+**The graph's derivatives.** All of the above was measured with derivatives that left
+out how a pair's error turns what it is applied to. That put a force on the path as a
+whole, and the loose tie to the recorded one gave way: the path lay 1.2 m (nuScenes
+0061), 1.4 m (July 7) and 0.5 m (1077) below the recorded one on average, and 1 cm on
+Nov 24. With the right ones it is within 0.2 cm in height on average. The way over
+2 s changes by 0.05 cm at most in 90 % of the sweeps. The table was not measured
+again.
+
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 
 The car's `lidar_cc` changed from a VLP-32C to a Velodyne VLS-128 on

@@ -13,6 +13,10 @@ lidar_preprocessing:
     per_lidar:
       lidar_cc: vlp32c
 
+  # Every recording of this car gets the path its LiDAR agrees on before its
+  # sweeps are placed (`laser-path`; README, "The path the laser agrees on").
+  laser_path: true
+
   filter_nonfinite_points: true
 
   synthesize_per_point_times: true

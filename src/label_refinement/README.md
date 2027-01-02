@@ -279,7 +279,7 @@ that half only.
 
 Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.tracks`), the world sweeps
-(`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
+(`wato_common.artifacts.lidar_sweeps`), `ground.npz` and the car's path,
 for the estimate ingest's raw sweeps, whose returns' times the world sweeps don't
 keep (`wato_common.sweep_times`),
 for the parked pool semantic_lifting's `lifted_instances.parquet` and

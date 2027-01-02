@@ -36,10 +36,10 @@ from wato_common.artifact_store import (
     lidar_sweeps_path,
     local_path,
     motion_clusters_path,
-    poses_path,
     static_map_path,
 )
 from wato_common.io.parquet_io import read_rows, write_table
+from wato_common.pose_lookup import car_path
 from wato_common.schemas import CHUNK_SUMMARY_SCHEMA, ChunkSummaryRow
 from wato_lidar_preprocessing import (
     classify,
@@ -52,6 +52,7 @@ from wato_lidar_preprocessing.classify.log_odds import (
     set_threads as set_classify_threads,
 )
 from wato_lidar_preprocessing.config import ComponentConfig
+from wato_lidar_preprocessing.laser_path import check_path
 from wato_lidar_preprocessing.reduce import reduce_static_map
 
 log = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ def _recipe(
         cfg,
         {
             "lidar_sweeps": made_from.file_id(lidar_sweeps_path(bag_id, chunk_id)),
-            "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+            "poses": made_from.file_id(car_path(bag_id, chunk_id)),
             "calibration": made_from.calibration_id(bag_id, ["lidars"]),
         },
         ignore=(*_UNRELATED, *(_BAG_STEPS[1:] if two_pass else _BAG_STEPS)),
@@ -169,7 +170,7 @@ def _validate_chunk_inputs(bag_id: str, chunk_id: str) -> None:
     message rather than letting deskew fail deep inside."""
     required = {
         "lidar_sweeps.parquet": lidar_sweeps_path(bag_id, chunk_id),
-        "poses.parquet": poses_path(bag_id, chunk_id),
+        "poses.parquet": car_path(bag_id, chunk_id),
     }
     missing = [
         name for name, uri in required.items() if not os.path.exists(local_path(uri))
@@ -198,7 +199,7 @@ def _write_chunk_manifest(
     """
     inputs = {
         "lidar_sweeps": lidar_sweeps_path(bag_id, chunk_id),
-        "poses": poses_path(bag_id, chunk_id),
+        "poses": car_path(bag_id, chunk_id),
     }
     outputs = {
         "static_map": static_map_path(bag_id, chunk_id),
@@ -420,6 +421,7 @@ def run(
         if not chunk_rows:
             raise ValueError(f"chunk_id {chunk_id!r} not found for bag {bag_id!r}")
 
+    check_path(cfg, bag_id)
     pending: list[str] = []
     skipped: list[str] = []
     for row in chunk_rows:

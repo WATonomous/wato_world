@@ -224,7 +224,7 @@ owns its format:
 | Artifact | Producer | Read through |
 |---|---|---|
 | `calibration.json` (`K`, `ego_T_cam`) | ingest | `wato_common.artifacts.calibration` |
-| `frame_index.parquet`, `poses.parquet` | ingest | `wato_common.artifacts.frame_index.FrameIndex`: ingest's sweep ↔ camera pairing, each frame once with its pose at the camera's own timestamp |
+| `frame_index.parquet`, the car's path | ingest, lidar_preprocessing (`laser-path`) | `wato_common.artifacts.frame_index.FrameIndex`: ingest's sweep ↔ camera pairing, each frame once with its pose at the camera's own timestamp |
 | `lidar_proc_index.parquet`, `lidar_proc/<sweep_id:06d>_world.npz` | lidar_preprocessing | `wato_common.artifacts.lidar_sweeps.ProcessedSweeps` |
 | `tracklets_2d.parquet`, `masks_2d/` | perception_2d | `wato_common.artifacts.masklets.MaskletIndex` |
 | `depth_2d/<cam>/<camera_seq:06d>.npz` | perception_2d | `wato_common.artifacts.depth` |

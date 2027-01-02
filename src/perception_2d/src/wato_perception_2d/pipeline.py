@@ -46,13 +46,13 @@ from wato_common.artifact_store import (
     local_path,
     masklet_embeddings_path,
     masks_2d_dir,
-    poses_path,
     tracklets_2d_path,
 )
 from wato_common.artifacts import depth, masklets
 from wato_common.artifacts.calibration import Calibration, CameraCalibration
 from wato_common.artifacts.frame_index import CameraFrame, FrameIndex
 from wato_common.geometry import invert_se3
+from wato_common.pose_lookup import car_path
 from wato_perception_2d.config import ComponentConfig
 from wato_perception_2d.model_registry import revisions as model_revisions
 from wato_perception_2d.fusion.depth_align import (
@@ -1090,7 +1090,7 @@ def _recipes(
             {
                 "frame_index": frames,
                 "calibration": made_from.calibration_id(bag_id, ["cameras"]),
-                "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+                "poses": made_from.file_id(car_path(bag_id, chunk_id)),
                 "lidar_preprocessing": made_from.run_of(
                     "lidar_preprocessing", bag_id, chunk_id
                 ),
@@ -1140,7 +1140,7 @@ def _write_chunk_manifest(
         chunk_id=chunk_id,
         inputs={
             "frame_index": frame_index_path(bag_id, chunk_id),
-            "poses": poses_path(bag_id, chunk_id),
+            "poses": car_path(bag_id, chunk_id),
         },
         outputs={
             "detections_2d": detections_2d_path(bag_id, chunk_id),

@@ -13,6 +13,11 @@ lidar_preprocessing:
   sensor_model:
     profile: hdl32e
 
+  # nuScenes keeps its own path: its labels are written in it, and where the
+  # laser disagrees nothing here can say which is right (README, "The path the
+  # laser agrees on").
+  laser_path: false
+
   # ====================================================================
   # Step A — deskew.
   # ====================================================================

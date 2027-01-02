@@ -31,7 +31,6 @@ from wato_common.artifact_store import (
     frame_index_path,
     lidar_proc_index_path,
     local_path,
-    poses_path,
     proposals_path,
     refined_labels_path,
 )
@@ -42,7 +41,7 @@ from wato_common.artifacts.lidar_sweeps import Frame, ProcessedSweeps
 from wato_common.chunk_spans import owned_windows
 from wato_common.eval.motion import MAX_NET_DISPLACEMENT_M, MAX_SPEED_MPS
 from wato_common.io.parquet_io import read_rows
-from wato_common.pose_lookup import PoseLookup
+from wato_common.pose_lookup import PoseLookup, car_path
 
 from wato_ingest.annotate import store as label_store
 from wato_ingest.annotate.classes import CLASSES
@@ -180,7 +179,7 @@ class ChunkData:
         bag, chunk = self.bag_id, self.chunk_id
         tables = [
             calibration_path(bag),
-            poses_path(bag, chunk),
+            car_path(bag, chunk),
             frame_index_path(bag, chunk),
             lidar_proc_index_path(bag, chunk),
             detections_3d_path(bag, chunk),

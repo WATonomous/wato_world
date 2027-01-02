@@ -220,6 +220,11 @@ class ComponentConfig(BaseModel):
 
     sensor_model: SensorModelParams = SensorModelParams()
 
+    # The sweeps are placed by the path the LiDAR agrees on (`laser-path`), which
+    # must have run, and every later stage reads that one. Set per car or dataset,
+    # never per recording: off, a recording's world is its recorded path's.
+    laser_path: bool = False
+
     # Step A — deskew filter.
     filter_nonfinite_points: bool = True
 
