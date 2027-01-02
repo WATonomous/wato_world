@@ -154,7 +154,8 @@ class WorldSweep:
         Where a beam came back empty its neighbours lie two or more steps apart,
         so the step is the first quartile: right while over a quarter of the
         neighbours are one step apart. Two returns in one direction (a beam's
-        first and last, or the VLS-128's repeated azimuths) are no step."""
+        first and last, or the azimuths the VLS-128's driver repeats, in sweeps
+        made before lidar_preprocessing corrected them) are no step."""
         if not self.n_points:
             return 0.0
         if self.ring is None or self.origin is None:
