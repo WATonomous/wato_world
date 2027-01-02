@@ -312,13 +312,13 @@ when it is there and the config keeps the recorded one. A new path is a new worl
   `laser-path` there and carry the labels over in a copy
   (`src/ingest/README.md`, "Converting labels to another ingest's poses").
 
-**Cost** per 30 s clip, on one core:
+**Cost** of one clip (about 34 s with its overlaps) on one core, processor time:
 
 | | time | memory |
 |---|---:|---:|
-| VLS-128, 10 Hz | @NOV_S@ s | @NOV_M@ MB |
-| VLP-32C, 20 Hz | @JUL_S@ s | @JUL_M@ MB |
-| HDL-32E, 20 Hz (nuScenes, 20 s) | @NS_S@ s | @NS_M@ MB |
+| VLS-128, 10 Hz | 224 s | 510 MB |
+| VLP-32C, 20 Hz | 263 s | 300 MB |
+| HDL-32E, 20 Hz (nuScenes, 20 s) | 118 s | 350 MB |
 
 `--workers` measures chunks side by side, each with that memory; the pipeline takes 4.
 

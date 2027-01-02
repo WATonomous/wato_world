@@ -353,8 +353,14 @@ out how a pair's error turns what it is applied to. That put a force on the path
 whole, and the loose tie to the recorded one gave way: the path lay 1.2 m (nuScenes
 0061), 1.4 m (July 7) and 0.5 m (1077) below the recorded one on average, and 1 cm on
 Nov 24. With the right ones it is within 0.2 cm in height on average. The way over
-2 s changes by 0.05 cm at most in 90 % of the sweeps. The table was not measured
-again.
+2 s changes by 0.05 cm at most in 90 % of the sweeps.
+
+**The July 7 figures are from before the returns' directions were corrected** (the
+section above). On the VLP-32C that correction moves the 0003 path by 1.4 / 2.7 cm
+over 2 s, mostly to one side (1.1 cm in the middle), about as much as the table
+measures; with it off, the pairs are the same to the last digit. How near the path
+comes with the correction on hasn't been measured on that scanner. Nov 24 was
+measured with it, and on nuScenes it changes nothing.
 
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 
