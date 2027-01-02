@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from wato_tracking.config import (
-    AssociationConfig,
+    ComponentConfig,
     ConfirmationConfig,
     ExistenceConfig,
     GapsConfig,
@@ -27,13 +27,6 @@ def test_the_shipped_config_loads_with_confirmation_on_at_ms3d_counts():
     assert c == ConfirmationConfig()
 
 
-def test_the_association_class_gate_is_opt_in():
-    # A flickering upstream class breaks tracks (docs/tracking_measurements.md,
-    # "Class gate"); the YAML and the model default must agree on it.
-    assert load_config(str(CONFIG)).association.class_consistent is False
-    assert AssociationConfig().class_consistent is False
-
-
 @pytest.mark.parametrize(
     "field",
     ["min_confident_vehicle", "min_confident_parked_vehicle", "min_confident_other"],
@@ -47,3 +40,13 @@ def test_gaps_are_filled_and_existence_is_opt_in():
     cfg = load_config(str(CONFIG))
     assert (cfg.gaps, cfg.existence) == (GapsConfig(), ExistenceConfig())
     assert cfg.gaps.enabled and not cfg.existence.enabled
+
+
+def test_the_shipped_values_are_the_models_own():
+    assert load_config(str(CONFIG)) == ComponentConfig()
+
+
+@pytest.mark.parametrize("key", ["tracker", "min_radius"])
+def test_an_unknown_setting_is_rejected(key):
+    with pytest.raises(ValidationError):
+        ComponentConfig.model_validate({key: {}})

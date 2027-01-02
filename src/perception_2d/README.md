@@ -33,11 +33,9 @@ ego mask and boxes with SAM 3 (`detection.backend: sam3`, "Detector backends"):
 `--config /ws/src/perception_2d/config/perception_2d.wato.yaml`.
 
 `embed` writes `masklet_embeddings.npz` for chunks already tracked, from their
-masks on disk, without the detector or SAM2 (minutes per chunk): needed before
-turning on tracking's `appearance`, since a run writes no descriptors by
-default (`embeddings.enabled`, which `embed` ignores), or after a change to
-the descriptor. It
-leaves masks, tables and the chunk's manifest as they are.
+masks on disk, without the detector or SAM2 (minutes per chunk). No stage reads
+them, so a run writes none by default (`embeddings.enabled`, which `embed`
+ignores). It leaves masks, tables and the chunk's manifest as they are.
 
 `depth` reruns only the depth pass for chunks already tracked, refitting to
 the LiDAR anchors on disk (minutes per chunk): after lidar_preprocessing
@@ -139,10 +137,9 @@ Three passes; depth and tracking never share VRAM:
    checks end them. The existing OOM window retries still apply.
 
 3. **Embeddings** (`models/embeddings.py`; `embeddings.enabled`, off by
-   default, because only tracking's `appearance` reads them and it is off; the
-   pass took 6.5-7.7 min of a 41 min WATO chunk).
-   From the masks pass 2 wrote: one appearance descriptor per masklet per image (every
-   `embeddings.every_k_frames`-th image of a camera), for `tracking`'s ReID.
+   default, because no stage reads them; the pass took 6.5-7.7 min of a 41 min
+   WATO chunk). From the masks pass 2 wrote: one appearance descriptor per
+   masklet per image (every `embeddings.every_k_frames`-th image of a camera).
    The descriptor is Foreground Feature Averaging
    ([Kotar et al.](https://arxiv.org/abs/2311.00750); the code path of
    [NIDS-Net](https://github.com/YoungSean/NIDS-Net)): the mask's bounding-box
@@ -150,9 +147,9 @@ Three passes; depth and tracking never share VRAM:
    averaged, L2-normalised. The mask picks the tokens, so two objects sharing
    a bounding box differ, and the square resize keeps the ends of a wide car
    that a centre crop cuts off. Every image keeps its own descriptor, back-filled
-   ones included: tracking compares two masklets by their closest pair, which
+   ones included: two masklets compare best by their closest pair, which
    separates nearby same-class objects far better than a mean per masklet
-   (`docs/tracking_measurements.md`, "Appearance"). The descriptors are
+   (`docs/perception_2d_measurements.md`, "Masklet descriptors"). The descriptors are
    written before the tables that mark the chunk complete. A run with them off
    deletes the chunk's old file, which described the masks it replaced.
 
@@ -413,8 +410,7 @@ the host:
   "Ego mask"). Under the default `perception_2d.yaml` (no ego mask) the rack is
   tracked as a truck.
 - An object occluded for longer than `drop_lost_after_frames` comes back as a
-  new masklet; only `tracking` can rejoin it, by its 3D boxes or, with
-  tracking's `appearance` on, by the descriptors (`embed` first).
+  new masklet; only `tracking` can rejoin it, by its 3D boxes.
 - **Birth gate.** `untracked_area` also refuses a real car under a large mask
   of junk (sky, road) until detector support ends that mask (about a second);
   back-fill then recovers the car's earlier images. No published 2D rule

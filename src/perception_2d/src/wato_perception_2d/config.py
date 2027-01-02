@@ -5,7 +5,7 @@ feeds SAM 2.1 with DAM4SAM's memory (or stock SAM 2: ``segmentation.backend``),
 which tracks each box into a masklet. The class vocabulary comes from
 ``discovery.backend``: ``fixed`` (the closed-set taxonomy) or ``florence2``
 (open-vocab phrases, GroundingDINO only). DINOv2 descriptors per masklet are off
-by default; only ``tracking``'s ``appearance``, also off by default, reads them.
+by default: no stage reads them.
 """
 
 from __future__ import annotations
@@ -318,14 +318,13 @@ class DepthConfig(BaseModel):
 
 
 class EmbeddingConfig(BaseModel):
-    """DINOv2 appearance descriptors per masklet per embedded image, read by
-    `tracking`'s ReID and nothing else (models/embeddings.py)."""
+    """DINOv2 appearance descriptors per masklet per embedded image
+    (models/embeddings.py)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    # Whether a run writes them. Off while tracking's appearance is: tracking
-    # raises if it is turned on without them, and the `embed` command writes
-    # them whatever this says.
+    # Whether a run writes them. Off, since no stage reads them; the `embed`
+    # command writes them whatever this says.
     enabled: bool = False
     model: str = "dinov2_vitl14"
     every_k_frames: int = Field(default=1, ge=1)  # every k-th image of a camera

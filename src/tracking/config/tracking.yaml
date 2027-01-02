@@ -3,41 +3,42 @@
 # Every field is documented in src/wato_tracking/config.py; the measurements
 # behind the defaults are in docs/tracking_measurements.md.
 tracking:
-  association:
-    cost: giou_3d                    # SimpleTrack's 1 − GIoU (or chen: Step F's)
-    max_one_minus_giou: 1.5          # GIoU > −0.5, every class
-    max_centre_dist_m: 2.0           # Chen's gates, for cost chen...
-    max_one_minus_iou: 0.95
-    max_one_minus_volume_ratio: 0.7
-    max_coast_s: null                # null: coast until the chunk ends (Immortal Tracker)
-    instance_bonus: 1.0              # same lifted instance as the track's last box
-    instance_opens_shape_gates: true # ...is held only to max_centre_dist_m
-    # true: never match a box to a track of another class (AB3DMOT, SimpleTrack).
-    # Off until class is stable per track: a class flickering car / truck
-    # breaks the track (ID switches 23 -> 93 on the labelled WATO chunk).
-    class_consistent: false
+  association:                       # a box continues a track within half a thing of its place
+    instance_bonus: 1.0              # same lifted instance as the track's last box: cheaper
+    min_left_over_score: 0.3         # the detector's boxes no fused row holds, from here up
 
-  duplicates:                        # CenterPoint circle NMS per frame
+  # How far a forecast can be trusted: a track ends once its place is no longer
+  # known to half a thing. Measured on the July 7 recording (config.py).
+  noise:
+    vehicle:
+      accel: 0.43                    # m/s^1.5, standing...
+      accel_moving: 1.6              # ...and above 1 m/s
+      box_sigma_m: 0.05              # the detector's box centre
+      box_velocity_sigma_mps: 1.25
+    pedestrian:
+      accel: 0.4
+      accel_moving: 0.4
+      box_sigma_m: 0.03
+      box_velocity_sigma_mps: 0.27
+      own_box_sigma_m: 0.08          # the lifted box, extended to the class mean
+      start_speed_mps: 1.2
+    two_wheeler:
+      accel: 0.4
+      accel_moving: 0.8
+      box_sigma_m: 0.045
+      box_velocity_sigma_mps: 0.51
+      own_box_sigma_m: 0.12
+      start_speed_mps: 1.3
+
+  duplicates:                        # CenterPoint's circle NMS per frame, by the boxes themselves
     enabled: true
-    groups:                          # min_radius: squared BEV distance, m²
-      - {classes: [car], min_radius: 4.0}
-      - {classes: [truck], min_radius: 12.0}
-      - {classes: [bus], min_radius: 10.0}
+    classes: [car, truck, bus]       # one's centre inside the other: the weaker goes
 
   relink:                            # Offline-Poly STWO after the forward pass
     enabled: true
     horizon_s: 1.0                   # predictions past 1 s are discarded
-    max_cost: 0.9                    # θ_blo, on 1 − IoU
-    metric: iou_bev
     class_consistent: true           # never fuse two known, different classes
-    shared_instance: true            # same lifted instance: fuse within max_centre_dist_m
-
-  appearance:                        # ReID from perception_2d's masklet descriptors
-    enabled: false                   # first: ./watod run perception_2d embed (its descriptors are off too)
-    relink: true                     # look-alike tracks fuse within max_centre_dist_m
-    association: false               # per-frame use: hurt the night scene
-    budget: 100                      # descriptors kept per masklet (DeepSORT's gallery)
-    max_cosine_distance: null        # θ_emb; null: calibrated on the bag's own pairs
+    shared_instance: true            # of the pairs that may fuse, these first
 
   strong:                            # matched to tracks before weak boxes
     min_lift_confidence: 0.5         # a lone lifted box this confident...
@@ -46,7 +47,7 @@ tracking:
     min_detector_birth_score: 0.6    # a detector-only box starts a track only this sure (ByteTrack)
 
   motion:
-    min_frames: 7                    # fewer: "unknown"; else moving iff further than its largest box side
+    min_frames: 7                    # fewer: "unknown"; else moving iff further than its largest box side, or its detector boxes (this many) travelled > 1 m
     endpoint_frames: 3
 
   filter:                            # drop a track only if short AND weak
@@ -55,18 +56,21 @@ tracking:
 
   # MS3D++ retroactive labelling: a track is a label only with this many
   # confirming instants (LiDAR evidence: Step F motion, a lift a LiDAR segment
-  # backs and whose mask shows that segment, a detector-only box sure enough to start a track), then keeps its
-  # whole life. MS3D++'s code defaults (TRACK_FILTERING); its static-pedestrian
-  # exclusion is left out (it dropped 31 true standing pedestrians on
-  # nuScenes). Vehicle tracks under motion.min_frames (7) instants are
-  # "unknown" and so always dropped. Needs proposal_generation's
-  # lifted.verification (docs/research/lidar_verified_lifting.md).
+  # backs and whose mask shows that segment, a detector-only box sure enough to
+  # start a track), then keeps its whole life. MS3D++'s code defaults
+  # (TRACK_FILTERING); its static-pedestrian exclusion is left out (it dropped
+  # 31 true standing pedestrians on nuScenes). Vehicle tracks under
+  # motion.min_frames (7) instants are "unknown" and so always dropped. Needs
+  # proposal_generation's lifted.verification
+  # (docs/research/lidar_verified_lifting.md).
   confirmation:
     enabled: true
     min_confident_vehicle: 7          # VEH_ALL
     min_confident_parked_vehicle: 3   # VEH_STATIC
     min_confident_other: 1            # PED
     vehicle_classes: [car, truck, bus]
+    min_detector_frames: 10           # or, for any class, this many instants...
+    min_detector_score: 0.3           # ...with a detector box scored this much
 
   gaps:                              # frames a track missed, from low-scored detector boxes (gaps.py)
     enabled: true

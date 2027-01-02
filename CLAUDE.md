@@ -39,15 +39,15 @@ TensorRT) on every frame, with the inputs offline allows (nuScenes' training
 frame, earlier sweeps, images at nuScenes geometry); proposal_generation has
 its sources (Step F clusters, lifted instances, detection_3d's boxes as
 `fusion_detector`, fusion; no LiDAR-only detector); tracking has a v0 (tracks
-per chunk with SimpleTrack's GIoU cost, never-terminating tracks and
-CenterPoint's circle NMS on vehicles, re-linked after the pass by
-Offline-Poly's STWO, then linked across chunks; a parked / moving state per
-track; appearance ReID from perception_2d's masklet descriptors built in and
-off by default; MS3D++'s retroactive confirmation on LiDAR evidence, with
-proposal_generation's per-frame LiDAR verification of lifted boxes, on by
+per chunk over the fused rows and the detector's boxes none of them holds: a box
+continues a track only within half a thing of its place, and the track ends once
+that place is no longer known to half a thing; re-linked after the pass by
+Offline-Poly's STWO under the same rule, then linked across chunks; a parked /
+moving state per track; MS3D++'s retroactive confirmation on LiDAR evidence,
+with proposal_generation's per-frame LiDAR verification of lifted boxes, on by
 default (bags run before them need a rerun from semantic_lifting);
-`wato_common.tracking` keeps Chen's cost as the default
-for Step F); label_refinement has a v0 (one box per parked vehicle from its
+`wato_common.tracking` has Chen's cost for
+Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
@@ -352,16 +352,25 @@ doesn't load; the trim-bag end-to-end test skips).
   Step F's per-cluster `motion_score`, but with Step F's test
   (`wato_common.tracking.motion`, Chen et al.: moved further than its
   largest box side; a fixed distance reads a parked car's visible-face drift
-  as motion; `src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
+  as motion), or by the track's detector boxes having travelled over 1 m
+  (`src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
   needs `lifted.verification`), a track is kept only with enough confident
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
-  vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
-  and then keeps its whole life; `track_confirmation.parquet` lists every
-  judged track's evidence and decision. Frames a track missed are filled from
-  the detector boxes no fused row holds, at any score (`gaps`, on by default):
-  those rows name a `fusion_detector` proposal, are never confident, and start
-  no track. `existence` (off by default) judges vehicle tracks on all of their
-  evidence instead of the count; when changing either, read
+  vehicles 7, those that stayed within their own size 3 (also when their
+  detector boxes moved), others 1 (MS3D++'s retroactive labelling) — or, for any
+  class, with a detector box ≥ 0.3 in 10 instants, and then keeps its whole
+  life; `track_confirmation.parquet` lists every judged track's evidence and
+  decision. The detector boxes no fused row holds take part: from 0.3 up
+  (`association.min_left_over_score`) they may continue or start a track and are
+  confident but not confirming; below it they only fill frames a track missed
+  (`gaps`, on by default), never confident. Both name a `fusion_detector`
+  proposal. Who continues a track is one rule (`wato_tracking/places.py`, half a
+  thing along and across), asked again by the re-link, the gaps and the second
+  box on one thing: change it there, not per step, and read
+  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Half a thing")
+  first.
+  `existence` (off by default) judges vehicle tracks on all of their
+  evidence instead of the count; when changing it or the confirmation, read
   `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
   existence"). Each `tracks.parquet` row carries
   that verdict (`confident`), and label_refinement takes a track's geometry
@@ -372,14 +381,10 @@ doesn't load; the trim-bag end-to-end test skips).
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through
   `wato_common.artifacts.masklets.read_embeddings`; rows of different
-  model or pooling don't compare. tracking's `appearance` (off by default)
-  uses them in the re-link under a threshold calibrated on the bag's own
-  masklet pairs. Nothing else reads the file, so perception_2d doesn't write
-  it by default: run `embed` before turning `appearance` on, or tracking
-  raises. When changing the descriptor, its use or the default, read
-  `src/tracking/README.md` ("Appearance") and the measurement behind it in
-  `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
-  and a tracking rerun.
+  model or pooling don't compare. No stage reads the file, so perception_2d
+  doesn't write it by default; `embed` does. When changing the descriptor, read
+  the measurement behind it in `docs/perception_2d_measurements.md` ("Masklet
+  descriptors"); a change needs `embed --force`.
 - **Outputs are reused only if this run would make the same ones.** Each
   component records in its manifest (`made_from`) the parsed settings and input
   identities behind each part of its outputs, and checks them before skipping;

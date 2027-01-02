@@ -501,3 +501,37 @@ the source JPEG instead of a re-encode does (per-frame IoU vs the float32 path
 0.981 vs 0.980 mean). SAM2's `vos_optimized=True` (torch.compile) is unusable
 with this per-object tracker: 224 s of compile, then a CUDA-graphs buffer-reuse
 error in memory attention.
+
+## Masklet descriptors (2026-11-12)
+
+What `embed` writes, and why it is shaped so. Two nuScenes scenes, one of them
+at night (scene-1100), DINOv2 ViT-L/14: not WATO accuracy.
+
+How well a descriptor tells one object's masklets (another camera, or a new
+masklet after SAM2 lost it) from those of same-class objects that come
+within 3 m of it. AUC over masklet pairs labelled through nuScenes GT (106
+same / 258 different pairs on scene-0061, 59 / 51 on scene-1100), 16 images
+per masklet, DINOv2 ViT-L/14 throughout:
+
+| Descriptor | Compared by | scene-0061 | scene-1100 |
+|---|---|---|---|
+| CLS of the bbox crop, Resize(224) + CenterCrop(224) (before) | mean per masklet (before) | 0.65 | 0.66 |
+| same | closest pair | 0.73 | 0.78 |
+| CLS of the crop resized to a 224 square | mean per masklet | 0.72 | 0.71 |
+| same | closest pair | 0.83 | 0.89 |
+| patch tokens under the mask, 224 square (FFA; now) | mean per masklet | 0.80 | 0.70 |
+| same | closest pair (now) | 0.90 | 0.87 |
+| FFA at 336 (the papers' size) | closest pair | 0.90 | 0.89 |
+| CLS of the crop with the background zeroed, 336 | closest pair | 0.81 | 0.80 |
+
+- Keeping every image's descriptor and comparing by the closest pair is
+  worth more than any change of descriptor (+0.08 to +0.18).
+- The centre crop cost about 0.1: it cuts the ends off a wide or tall object.
+- FFA and the square crop's CLS are level over the two scenes (FFA's paper
+  finds the same split on its own data). FFA is kept because the mask picks
+  its tokens: two overlapping masks in one bounding box get different
+  descriptors, and the CLS of the crop cannot tell them apart.
+- 224 and 336 are level; 224 costs 2.25× fewer tokens.
+- Across cameras the descriptors are much weaker at night: against every
+  same-class object of the scene, cross-camera pairs score 0.96 on
+  scene-0061 and 0.70 on scene-1100, same-camera pairs 1.00 and 0.89.
