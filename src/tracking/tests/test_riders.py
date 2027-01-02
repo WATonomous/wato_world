@@ -138,17 +138,21 @@ def _det_box(cls):
 
 
 def test_where_only_the_person_was_seen_the_box_is_still_the_two_wheelers():
-    """Along the way it drives, or as the detector's box of the two-wheeler."""
-    bicycle = _obs(0, "bicycle", 0.0)
+    """As long and wide as its own rows, not its class's mean; along the way it
+    drives, or as the detector's box of the two-wheeler."""
+    bicycle = _obs(0, "motorcycle", 0.0, size=(1.5, 0.5, 1.2))
     drives = _obs(1, "pedestrian", 1.0, velocity=(0.0, 4.0, 0.0))
     seen = _obs(2, "pedestrian", 2.0, detector=_det_box("bicycle"))
     person = _obs(3, "pedestrian", 3.0, detector=_det_box("pedestrian"))
     out = riders.join(
-        [("bicycle", _keyed([bicycle])), ("pedestrian", _keyed([drives, seen, person]))]
+        [
+            ("motorcycle", _keyed([bicycle])),
+            ("pedestrian", _keyed([drives, seen, person])),
+        ]
     )
     boxes = [out[("0000", k)].det.proposal for k in range(4)]
-    assert [b.l for b in boxes] == [1.7] * 4
+    assert [(b.l, b.w) for b in boxes] == [(1.5, 0.5)] * 4
     assert boxes[1].heading == pytest.approx(1.5708, abs=1e-3)
     assert boxes[2].heading == 2.0 and boxes[2].detector is not None
     assert boxes[3].detector is None
-    assert [b.cls for b in boxes] == ["bicycle", None, None, None]
+    assert [b.cls for b in boxes] == ["motorcycle", None, None, None]

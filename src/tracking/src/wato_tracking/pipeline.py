@@ -15,7 +15,9 @@
    likely no object than one on all of its evidence (existence.py). A track
    with no owned frame is dropped too: the chunks that label its instants
    didn't see it.
-4. Every kept track's frames from every chunk, `owned` set on those in their
+4. Kept tracks of a person and the two-wheeler they ride joined into one
+   (riders.py).
+5. Every kept track's frames from every chunk, `owned` set on those in their
    chunk's own half of each shared span (wato_common.chunk_spans).
 Then track_confirmation.parquet (every judged track's evidence and verdict,
 diagnostics) and tracks.parquet + track_summaries.parquet

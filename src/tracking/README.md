@@ -150,6 +150,23 @@ tracks are linked and judged:
   each track's `existence_log_odds`. It is off because it drops real cars half
   hidden behind others along with the hedges and signs
   (`docs/tracking_measurements.md`, "Whole-track existence").
+- **Riders** (`riders.py`, `riders.enabled`, on by default): a person riding a
+  bicycle or motorcycle and the two-wheeler are one object, as nuScenes labels
+  them. Until here they are two, since in one image nothing tells a rider from
+  someone beside a bicycle. Of the tracks kept, a person's and a two-wheeler's
+  are joined when they are within half a thing of each other at most of the
+  instants they share, and over those each moved further than its own largest
+  side. The verdict is the whole track's: a rider who waits stays one, and
+  another two-wheeler track at the rider's place (the same bicycle under another
+  id) joins too. The track has the two-wheeler's class (the vote of its own
+  rows), both masks, and the id of whichever was seen first. Its box is as long
+  and wide as the two-wheeler's, in a frame that saw only the person as its
+  other rows' median, from the lower bottom to the higher top; label_refinement
+  takes it from there. What it can't do: tell riding from pushing. The one case
+  measured pushes first and then rides; someone who only pushes a bicycle would
+  become a cyclist too. And without a two-wheeler's track nothing is joined: the
+  detector calling a person "bicycle" is not enough. The basis is three riders
+  on nuScenes and four on July 7 (`docs/tracking_measurements.md`, "Riders").
 
 lidar_preprocessing's `motion_clusters.parquet` `track_hint_id` is chunk-local
 and geometry-only; tracking doesn't use it. Step F's evidence reaches a track
@@ -215,7 +232,8 @@ Bag-level, through `wato_common.artifacts.tracks`:
   unverified lifts, the verified ones whose mask shows something else, the
   confirming instants, the count it needed, the instants with a detector box
   ≥ 0.3 (`n_detector_frames`) and the decision (`kept`, `short_weak`,
-  `unconfirmed`).
+  `unconfirmed`). A rider and their two-wheeler are judged, and listed, as the
+  two tracks they were.
 
 Configuration: `config/tracking.yaml`; every field is documented in
 [`config.py`](src/wato_tracking/config.py).

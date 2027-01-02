@@ -49,8 +49,11 @@ CLASS_GROUP: dict[str, str] = {
 
 def same_kind(a: str, b: str) -> bool:
     """Whether two classes can be two opinions about one object. Kinds never
-    mix: a person in front of a car, or on a bicycle, covers the same points
-    and is another object. A class without a group is a kind of its own."""
+    mix: a person in front of a car covers the same points and is another
+    object. So is a person on a bicycle, in one frame: nothing there tells a
+    rider from someone beside it. Over a whole track it shows, and tracking
+    joins the two (wato_tracking/riders.py). A class without a group is a kind
+    of its own."""
     return CLASS_GROUP.get(a, a) == CLASS_GROUP.get(b, b)
 
 

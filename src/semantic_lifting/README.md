@@ -53,8 +53,10 @@ each frame), and tracking follows two objects. What two masklets are is decided
 on where they are, their class being an opinion about it: classes of one kind
 merge (car / truck / bus; bicycle / motorcycle; any other class is a kind of
 its own), and the instance takes the class with the most image votes, weighted
-by `det_score`. Kinds never merge: a person in front of a car, or on a bicycle,
-covers the same points and is another object.
+by `det_score`. Kinds never merge: a person in front of a car covers the same
+points and is another object. So is a person on a bicycle, here: one image
+doesn't tell a rider from someone beside it. tracking joins the two once the
+whole track shows that they ride (`src/tracking/README.md`, "Riders").
 
 - **One camera** (`duplicates.py`, before lifting). perception_2d can track one
   object twice in a camera, or a masklet drifts onto a neighbour that has its

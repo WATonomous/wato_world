@@ -243,7 +243,8 @@ doesn't load; the trim-bag end-to-end test skips).
   one a camera tracks twice from masks that match (`duplicates.py`: the second
   mask is dropped in that image). Class is an opinion the instance's masks vote
   on: classes of one kind merge (`wato_common.geometry.objects.CLASS_GROUP`, the
-  one table of kinds), kinds never do, so a rider and the bicycle stay two;
+  one table of kinds), kinds never do, so a rider and the bicycle stay two here
+  (tracking joins them);
   `lifted_labels` name the instance by its smallest masklet_id and
   `lifted_instances.parquet` lists its masklets and cameras.
   Perception saves independent overlapping masks (`mask_semantics: independent`).
@@ -379,6 +380,13 @@ doesn't load; the trim-bag end-to-end test skips).
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front
   of a car; its row keeps the track's path.
+- **A rider and their two-wheeler are one track** (`riders`, on by default).
+  tracking joins a kept person track and a kept two-wheeler track that are
+  within half a thing at most of their shared instants and both moved further
+  than their own size there: one box around both, the two-wheeler's class, both
+  masks, for the whole track. Every stage before tracking keeps them two. It
+  can't tell riding from pushing. When changing it, read
+  `docs/tracking_measurements.md` ("Riders"): the basis is seven riders.
 - **Appearance is per masklet per image, compared by closest pair.**
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through

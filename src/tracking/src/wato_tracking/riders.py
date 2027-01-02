@@ -36,7 +36,7 @@ from wato_common.geometry.objects import CLASS_GROUP
 from wato_common.tracking import is_moving, track_motion
 from wato_tracking import places
 from wato_tracking.detections import Detection
-from wato_tracking.summary import max_side, track_class
+from wato_tracking.summary import max_side
 from wato_tracking.tracker import Observation
 
 PERSON = "pedestrian"
@@ -111,31 +111,31 @@ def join(
     """One rider's observations from its tracks' (class, observations)."""
     wheels = [obs for cls, obs in tracks if _kind(cls) == TWO_WHEELER]
     people = [obs for cls, obs in tracks if _kind(cls) == PERSON]
-    cls = track_class([o for obs in wheels for o in obs.values()])
+    ridden = [o for obs in wheels for o in obs.values()]
+    size = tuple(np.median([(o.det.box.l, o.det.box.w) for o in ridden], axis=0))
     keys = {k for _, obs in tracks for k in obs}
     return {
         k: _both(
             [obs[k] for obs in wheels if k in obs],
             [obs[k] for obs in people if k in obs],
-            cls,
+            size,
         )
         for k in sorted(keys)
     }
 
 
 def _both(
-    wheels: list[Observation], people: list[Observation], cls: Optional[str]
+    wheels: list[Observation], people: list[Observation], size: tuple[float, float]
 ) -> Observation:
     """One row around the two-wheeler and its rider: as long, as wide and
-    pointing as the two-wheeler, at least its class's mean (a row that saw only
-    the person has nothing else to go by), from the lower bottom to the higher
-    top."""
+    pointing as the two-wheeler, from the lower bottom to the higher top. A row
+    that saw only the person has the `size` (length, width) the two-wheeler had
+    in its other rows: what was measured on the object goes before a class's
+    mean."""
     seen = wheels + people
     base = max(wheels or people, key=lambda o: (o.det.confident, o.det.proposal.score))
     p, d = base.det.proposal, base.det
-    length, width = places.mean_size(cls)
-    if wheels:
-        length, width = max(length, p.l), max(width, p.w)
+    length, width = (p.l, p.w) if wheels else size
     boxes = [o.det.box for o in seen]
     bottom = min(b.cz - b.h / 2 for b in boxes)
     top = max(b.cz + b.h / 2 for b in boxes)
