@@ -202,9 +202,12 @@ def run_frame(
         if meta is not None and meta.lidar_id in lidars:
             current[meta.lidar_id] = (sid, meta.reference_timestamp_ns)
     feed = []
+    seen: Counter = Counter()  # each LiDAR's sweeps so far, newest first
     for lidar_id, sid, ts, is_current in inputs.pick_sweeps(
         t_ref, current, history, cfg.points
     ):
+        back = seen[lidar_id]
+        seen[lidar_id] += 1
         sensor_T_world = None
         if not is_current:
             pose = poses.at(ts)
@@ -214,7 +217,7 @@ def run_frame(
                 pose.world_T_ego @ calib.ego_T_lidar(lidar_id)
             )
         feed.append(
-            inputs.SweepPoints(lidar_id, sid, ts, world.get(sid), sensor_T_world)
+            inputs.SweepPoints(lidar_id, sid, ts, world.get(sid), sensor_T_world, back)
         )
     points, used = inputs.assemble_points(feed, model_T_world, t_ref, cfg.points)
     if frame.reference_sweep_id not in used:

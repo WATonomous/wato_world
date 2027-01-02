@@ -81,6 +81,13 @@ class PointsConfig(BaseModel):
     # LoadPointsFromMultiSweeps' remove_close: an earlier sweep's points
     # within this |x| and |y| of its own sensor (the ego vehicle) are dropped.
     remove_close_m: float = Field(default=1.0, ge=0.0)
+    # Feed every n-th ring of each sweep (1: all). A scanner with more rings
+    # than the training one's 32 fills the engine's point budget with one
+    # sweep, and with one sweep every age is 0 and the model sees no movement;
+    # thinned, its earlier sweeps fit. The rings kept shift by one from sweep
+    # to sweep, so n sweeps together show all of them. Needs the sweeps' ring
+    # numbers, which must run by height angle (inputs.kept_rings).
+    every_nth_ring: int = Field(default=1, ge=1)
     # Which scanner each LiDAR is, as lidar_preprocessing's own sensor_model
     # says: its brightness is put on the training scanner's scale before the
     # model reads it (wato_common.sensor_model.AsTrained). hdl32e, the training

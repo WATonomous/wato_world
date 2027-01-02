@@ -14,7 +14,7 @@ recordings that lack EE/WW; it does not satisfy the eight-camera contract.
 `lidar_cc` is a Velodyne VLS-128 (128 rings, 10 Hz, ~240k points a cloud;
 cameras 20 Hz). Ingest and every stage without a `.wato_vls128.yaml` use their
 `.wato` config; the two that differ are lidar_preprocessing (`sensor_model`
-profile `vls128`) and detection_3d (`past_sweeps: 0`, below). The rig's
+profile `vls128`) and detection_3d (five thinned sweeps, below). The rig's
 `/tf_static` from that day on already holds `calibration_rotfix_v2` (each
 camera's rotation relative to `lidar_cc` differs from May 30's by exactly v2's
 angle, 3.347° vs 3.346° on NN ... 0° on WW, and `lidar_cc` itself moved
@@ -27,10 +27,10 @@ itself: `./watod run semantic_lifting camera-angles`
 
 BEVFusion uses the same eight cameras, their individual calibration and
 image-time poses, and only centre-LiDAR points. Up to nine earlier `lidar_cc`
-sweeps within 0.5 s accompany the current sweep (none with the VLS-128: one
-sweep is ~177k points inside the voxel box, ten VLP-32C sweeps ~180k, the
-engine's budget 300k, and a second sweep would be cut in array order, an
-angular sector of it; the car feeds one sweep too). Frames missing a required
+sweeps within 0.5 s accompany the current sweep (with the VLS-128 four, and
+every 4th ring of all five: one whole sweep is up to 197k points inside the
+voxel box and the engine's budget 300k, so a second would be cut; the car feeds
+one whole sweep). Frames missing a required
 camera within 200 ms are skipped, with the camera IDs recorded.
 
 The eight-camera export specializes the shared encoder's input/output shapes

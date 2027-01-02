@@ -31,10 +31,19 @@ LiDAR — the model sees:
   close points as in training, unless lidar_preprocessing's own
   `remove_close_m` (nuScenes profile: 1.0 m) already dropped them from every
   world sweep; the detector's input then differs from training there.
-  `detection_3d.wato_vls128.yaml` sets `past_sweeps: 0`: one VLS-128 sweep is
-  ~177k points inside the voxel box (ten VLP-32C sweeps ~180k), a second would
-  pass the engine's 300k budget and `assemble_points` cuts the oldest points in
-  array order, an angular sector of that sweep.
+- **Thinned sweeps on the VLS-128.** One whole VLS-128 sweep is up to 197k
+  points inside the voxel box, and a second would pass the engine's 300k
+  budget. With one sweep every age is 0 and the model sees no movement.
+  `points.every_nth_ring` feeds every n-th ring of each sweep so that several
+  fit, the rings shifted by one from sweep to sweep.
+  `detection_3d.wato_vls128.yaml` feeds five sweeps of every 4th ring (32 rings
+  each, the training scanner's count); every other profile feeds all rings,
+  since ten VLP-32C sweeps (~180k) fit. Past 300k points `assemble_points` cuts
+  the oldest in array order, an angular sector of the oldest sweep. Five
+  thinned sweeps pass that only when a whole sweep has over 240k points in the
+  box on average; the most measured is 197k, and a whole cloud holds 240,384.
+  Two returns per beam could pass it. Measured in
+  `docs/detection_3d_measurements.md`, "Thinned sweeps on the VLS-128".
 - **LiDAR brightness on the training scanner's scale.** nuScenes' HDL-32E and
   WATO's scanners read the same surface differently, and by an amount that
   depends on its distance: past 13 m the VLP-32C reads 3-5 times as bright.
