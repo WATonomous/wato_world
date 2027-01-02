@@ -27,7 +27,7 @@ from wato_common.pose_lookup import PoseLookup
 from wato_common.schemas import CHUNK_SCHEMA, LIDAR_SWEEPS_SCHEMA, POSES_SCHEMA
 from wato_lidar_preprocessing import laser_path, pipeline
 from wato_lidar_preprocessing.config import ComponentConfig, load_config
-from wato_lidar_preprocessing.laser_path import Pair, choose_pairs, lay, make_cloud
+from wato_lidar_preprocessing.laser_path import Cloud, Pair, choose_pairs, lay
 
 # Boxes beside the street, (low corner, high corner): what holds a car along it.
 HOUSES = [((12.0 * k, 5.0, 0.0), (12.0 * k + 4.0, 8.0, 3.0)) for k in range(-6, 12)]
@@ -35,6 +35,10 @@ HOUSES = [((12.0 * k, 5.0, 0.0), (12.0 * k + 4.0, 8.0, 3.0)) for k in range(-6, 
 
 T_NS = np.arange(100) * 100_000_000
 STEPS = [(i, i + 1) for i in range(99)]
+
+
+def make_cloud(xyz: np.ndarray) -> Cloud:
+    return Cloud(xyz[laser_path.one_per_cell(xyz)])
 
 
 def _pose(x=0.0, y=0.0, z=0.0, yaw=0.0) -> np.ndarray:
@@ -241,6 +245,27 @@ def test_nothing_is_paired_across_a_pause():
     assert all((i < 30) == (j < 30) for i, j in graph)
 
 
+def _poses(rows, chunk_id) -> list[dict]:
+    """poses.parquet's rows from (ns, pose)."""
+    out = []
+    for t, T in rows:
+        quat = laser_path.Rotation.from_matrix(T[:3, :3]).as_quat()
+        out.append(
+            {
+                "bag_id": "bag",
+                "chunk_id": chunk_id,
+                "timestamp_ns": int(t),
+                **dict(zip(("x", "y", "z"), T[:3, 3].tolist())),
+                **dict(zip(("qx", "qy", "qz", "qw"), quat.tolist())),
+                "world_T_ego_flat": T.ravel().tolist(),
+                "source": "/odom",
+                "valid": True,
+                "interval_drop_reason": None,
+            }
+        )
+    return out
+
+
 def _write_bag(tmp_path, monkeypatch, truth, recorded, gap_at=None):
     """A bag of two chunks that share their middle sweeps."""
     monkeypatch.setenv("ARTIFACT_ROOT_URI", str(tmp_path))
@@ -275,23 +300,11 @@ def _write_bag(tmp_path, monkeypatch, truth, recorded, gap_at=None):
         chunks_index_path("bag"),
     )
     for c, r in chunks.items():
-        poses, sweeps = [], []
+        poses, sweeps = _poses([(t[i], recorded[i]) for i in r], c), []
+        for i, row in zip(r, poses):
+            row["interval_drop_reason"] = "pose_jump" if i == gap_at else None
         for k, i in enumerate(r):
-            T, file = recorded[i], local_path(lidar_sweep_path("bag", c, "top", k))
-            quat = laser_path.Rotation.from_matrix(T[:3, :3]).as_quat()
-            poses.append(
-                {
-                    "bag_id": "bag",
-                    "chunk_id": c,
-                    "timestamp_ns": int(t[i]),
-                    **dict(zip(("x", "y", "z"), T[:3, 3].tolist())),
-                    **dict(zip(("qx", "qy", "qz", "qw"), quat.tolist())),
-                    "world_T_ego_flat": T.ravel().tolist(),
-                    "source": "/odom",
-                    "valid": True,
-                    "interval_drop_reason": "pose_jump" if i == gap_at else None,
-                }
-            )
+            file = local_path(lidar_sweep_path("bag", c, "top", k))
             os.makedirs(os.path.dirname(file), exist_ok=True)
             x, y, z = scans[i].T.astype(np.float32)
             np.savez(file, x=x, y=y, z=z)
@@ -309,6 +322,55 @@ def _write_bag(tmp_path, monkeypatch, truth, recorded, gap_at=None):
             )
         write_table(poses, POSES_SCHEMA, poses_path("bag", c))
         write_table(sweeps, LIDAR_SWEEPS_SCHEMA, lidar_sweeps_path("bag", c))
+
+
+def _turning_scan(at, rng) -> tuple[np.ndarray, np.ndarray]:
+    """A sweep that takes 0.1 s: (points as the scanner saw them, each one's time
+    less the sweep's end, s). at: the car's pose at a time before the end, s."""
+    slices, points, times = 50, [], []
+    for k in range(slices):
+        late = -0.1 * (1.0 - (k + 0.5) / slices)
+        seen = _scan(at(late), rng, HOUSES)
+        around = np.arctan2(seen[:, 1], seen[:, 0]) % (2 * np.pi)
+        now = (around * slices / (2 * np.pi)).astype(int) == k
+        points.append(seen[now])
+        times.append(np.full(now.sum(), late))
+    return np.concatenate(points), np.concatenate(times)
+
+
+def _bag_with_lag(monkeypatch, tmp_path, lag):
+    """One chunk of a car that turns, its recorded path at 100 Hz. lag: of the
+    recorded heading at a time (s), rad."""
+    true = lambda s: _pose(6.0 * s, 0.4 * s * s / 2, 0.0, 0.3 * s)  # noqa: E731
+    _write_bag(tmp_path, monkeypatch, [_pose()] * 3, [_pose()] * 3)
+    at = np.arange(0, 2.0, 0.01)
+    rows = [(1e9 + s * 1e9, true(s) @ _pose(yaw=lag(s))) for s in at]
+    write_table(
+        [dict(read_rows(chunks_index_path("bag"))[0])],
+        CHUNK_SCHEMA,
+        chunks_index_path("bag"),
+    )
+    write_table(_poses(rows, "0000"), POSES_SCHEMA, poses_path("bag", "0000"))
+    rng, sweeps = np.random.default_rng(0), []
+    for k, end in enumerate(np.arange(0.2, 1.95, 0.1)):
+        file = local_path(lidar_sweep_path("bag", "0000", "top", k))
+        xyz, late = _turning_scan(lambda d: true(end + d), rng)
+        x, y, z = xyz.T.astype(np.float32)
+        np.savez(file, x=x, y=y, z=z, t_offset_us=late)
+        sweeps.append(
+            {
+                "bag_id": "bag",
+                "chunk_id": "0000",
+                "lidar_id": "top",
+                "sweep_id": k,
+                "lidar_path": file,
+                "header_timestamp_ns": int(1e9 + end * 1e9),
+                "has_point_time": True,
+                "valid": True,
+            }
+        )
+    write_table(sweeps, LIDAR_SWEEPS_SCHEMA, lidar_sweeps_path("bag", "0000"))
+    return true
 
 
 def _read(chunk_id) -> dict[int, np.ndarray]:
@@ -332,7 +394,9 @@ def bag(tmp_path, monkeypatch):
 @pytest.fixture
 def measured(monkeypatch):
     """Pairs out of thin air, for tests of what is done around them."""
-    monkeypatch.setattr(laser_path, "_measure", lambda task: {})
+    monkeypatch.setattr(
+        laser_path, "_measure", lambda task: ({}, np.zeros(len(task.sweeps), bool), 0)
+    )
 
 
 def test_the_command_writes_one_world_beside_the_recorded_path(bag):
@@ -361,6 +425,70 @@ def test_the_command_writes_one_world_beside_the_recorded_path(bag):
         PoseLookup.recorded("bag", "0000").at(t).world_T_ego, recorded[0]
     )
     laser_path.check_path(CFG, "bag")
+
+
+def test_a_recorded_heading_that_lags_does_not_bend_the_path(tmp_path, monkeypatch):
+    """The November 24 recording's does, once a second: up to 1 degree within a
+    sweep, then it catches up. Every sweep laid on the bent one landed wrong."""
+
+    def lag(s):
+        return -np.radians(4.0) * max(0.0, min(s - 0.92, 0.08)) / 0.08 * (s < 1.0)
+
+    true = _bag_with_lag(monkeypatch, tmp_path, lag)
+    cfg = CFG.model_copy(update={"points_at_stamp": False})
+    report = laser_path.run_laser_path(cfg, "bag")
+    poses = PoseLookup.load("bag", "0000")
+    at = np.arange(0.3, 1.7, 0.01)
+    path = np.array([poses.at(int(1e9 + s * 1e9)).world_T_ego for s in at])
+    truth = np.array([true(s) for s in at])
+    # The way over a tenth of a second, wherever it starts: the way within a sweep.
+    inv = laser_path._inverse
+    off = inv(inv(truth[:-10]) @ truth[10:]) @ inv(path[:-10]) @ path[10:]
+    assert np.abs(off[:, :3, 3]).max() < 0.04
+    assert np.degrees(np.abs(laser_path._as_vector(off)[:, 2])).max() < 0.25
+    assert report["rounds"][0] > 1 and report["sweeps_with_even_motion"] > 0
+
+
+def test_a_recorded_path_with_one_pose_a_sweep_says_nothing_within_it():
+    sweeps = np.arange(20) * 100_000_000
+    knows = laser_path._knows_within
+    rng = np.random.default_rng(0)
+    for begins in range(0, 100_000_000, 7_000_000):
+        once = sweeps + begins + rng.integers(-1000, 1000, 20)
+        assert not any(knows(once, t, sweeps) for t in sweeps[2:-2])
+        often = np.arange(begins, sweeps[-1], 10_000_000)
+        assert all(knows(often, t, sweeps) for t in sweeps[2:-2])
+    dropped = often[(often < sweeps[9]) | (often > sweeps[10])]
+    assert not knows(dropped, sweeps[9] + 50_000_000, sweeps)
+    assert not knows(often, sweeps[-1], sweeps)  # it ends within the sweep
+
+
+def test_the_written_path_has_the_sweeps_poses_and_keeps_its_ends():
+    at = np.arange(0, 1_000, 10)
+    drive = np.array([_pose(0.01 * t) for t in at])
+    recorded = laser_path._samples(at, drive)
+    t_ns = np.array([95, 195, 295, 595, 695])  # sweeps are missing in between
+    before = np.array([_pose(0.01 * t) for t in t_ns])
+    path = before.copy()
+    path[:, 1, 3] = [0.1, 0.3, 0.1, 0.1, 0.1]
+    even = np.array([False, True, False, False, False])
+    out = laser_path._written(recorded, t_ns, before, path, even)
+    assert (np.diff(out.t_ns) > 0).all()
+    assert (out.t_ns[0], out.t_ns[-1]) == (0, 990)
+    y = dict(zip(out.t_ns.tolist(), out.poses[:, 1, 3]))
+    # Within an even sweep nothing but its own pose, elsewhere the recorded samples,
+    # moved as the sweeps around them.
+    assert [t for t in y if 95 <= t <= 295] == [
+        *(95, 100, 110, 120, 130, 140, 195, 250, 260, 270, 280, 290, 295)
+    ]
+    assert y[195] == pytest.approx(0.3)
+    assert y[120] == pytest.approx(0.1 + 0.2 * 0.25)
+    assert [t for t in y if 295 < t < 595] == list(range(300, 595, 10))
+    assert np.allclose([y[0], y[400], y[990]], 0.1)
+    # A chunk that begins within an even sweep begins on the path between the poses.
+    later = laser_path._written(recorded[17:], t_ns, before, path, even)
+    assert later.t_ns[:2].tolist() == [170, 195]
+    assert later.poses[0][1, 3] == pytest.approx(0.1 + 0.2 * 0.75)
 
 
 def test_a_step_in_the_recorded_path_is_not_bridged(tmp_path, monkeypatch):

@@ -271,6 +271,18 @@ scanner's rate. A tighter one pulls its slow tilts back in.
 - **One world.** Chunks share sweeps and the graph, so their paths agree. A
   stretch ingest doesn't trust isn't bridged.
 - Points are placed by Step A's own code, so its times and directions count here.
+- **The recorded motion within a sweep isn't trusted.** On Nov 24 the recorded heading
+  falls up to 1° behind once a second, for 60 to 100 ms, and then catches up. That
+  bends the sweep, and everything laid on it lands wrong. So neighbouring sweeps give
+  a first path, each sweep is straightened by it, and that is repeated, four times at
+  most, before all pairs are measured. A pose stands at the middle of its sweep.
+- **Two ways to straighten a sweep**: even motion between the new poses, or the
+  recorded motion led through them. Even motion is wrong on a bump, the recorded one
+  where the heading lags, so the one that fits the sweep before it better is taken.
+  Where the recorded path has less than two poses within a sweep (July 7: one) it says
+  nothing about the motion there, and even motion is used.
+- **Not the raw gyro.** Measured on Nov 24: as good as the choice where the heading
+  lags, worse than both on a bump.
 - One scanner gives the path: `frame_sync.canonical_lidar`, or the only one.
 
 **What each pose had to go by** is in `poses_laser.parquet`, in counts:
@@ -296,12 +308,15 @@ each other and is never written out.
 sweep laid on one 3 s (about 50 m) before it came out 0.6 to 1.8 m off and claimed
 1.5 cm. The graph has no pair longer than 2 s for this reason.
 
-**Known limit.** Single sweeps can be wrong by 5 to 20 cm when their pairs err
-together: five in Nov 24's chunk 0002. The counts don't give them all away: three of the
-five have a pair turned down, the worst has none.
+**Known limit.** The choice can still take the bent motion: one sweep of Nov 24's 0002
+stands 4 cm aside for it.
+
+**Known limit.** On July 7 single sweeps still step aside by a few centimetres and back:
+13 times over three clips the speed would have to change by more than 1 g, at worst by
+23 m/s², and the accelerometer feels none of it. Why isn't known.
 
 How near the path comes: over 2 s on July 7, within 1.3 cm in half the pairs and
-4.5 cm in 90 % on chunk 0003, 1.2 and 3.2 cm on 0004. More in
+3.9 cm in 90 % on chunk 0003, 1.2 and 2.7 cm on 0004. More in
 [docs/lidar_preprocessing_measurements.md](../../docs/lidar_preprocessing_measurements.md),
 "The path the laser agrees on".
 
@@ -323,8 +338,8 @@ when it is there and the config keeps the recorded one. A new path is a new worl
 
 | | time | memory |
 |---|---:|---:|
-| VLS-128, 10 Hz | 224 s | 510 MB |
-| VLP-32C, 20 Hz | 263 s | 300 MB |
+| VLS-128, 10 Hz | 233 s | up to 950 MB |
+| VLP-32C, 20 Hz | 245 s | 580 MB |
 | HDL-32E, 20 Hz (nuScenes, 20 s) | 118 s | 350 MB |
 
 `--workers` measures chunks side by side, each with that memory; the pipeline takes 4.
@@ -352,7 +367,7 @@ Per chunk, under `raw/<bag_id>/chunks/<chunk_id>/`:
 | `ground.npz` | `height_grid`, `normal_grid`, `grid_origin`, `cell_size`, `ground_xyz` |
 | `motion_clusters.parquet` | One `MotionClusterRow` per cluster (written last) |
 | `voxel_occupancy.npz`, `voxel_diag.npz`, `voxel_occupancy_frame_NNNN.npz` | Optional exports (`save_*` flags); no downstream consumer yet |
-| `poses_laser.parquet` | `laser-path`: `poses.parquet`'s samples on the path the laser agrees on, and how many pairs hold each |
+| `poses_laser.parquet` | `laser-path`: the path the laser agrees on, a pose at the middle of each sweep and `poses.parquet`'s samples between them, and how many pairs hold each |
 | `manifest_laser_path.json` | `laser-path`: provenance, settings and inputs, those of every chunk, as the path is one |
 | `manifest_lidar_preprocessing.json` | Provenance, hashed inputs, outputs |
 

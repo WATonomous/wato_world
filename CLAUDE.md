@@ -199,7 +199,8 @@ doesn't load; the trim-bag end-to-end test skips).
   times its frames by that.
 - **Our car's path is the one its LiDAR agrees on.** lidar_preprocessing's
   `laser-path` (first thing after ingest in `watod pipeline`) lays sweeps on each
-  other, corrects the recorded path by them over the whole recording and writes
+  other, corrects the recorded path by them over the whole recording (and the motion
+  within each sweep, which the recorded path can have wrong) and writes
   `poses_laser.parquet`; ingest's `poses.parquet` is never changed.
   `wato_common.pose_lookup.car_path` is the one place that says which file is read:
   use `PoseLookup.load` / `car_path`, never `poses_path`, outside ingest and

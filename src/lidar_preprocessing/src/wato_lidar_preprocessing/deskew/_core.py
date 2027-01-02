@@ -200,6 +200,74 @@ def _assign_frame_ids(
         r["frame_id"] = int(best) if best >= 0 else None
 
 
+@dataclass(frozen=True)
+class Returns:
+    """A sweep's kept returns, where the scanner saw them."""
+
+    xyz: np.ndarray  # (N, 3) float64, sensor frame, directions corrected
+    offset_ns: np.ndarray  # (N,), when each was fired, less the sweep's stamp
+    time_source: str  # "point_time", "azimuth" or "none"
+    faults: DirectionFaults
+    intensity: Optional[np.ndarray]
+    ring: Optional[np.ndarray]
+
+
+def read_returns(
+    raw_path: str,
+    has_point_time: bool,
+    lidar_id: str,
+    clock: SweepClock,
+    allow_uncompensated_motion: bool = False,
+) -> Returns:
+    # First of all, as the returns' order and holes tell what to correct, and the
+    # times synthesized from azimuth read the directions.
+    raw, faults = correct_directions(read_raw(raw_path), clock.sensor(lidar_id))
+    # One keep mask for every per-point array, before Patchwork++ and before
+    # the returns' times (the azimuth's anchor is the first kept point), so the
+    # world sweep and every per-sweep file downstream index the same points.
+    keep = clock.kept(raw)
+    if not keep.all():
+        log.debug("dropped %d returns from %s", int((~keep).sum()), raw_path)
+    x = raw.x[keep].astype(np.float64)
+    y = raw.y[keep].astype(np.float64)
+    z = raw.z[keep].astype(np.float64)
+    intensity = raw.intensity[keep] if raw.intensity is not None else None
+    ring = raw.ring[keep] if raw.ring is not None else None
+
+    n = x.shape[0]
+    xyz_lidar = np.stack([x, y, z], axis=1)  # (N, 3)
+
+    try:
+        offset_ns, time_source = clock.offsets_ns(raw, keep, lidar_id, has_point_time)
+    except NoPointTimesError as exc:
+        if n > 0 and not allow_uncompensated_motion:
+            raise ValueError(
+                f"deskew has no way to compensate intra-sweep ego motion: {exc}. "
+                "Either (a) re-ingest with a bag that has per-point times, (b) set "
+                "synthesize_per_point_times: true to synthesize from azimuth "
+                "(recommended for rotating LiDARs), or (c) set "
+                "allow_uncompensated_motion: true if you accept smeared statics "
+                "potentially leaking into dynamic_map.npz."
+            ) from exc
+        offset_ns, time_source = np.zeros(n, dtype=np.float64), "none"
+    return Returns(xyz_lidar, offset_ns, time_source, faults, intensity, ring)
+
+
+def place(
+    xyz_lidar: np.ndarray,
+    t_ns: np.ndarray,
+    pose_samples: list[PoseSample],
+    ego_T_lidar: np.ndarray,
+) -> np.ndarray:
+    """(N, 3) in the world, each return by the car's pose at its own time."""
+    unique_ts, inv = np.unique(t_ns.astype(np.int64), return_inverse=True)
+    world_T_ego_u = batch_interpolate_poses(pose_samples, unique_ts)
+    world_T_lidar_u = world_T_ego_u @ ego_T_lidar  # (U,4,4) @ (4,4)
+    R = world_T_lidar_u[inv, :3, :3]
+    t = world_T_lidar_u[inv, :3, 3]
+    return np.einsum("nij,nj->ni", R, xyz_lidar) + t
+
+
 def _deskew_sweep(
     *,
     raw_path: str,
@@ -221,51 +289,15 @@ def _deskew_sweep(
     or "none" (every point at the header pose — not deskewed). ``faults``: what
     was wrong with the returns' recorded directions, corrected here.
     """
-    # First of all, as the returns' order and holes tell what to correct, and the
-    # times synthesized from azimuth read the directions.
-    raw, faults = correct_directions(read_raw(raw_path), clock.sensor(lidar_id))
-    # One keep mask for every per-point array, before Patchwork++ and before
-    # the returns' times (the azimuth's anchor is the first kept point), so the
-    # world sweep and every per-sweep file downstream index the same points.
-    keep = clock.kept(raw)
-    if not keep.all():
-        log.debug("dropped %d returns from %s", int((~keep).sum()), raw_path)
-    x = raw.x[keep].astype(np.float64)
-    y = raw.y[keep].astype(np.float64)
-    z = raw.z[keep].astype(np.float64)
-    intensity = raw.intensity[keep] if raw.intensity is not None else None
-    ring = raw.ring[keep] if raw.ring is not None else None
-
-    n = x.shape[0]
-    xyz_lidar = np.stack([x, y, z], axis=1)  # (N, 3)
+    returns = read_returns(
+        raw_path, has_point_time, lidar_id, clock, allow_uncompensated_motion
+    )
+    xyz_lidar, offset_ns = returns.xyz, returns.offset_ns
 
     # Per-sweep ground extraction runs in SENSOR frame.
     ground_mask = _estimate_ground_mask(xyz_lidar, pw)
-
-    try:
-        offset_ns, time_source = clock.offsets_ns(raw, keep, lidar_id, has_point_time)
-    except NoPointTimesError as exc:
-        if n > 0 and not allow_uncompensated_motion:
-            raise ValueError(
-                f"deskew has no way to compensate intra-sweep ego motion: {exc}. "
-                "Either (a) re-ingest with a bag that has per-point times, (b) set "
-                "synthesize_per_point_times: true to synthesize from azimuth "
-                "(recommended for rotating LiDARs), or (c) set "
-                "allow_uncompensated_motion: true if you accept smeared statics "
-                "potentially leaking into dynamic_map.npz."
-            ) from exc
-        offset_ns, time_source = np.zeros(n, dtype=np.float64), "none"
     t_ns = header_timestamp_ns + clock.placed_ns(offset_ns)
-
-    unique_ts, inv = np.unique(t_ns.astype(np.int64), return_inverse=True)
-
-    world_T_ego_u = batch_interpolate_poses(pose_samples, unique_ts)
-    world_T_lidar_u = world_T_ego_u @ ego_T_lidar  # (U,4,4) @ (4,4)
-
-    R = world_T_lidar_u[inv, :3, :3]
-    t = world_T_lidar_u[inv, :3, 3]
-
-    xyz_world = np.einsum("nij,nj->ni", R, xyz_lidar) + t
+    xyz_world = place(xyz_lidar, t_ns, pose_samples, ego_T_lidar)
 
     # Sensor origin at the sweep midpoint timestamp — halves worst-case
     # positional error vs picking sweep-start or sweep-end. The rays started
@@ -280,13 +312,13 @@ def _deskew_sweep(
         "z": xyz_world[:, 2],
         "origin": sensor_origin,
     }
-    if intensity is not None:
-        out["intensity"] = intensity.astype(np.float32)
-    if ring is not None:
-        out["ring"] = ring
+    if returns.intensity is not None:
+        out["intensity"] = returns.intensity.astype(np.float32)
+    if returns.ring is not None:
+        out["ring"] = returns.ring
     if ground_mask is not None:
         out["ground_mask"] = ground_mask
-    return out, time_source, faults
+    return out, returns.time_source, returns.faults
 
 
 def _log_directions(chunk_id: str, lidar_id: str, found: list[DirectionFaults]) -> None:

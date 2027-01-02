@@ -82,8 +82,8 @@ def poses_path(bag_id: str, chunk_id: str) -> str:
 
 
 def laser_poses_path(bag_id: str, chunk_id: str) -> str:
-    """poses.parquet's samples on the path the laser agrees on (LASER_POSES_SCHEMA),
-    from lidar_preprocessing's `laser-path`."""
+    """The path the laser agrees on, a pose per sweep and poses.parquet's samples
+    between them (LASER_POSES_SCHEMA), from lidar_preprocessing's `laser-path`."""
     return _join(chunk_root(bag_id, chunk_id), "poses_laser.parquet")
 
 

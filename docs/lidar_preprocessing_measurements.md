@@ -317,12 +317,13 @@ pipeline's have.
 
 | chunk | recorded path | laser's path | other program |
 |---|---:|---:|---:|
-| 0003, 64 pairs | 14.4 / 25.9 cm | 1.26 [0.88, 1.48] / 4.48 [3.56, 6.57] cm | 1.46 [1.31, 1.75] / 5.07 [3.56, 6.23] cm |
-| 0004, 59 pairs | 8.7 / 25.4 cm | 1.21 [0.98, 1.93] / 3.17 [2.61, 3.59] cm | 1.14 [0.92, 1.82] / 3.52 [2.69, 4.60] cm |
-| 0005, all 64 pairs | 11.9 / 140.9 cm | 1.86 [1.13, 17.67] / 140.8 [2.65, 141.0] cm | 2.03 [0.82, 13.47] / 141.0 [4.20, 141.2] cm |
-| 0005, the 52 with a match | 7.0 / 24.3 cm | 1.50 [1.07, 3.69] / 5.73 [2.11, 17.67] cm | 1.26 [0.66, 4.15] / 6.91 [2.46, 13.47] cm |
+| 0003, 64 pairs | 14.4 / 25.9 cm | 1.21 [0.76, 2.02] / 3.83 [2.97, 4.56] cm | 1.46 [1.31, 1.75] / 5.07 [3.56, 6.23] cm |
+| 0004, 59 pairs | 8.7 / 25.4 cm | 1.14 [0.60, 1.67] / 2.70 [2.25, 3.67] cm | 1.14 [0.92, 1.82] / 3.52 [2.69, 4.60] cm |
+| 0005, all 64 pairs | 11.9 / 140.9 cm | 1.84 [0.75, 18.95] / 140.6 [2.48, 141.0] cm | 2.03 [0.82, 13.47] / 141.0 [4.20, 141.2] cm |
+| 0005, the 52 with a match | 7.0 / 24.3 cm | 1.31 [0.62, 2.34] / 6.89 [2.32, 18.95] cm | 1.26 [0.66, 4.15] / 6.91 [2.46, 13.47] cm |
 
-The same paths checked on points without that correction:
+The step as it was before "What bends a sweep" (below) came to 1.26 / 4.48 cm on 0003
+and 1.21 / 3.17 on 0004. That step's path checked on points without the correction:
 
 | chunk | recorded path | laser's path | other program |
 |---|---:|---:|---:|
@@ -331,30 +332,80 @@ The same paths checked on points without that correction:
 | 0005, all 64 pairs | 12.2 / 140.9 cm | 1.69 [1.30, 97.55] / 140.6 [2.27, 141.1] cm | 1.58 [0.82, 13.40] / 140.9 [3.94, 141.1] cm |
 | 0005, the 49 with a match | 6.9 / 23.6 cm | 1.33 [1.03, 2.22] / 6.78 [2.04, 15.52] cm | 1.13 [0.66, 3.84] / 6.56 [2.00, 13.23] cm |
 
-- **0003 on the two kinds of points differs by more than chance** in the half: 0.71 cm
-  [0.36, 1.50] less on the corrected ones, pair by pair. The path is made from
-  corrected points itself. Everything else on 0003 and 0004 is within the ranges.
-- **The 90 % of 0003** meets the mark, but its range reaches past 6 cm.
+- **0003 on the two kinds of points differed by more than chance** in the half: 0.71 cm
+  [0.36, 1.50] less on the corrected ones, pair by pair, for the earlier step. Its path
+  is made from corrected points itself. Everything else was within the ranges.
 - **0005** has 12 pairs (15 without the correction) where the check finds no match on
   any path and returns the edge of its range: the car passes a smooth wall there. The
   rule for "has a match" was written after seeing them. Against the other program
   these 12 are 2.2 / 8.9 cm off along the road, and the recorded path 27.9 / 44.4 cm.
-- **Nov 24 (VLS-128), four chunks**: against pairs 3 s apart measured independently,
-  90 % are within 1.3 cm along, 1.0 sideways and 0.8 up. Standing places seen again
-  lie under 5 cm apart in 89.4 / 90.2 / 88.5 / 90.4 %.
+- **Nov 24 (VLS-128), four chunks**: against 66 pairs 3 s apart measured independently,
+  90 % are within 2.1 cm along, 1.9 sideways and 1.1 up. The earlier step had 1.3, 1.0
+  and 0.8, which was the mark, so this is missed. Those pairs were measured on sweeps
+  straightened with the recorded motion. By GICP's cost, each way on its own clouds, the
+  new path fits better than the earlier one in 57 of the 66 and better than the pair
+  itself in 39; in the 27 over the mark in 25 and 21. The path was made by that cost, so
+  this isn't independent of it. The earlier step's path had standing places seen again
+  under 5 cm apart in 89.4 / 90.2 / 88.5 / 90.4 %; not measured again.
 
-**Single sweeps can be wrong.** On Nov 24's 0002 five sweeps of this path, about a
-second apart, stand 5 to 20 cm off a second path made from planes, and one of 0005
-over 3 cm; 0001 and 0006 have none. The car's speed along 0002 would have to jump
-from 5.7 to 8.0 m/s there, so this path is the wrong one. The pairs of such a sweep
-err together, so the graph can't outvote them: two of the five have no pair turned
-down, among them the worst. The cause isn't known. The
-recorded heading jumps by up to 0.9° within 10 ms at the same sweeps, but the same
-pairs on points straightened with a smooth path came out better in two cases and worse
-in three. Without the
-sweeps over 3 cm off (seven and one) the two paths are 0.2 to 0.4 cm apart over 2 s in
-the half, 0.3 to 1.2 cm in 90 % and 5 cm at worst, over four chunks; with them 20 cm at
-worst, and 70 cm over 10 s, as one of them is also turned by 0.34°.
+**What bends a sweep.** In the earlier step five sweeps of Nov 24's 0002, about a second
+apart, stood 5 to 20 cm off a second path made from planes, and the car would have had to
+jump from 5.7 to 8.0 m/s. The recorded heading is the cause: once a second it falls up to
+1° behind for 60 to 100 ms and then catches up. Step A straightens a sweep by that
+motion, so the sweep is bent, and every sweep laid on it lands wrong. GICP's cost was
+lower at the wrong place than at the second path's in all 21 pairs of those sweeps, so it
+wasn't a bad start, and no weight on the pairs can mend it. The raw gyro shows no such
+jump and agrees with the turning of the new path to 0.1 to 0.2 °/s. The second path
+has the fault too, at other sweeps (8 to 10 m/s²).
+
+Straightening by the path itself and repeating mends it, if a pose stands at the middle
+of its sweep; at the end the error comes back larger every round. What moves the car
+between the poses was compared on two stretches of 0002, three rounds each: misfit of
+neighbouring sweeps (a scale, not true centimetres) and the largest change of speed over
+0.1 s.
+
+| | bump, 28.4 s | heading lags, 9 s |
+|---|---:|---:|
+| even motion | 24.4 cm, 11.0 m/s² | 20.1 cm, 6.1 m/s² |
+| raw gyro, shift from the path | 27.1 cm, 19.4 m/s² | 20.2 cm, 5.9 m/s² |
+| recorded or even motion, whichever fits better | 21.2 cm, 4.2 m/s² | 20.0 cm, 7.6 m/s² |
+
+The gyro is out, though its axes, sign and time are right: turned by the recorded mounting
+and into the car's axes, it follows the recorded path's turning over all of 0002 with a
+correlation of 0.99 / 0.99 / 1.00 in roll, pitch and heading, slopes of 1.00 to 1.01 and
+nothing across axes. Why it is worse on the bump isn't known.
+
+The choice is made only where the recorded path has at least two poses within a sweep.
+One pose per sweep says nothing about the motion inside. This was thought of after seeing
+July 7, which has one: there the choice went to and fro 364 times in 674 sweeps, and by
+chance it would 328 times. On Nov 24 42 and 46 % of the sweeps take even motion. 0001 and
+0002 go to and fro 250 times (by chance 291, 271 to 310), 0005 and 0006 278 times (297,
+277 to 316), so there the choice is hardly more than chance.
+
+The largest change of speed over 0.1 s, in steps over 5 m/s² and over 1 g, about what
+tyres hold on a dry road. Mark: none over 1 g.
+
+| clip | worst | over 5 m/s² | over 1 g |
+|---|---:|---:|---:|
+| Nov 24 0001 | 4.1 m/s² | 0 | 0 |
+| Nov 24 0002 | 8.7 | 13 | 0 |
+| Nov 24 0005 | 3.9 | 0 | 0 |
+| Nov 24 0006 | 3.1 | 0 | 0 |
+| July 7 0003 | 23.0 (recorded path 33.2) | 60 (200) | 7 (49) |
+| July 7 0004 | 8.6 (33.2) | 11 (89) | 0 (30) |
+| July 7 0005 | 14.3 (49.4) | 60 (136) | 6 (42) |
+
+- **Nov 24's worst step is what is left of the fault.** At 7.0 s of 0002 one sweep stands
+  4 cm aside of its neighbours. The choice took the recorded motion there, and the recorded
+  heading bends by 0.33° within that sweep.
+- **July 7 misses it.** 0003 at 0.76 to 1.01 s, 14.4 and 15.4 to 15.5 s; 0005 at 6.5 to
+  6.6, 12.8 to 12.9 and 25.2 to 25.3 s. A sweep lies a few centimetres aside and the
+  next ones are back. The accelerometer never goes over 5 m/s². At 0.9 s the walls on both
+  sides move together, which would fit a scanner shaking on its mount; that is unproven.
+  An earlier run of 0003 with the choice had 5 over 1 g and 64 over 5, one without 7
+  and 59.
+- **The second path** is more than 5 cm off the new one over 2 s in 34 ways of 0002 and 3
+  of 0005. The new one has the lower cost in all 37 (again the cost it was made by).
 
 **How sure a pair says it is, was wrong.** Share of pairs 3 s apart, held back from the
 graph, within three times what they claim, along / sideways / up; the mark was 90 %:
@@ -376,7 +427,7 @@ dropped, and so was the output of an error per pose.
 3.83 / 25.93 cm, and the result hung on how many points had to face a direction for it
 to count as held.
 
-**The graph's derivatives.** The July 7 tables are from the finished step. The figures
+**The graph's derivatives.** The first July 7 table is from the finished step. The figures
 on how sure a pair is, on widening and on planes, and Nov 24's against pairs 3 s apart,
 were measured with derivatives that left out how a pair's error turns what it is
 applied to, and July's of them also before the directions were corrected. That put a
