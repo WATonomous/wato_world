@@ -34,6 +34,10 @@ pose_requirements:
                                # consecutive poses above this is a jump (loop
                                # closure, INS reset), not motion (pose_jump_*).
                                # Raise it for highway data (>108 km/h).
+  max_lean_bracket_ms: 1000.0  # topics.pose_lean only: full poses further apart
+                               # don't give the lean between them, and ingest
+                               # ABORTS. Guessed over 1 s, roll and pitch are off
+                               # by 0.10 and 0.13 deg (median) on nuScenes.
 
 # rosbag2's storage plugin (mcap / sqlite3) is detected from the bag; set
 # `storage_id: <plugin>` only to force one.
@@ -49,6 +53,8 @@ pose_requirements:
 #   pose             nav_msgs/Odometry, geometry_msgs/PoseStamped or
 #                    geometry_msgs/PoseWithCovarianceStamped
 #   pose_corrected   same types; optional, only compared with pose (config.py)
+#   pose_lean        tf2_msgs/TFMessage with full poses of ego_frame; only for a
+#                    pose stream recorded with roll and pitch 0 (config.py)
 #   tf_static        tf2_msgs/TFMessage
 # `info` and `tf_static` feed calibration.json and may be left out when
 # passing --calibration <file>.
@@ -68,6 +74,10 @@ topics:
   # nav_msgs/Odometry, map frame, child_frame_id=base_link. The bag has no
   # second pose stream to compare it with (topics.pose_corrected).
   pose: /odom
+  # /odom is flattened: roll and pitch are exactly 0, on every message. /tf has
+  # the car's full pose (map -> base_link) at the annotated samples, 2 Hz, and
+  # each /odom pose takes its lean from the two around it (README "Poses").
+  pose_lean: /tf
 
 # ---------------------------------------------------------------------------
 # Ego frame name used as the TF parent when resolving ego_T_cam / ego_T_lidar

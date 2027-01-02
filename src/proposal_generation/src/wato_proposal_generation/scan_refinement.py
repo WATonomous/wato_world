@@ -7,7 +7,7 @@ no union, class gate, expansion cap, or exclusive-cluster allocation is added.
 
 SAL leaves min_samples, metric, backend, and ties unspecified. We use exact
 Euclidean XYZ DBSCAN, counting self, with core-only expansion
-(_dbscan_kernel: every radius from one neighbour pass). Input point order
+(_dbscan_kernel). Input point order
 resolves border ties; published scale order resolves equal mask IoUs.
 See docs/research/sal_scan_cluster_refinement.md for these choices and the
 adaptation from per-camera masks to this pipeline's merged instance labels.

@@ -11,8 +11,6 @@ from typing import Optional
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from wato_common.artifacts.ground import GroundGrid
@@ -89,16 +87,29 @@ class ClassSizeGate(BaseModel):
 
 
 def largest_group(xyz: np.ndarray, radius_m: float) -> np.ndarray:
-    """Indices of the largest set of points chained within radius_m."""
-    n = xyz.shape[0]
-    if n <= 1:
-        return np.arange(n)
-    pairs = cKDTree(xyz).query_pairs(radius_m, output_type="ndarray")
-    graph = coo_matrix(
-        (np.ones(len(pairs), np.int8), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
-    )
-    _, labels = connected_components(graph, directed=False)
-    return np.flatnonzero(labels == np.bincount(labels).argmax())
+    """Indices of the largest set of points chained within radius_m, on a tie
+    the one with the lowest row.
+
+    Each set grows from its lowest row: the points within the radius of those
+    added last come next. No pair of points is listed: a truck beside a VLS-128
+    has hundreds of millions within 2 m.
+    """
+    xyz = np.asarray(xyz, np.float64)
+    left = np.arange(xyz.shape[0])
+    best = left[:0]
+    while len(left) > len(best):
+        new, left = left[:1], left[1:]
+        group = [new]
+        while len(new) and len(left):
+            near = cKDTree(xyz[new]).query(xyz[left])[1]
+            d = xyz[left] - xyz[new[near]]
+            within = (d * d).sum(axis=1) <= radius_m * radius_m
+            new, left = left[within], left[~within]
+            group.append(new)
+        found = np.concatenate(group)
+        if len(found) > len(best):
+            best = found
+    return np.sort(best)
 
 
 def to_ground(box: Box3D, ground: Optional[GroundGrid]) -> Box3D:

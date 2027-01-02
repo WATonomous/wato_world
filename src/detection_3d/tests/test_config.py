@@ -43,18 +43,58 @@ def test_wato_profile_is_the_default_with_the_rigs_lidar_frame_and_cameras():
     assert wato == default
 
 
-def test_wato_vls128_profile_is_the_wato_profile_with_one_sweep():
-    """Its scanner is another, and one VLS-128 sweep (~177k points in the voxel box) already fills what ten
-    VLP-32C sweeps did and a second would pass the engine's 300k point budget."""
+def test_wato_vls128_profile_is_the_wato_profile_with_five_thinned_sweeps():
+    """Its scanner is another, and two whole sweeps of it pass the engine's 300k
+    point budget: every 4th ring is the training scanner's 32."""
     wato = load_config(str(CONFIG_DIR / "detection_3d.wato.yaml")).model_dump()
     vls = load_config(str(CONFIG_DIR / "detection_3d.wato_vls128.yaml")).model_dump()
     assert wato["points"]["past_sweeps"] == 9
-    assert vls["points"]["past_sweeps"] == 0
-    wato["points"]["past_sweeps"] = 0
+    assert vls["points"]["past_sweeps"] == 4
+    assert vls["points"]["every_nth_ring"] == 4
+    wato["points"]["past_sweeps"] = 4
+    wato["points"]["every_nth_ring"] = 4
     assert wato["points"]["sensor_model"]["profile"] == "vlp32c"
     assert vls["points"]["sensor_model"]["profile"] == "vls128"
     wato["points"]["sensor_model"] = vls["points"]["sensor_model"]
     assert vls == wato
+
+
+@pytest.mark.parametrize("name", ["detection_3d.wato", "detection_3d.wato_6cam"])
+def test_the_vlp32c_profiles_feed_ten_whole_sweeps(name):
+    """They fit the budget (~180k points), so nothing is thinned."""
+    points = load_config(str(CONFIG_DIR / f"{name}.yaml")).points
+    assert points.sensor_model.profile == "vlp32c"
+    assert points.past_sweeps == 9
+    assert points.max_time_lag_s == 0.5
+    assert points.every_nth_ring == 1
+
+
+def test_vls128_detections_of_one_whole_sweep_are_remade():
+    now = made_from.Recipe.of(
+        load_config(str(CONFIG_DIR / "detection_3d.wato_vls128.yaml")), {}
+    )
+    before = {k: v for k, v in now.settings.items() if "nth_ring" not in k}
+    before["points.past_sweeps"] = 0
+    changed = made_from._differences({"settings": before, "inputs": {}}, now)
+    assert len(changed) == 2
+    assert any("past_sweeps" in c for c in changed)
+    assert any("every_nth_ring" in c for c in changed)
+
+
+def test_only_the_vls128_profile_thins_its_sweeps():
+    """And the others' detections made before the setting existed are not remade
+    for it."""
+    others = set(CONFIG_DIR.glob("*.yaml")) - {
+        CONFIG_DIR / "detection_3d.wato_vls128.yaml"
+    }
+    assert len(others) == 3
+    for path in others:
+        cfg = load_config(str(path))
+        assert cfg.points.every_nth_ring == 1
+        now = made_from.Recipe.of(cfg, {})
+        before = {k: v for k, v in now.settings.items() if "nth_ring" not in k}
+        assert len(before) < len(now.settings)
+        assert made_from._differences({"settings": before, "inputs": {}}, now) == []
 
 
 def test_every_model_file_is_pinned():

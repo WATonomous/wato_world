@@ -1,9 +1,9 @@
 # detection_3d on the WATO rig with the VLS-128 centre LiDAR (recordings from
-# 2026-11-24): detection_3d.wato.yaml with no earlier sweeps. One VLS-128 sweep
-# puts ~177k points (max 190k of 10 sweeps sampled) inside the model's voxel
-# box, as many as ten VLP-32C sweeps (~180k) and under the engine's 300k point
-# budget; a second sweep would pass it (~353k) and be cut in array order, an
-# angular sector of the older sweep. The car feeds one sweep too.
+# 2026-11-24): detection_3d.wato.yaml with five thinned sweeps. One whole
+# VLS-128 sweep puts up to 197k points inside the model's voxel box, and a
+# second would pass the engine's 300k point budget; but from one sweep the model
+# sees no movement. So every 4th ring of five sweeps is fed: 32 rings each, as
+# the training scanner has, and up to 247k points. The car feeds one whole sweep.
 # Every field is documented in src/wato_detection_3d/config.py.
 detection_3d:
   model:
@@ -25,8 +25,9 @@ detection_3d:
 
   points:
     lidars: [lidar_cc]                 # exclude corner and merged clouds
-    past_sweeps: 0                     # one sweep fills the point budget
-    max_time_lag_s: 0.5                # unused with no earlier sweeps
+    past_sweeps: 4                     # five sweeps, 0 to ~0.42 s old
+    every_nth_ring: 4                  # 32 of 128 rings a sweep: five fit 300k
+    max_time_lag_s: 0.5                # ages it was trained on (~0.45 s)
     remove_close_m: 1.0                # LoadPointsFromMultiSweeps remove_close
     sensor_model:
       profile: vls128                  # its brightness is passed through unchanged

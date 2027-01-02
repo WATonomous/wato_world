@@ -27,6 +27,8 @@ from wato_ingest.decoders import poses
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 REQ = PoseRequirements(min_dense_fraction=0.8, max_bracket_ms=250, max_speed_mps=30)
 MS = 1_000_000
+# A pose stream with roll of its own: a level one is refused (test_pose_lean.py).
+LEANING = dict(x=0.01, y=0.0, z=0.0, w=0.99995)
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ def _odom(
     msg.pose = SimpleNamespace(
         pose=SimpleNamespace(
             position=SimpleNamespace(x=x, y=0.0, z=0.0),
-            orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            orientation=SimpleNamespace(**LEANING),
         )
     )
     msg.twist = SimpleNamespace(
@@ -70,15 +72,16 @@ def _pose_stamped(t_ns: int, x: float, *, with_covariance: bool = False):
     )
     pose = SimpleNamespace(
         position=SimpleNamespace(x=x, y=0.0, z=0.0),
-        orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+        orientation=SimpleNamespace(**LEANING),
     )
     msg.pose = SimpleNamespace(pose=pose) if with_covariance else pose
     return msg
 
 
 def _cfg(**overrides) -> IngestConfig:
-    cfg = load_config(str(CONFIG_DIR / "ingest.yaml"))
-    return cfg.model_copy(update=overrides)
+    data = yaml.safe_load((CONFIG_DIR / "ingest.yaml").read_text())
+    del data["topics"]["pose_lean"], data["pose_requirements"]["max_lean_bracket_ms"]
+    return IngestConfig.model_validate(data).model_copy(update=overrides)
 
 
 @pytest.fixture

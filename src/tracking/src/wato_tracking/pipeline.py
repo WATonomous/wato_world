@@ -11,10 +11,9 @@
 3. Per track, over one observation per instant (the owning chunk's where both
    saw it): class, parked / moving / unknown, kept or dropped (summary.py):
    short and weak, or, with `confirmation`, too few confirming instants
-   (MS3D++'s retroactive labelling), or, for vehicles with `existence`, more
-   likely no object than one on all of its evidence (existence.py). A track
-   with no owned frame is dropped too: the chunks that label its instants
-   didn't see it.
+   (MS3D++'s retroactive labelling), or a vehicle the detector never saw though
+   it could have (false_vehicles.py). A track with no owned frame is dropped
+   too: the chunks that label its instants didn't see it.
 4. Kept tracks of a person and the two-wheeler they ride joined into one
    (riders.py).
 5. Every kept track's frames from every chunk, `owned` set on those in their
@@ -29,10 +28,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import multiprocessing
-import os
-from concurrent.futures import ProcessPoolExecutor
-from functools import partial
+from collections import Counter
 from typing import Optional
 
 from wato_common import chunk_spans
@@ -48,11 +44,10 @@ from wato_common.artifact_store import (
     tracks_path,
 )
 from wato_common.artifacts import ArtifactFormatError, proposals, tracks
-from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_tracking import (
     detections,
-    existence,
+    false_vehicles,
     gaps,
     io,
     relink,
@@ -67,6 +62,8 @@ from wato_tracking.tracker import Observation
 log = logging.getLogger(__name__)
 
 _COMPONENT = "tracking"
+# Whose outputs false_vehicles reads beside the proposals.
+_JUDGED_ON = ("lidar_preprocessing", "detection_3d")
 
 
 def track_chunk(
@@ -137,87 +134,6 @@ def _frame(
     )
 
 
-def _frame_files(bag_id: str, chunk_id: str) -> dict[int, tuple[str, ...]]:
-    """The world sweeps of each of the chunk's frames with a fused row, by its
-    reference time."""
-    sweeps = ProcessedSweeps.load(bag_id, chunk_id)
-    out = {}
-    for p in proposals.fused(io.load_proposals(bag_id, chunk_id)):
-        if p.reference_timestamp_ns not in out:
-            metas = [sweeps.get(s) for s in p.sweep_ids]
-            out[p.reference_timestamp_ns] = tuple(
-                m.world_path for m in metas if m is not None
-            )
-    return out
-
-
-def _existence(
-    cfg: ComponentConfig,
-    bag_id: str,
-    judged: dict[str, tuple[TrackSummary, dict[str, list[Observation]]]],
-    confirmed: dict[str, bool],
-    windows: dict[str, tuple[float, float]],
-) -> dict[str, float]:
-    """{track: its log-odds of being an object} (existence.py) of the vehicle
-    tracks; empty when there are too few to tell. judged: each track's summary
-    and its observations by chunk; confirmed: confirmation's verdict on it."""
-    vehicles = {
-        t: x for t, x in judged.items() if x[0].cls in cfg.confirmation.vehicle_classes
-    }
-    if len(vehicles) < cfg.existence.min_tracks:
-        log.warning(
-            "existence: %d vehicle tracks are too few to measure from (%d); "
-            "confirmation decides",
-            len(vehicles),
-            cfg.existence.min_tracks,
-        )
-        return {}
-    files = {
-        cid: _frame_files(bag_id, cid)
-        for cid in {c for _, by_chunk in vehicles.values() for c in by_chunk}
-    }
-    seen, owner = [], []
-    for tid, (_, by_chunk) in vehicles.items():
-        at: dict[int, tuple] = {}
-        for cid, obs in by_chunk.items():
-            have = {o.frame.t_ns: o.det for o in obs}
-            for t, paths in files[cid].items():
-                if not obs[0].frame.t_ns <= t <= obs[-1].frame.t_ns:
-                    continue
-                d = have.get(t)
-                # An instant two chunks share: the one with a box, else the
-                # chunk that labels it.
-                rank = (d is not None, windows[cid][0] <= t < windows[cid][1])
-                if t in at and at[t][0] >= rank:
-                    continue
-                at[t] = (
-                    rank,
-                    (
-                        gaps.between(obs, t),
-                        d.detector_score if d else None,
-                        d.lift_verified if d else None,
-                        bool(d and d.has_lidar_mos),
-                        paths,
-                    ),
-                )
-        for t in sorted(at):
-            seen.append(at[t][1])
-            owner.append(tid)
-    with ProcessPoolExecutor(
-        cfg.existence.workers or max(1, (os.cpu_count() or 2) // 2),
-        multiprocessing.get_context("spawn"),
-    ) as pool:
-        found = existence.instants(seen, partial(pool.map, chunksize=8))
-    lines: dict[str, list[existence.Instant]] = {t: [] for t in vehicles}
-    for tid, i in zip(owner, found):
-        lines[tid].append(i)
-    verdicts = existence.judge(
-        list(lines.values()),
-        [confirmed[t] for t in vehicles],
-    )
-    return dict(zip(lines, verdicts.log_odds.tolist()))
-
-
 def link_and_summarize(
     cfg: ComponentConfig,
     bag_id: str,
@@ -246,8 +162,7 @@ def link_and_summarize(
     summaries: list[TrackSummary] = []
     judged: list[dict] = []
     whole: dict[str, tuple] = {}
-    n_weak = n_unconfirmed = n_unowned = n_linked = 0
-    confirming = cfg.confirmation.enabled
+    n_unowned = n_linked = 0
     for chain in joined:
         tid = chain[0].track_id
         rows, obs_at = [], {}
@@ -262,38 +177,32 @@ def link_and_summarize(
         line = [obs_at[(f.chunk_id, f.sweep_id)] for f in tracks.per_instant(rows)]
         s = summary.summarize(tid, line, cfg.motion)
         whole[tid] = (s, chain, line, rows)
-    confirmed = {
-        tid: summary.confirmed(s, line, cfg.motion, cfg.confirmation)
+    decisions = {
+        tid: io.SHORT_WEAK
+        if not summary.keep(s, cfg.filter)
+        else io.UNCONFIRMED
+        if cfg.confirmation.enabled
+        and not summary.confirmed(s, line, cfg.motion, cfg.confirmation)
+        else io.KEPT
         for tid, (s, _, line, _) in whole.items()
     }
-    odds = (
-        _existence(
-            cfg,
+    unseen: dict[str, int] = {}
+    if cfg.false_vehicles.enabled:
+        unseen = false_vehicles.unseen(
+            cfg.false_vehicles,
             bag_id,
             {
-                tid: (s, dict(obs_of[m.track_id] for m in chain))
+                tid: dict(obs_of[m.track_id] for m in chain)
                 for tid, (s, chain, _, _) in whole.items()
+                if decisions[tid] == io.KEPT
+                and s.cls in cfg.confirmation.vehicle_classes
             },
-            confirmed,
-            windows,
+            cfg.confirmation.min_confident_vehicle,
         )
-        if cfg.existence.enabled
-        else {}
-    )
+        decisions |= dict.fromkeys(unseen, io.UNSEEN_VEHICLE)
     for tid, (s, chain, line, rows) in whole.items():
-        if tid in odds:
-            real = odds[tid] > 0
-        else:
-            real = not confirming or confirmed[tid]
-        if not summary.keep(s, cfg.filter):
-            decision = io.SHORT_WEAK
-            n_weak += 1
-        elif not real:
-            decision = io.UNCONFIRMED
-            n_unconfirmed += 1
-        else:
-            decision = io.KEPT
-        judged.append(_judgement(s, chain, line, decision, cfg, odds.get(tid)))
+        decision = decisions[tid]
+        judged.append(_judgement(s, chain, line, decision, cfg, unseen.get(tid)))
         if decision != io.KEPT:
             continue
         n_linked += len(chain) > 1
@@ -304,17 +213,20 @@ def link_and_summarize(
         frames, summaries = _join_riders(
             cfg, frames, kept, {t: whole[t][1:3] for t in kept}, obs_of, windows
         )
+    n = Counter(decisions.values())
     states = {
         st: sum(s.motion_state == st for s in summaries) for st in tracks.MOTION_STATES
     }
     log.info(
         "%d tracks kept (%s), %d of them linked across chunks; dropped: %d short "
-        "weak, %d unconfirmed, %d with no owned frame",
+        "weak, %d unconfirmed, %d vehicles the detector never saw, %d with no "
+        "owned frame",
         len(summaries),
-        ", ".join(f"{n} {st}" for st, n in states.items()),
+        ", ".join(f"{k} {st}" for st, k in states.items()),
         n_linked,
-        n_weak,
-        n_unconfirmed,
+        n[io.SHORT_WEAK],
+        n[io.UNCONFIRMED],
+        n[io.UNSEEN_VEHICLE],
         n_unowned,
     )
     return frames, summaries, judged
@@ -370,7 +282,7 @@ def _judgement(
     line: list[Observation],
     decision: str,
     cfg: ComponentConfig,
-    log_odds: Optional[float],
+    n_unseen: Optional[int],
 ) -> dict:
     """The track's row of track_confirmation.parquet."""
     dets = [o.det for o in line]
@@ -399,7 +311,7 @@ def _judgement(
             if cfg.confirmation.enabled
             else None
         ),
-        existence_log_odds=log_odds,
+        n_unseen_in_range=n_unseen,
         decision=decision,
     )
 
@@ -412,10 +324,9 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
             "proposal_generation", bag_id, chunk_id
         ),
     }
-    if cfg.existence.enabled:
-        inputs["lidar_preprocessing"] = made_from.run_of(
-            "lidar_preprocessing", bag_id, chunk_id
-        )
+    if cfg.false_vehicles.enabled:
+        for component in _JUDGED_ON:
+            inputs[component] = made_from.run_of(component, bag_id, chunk_id)
     return made_from.Recipe.of(cfg, inputs)
 
 
@@ -440,11 +351,12 @@ def _write_chunk_manifest(
             ),
             **(
                 {
-                    "manifest_lidar_preprocessing": (
-                        f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+                    f"manifest_{c}": (
+                        f"{root}/{common_manifest.component_manifest_name(c)}"
                     )
+                    for c in _JUDGED_ON
                 }
-                if cfg.existence.enabled
+                if cfg.false_vehicles.enabled
                 else {}
             ),
         },

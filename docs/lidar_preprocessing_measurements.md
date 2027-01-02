@@ -333,7 +333,8 @@ The car's `lidar_cc` changed from a VLP-32C to a Velodyne VLS-128 on
   (the profile's usable guard). Intensity 0–255 (p99 72).
 - **BEVFusion input**: one cloud is about the ten VLP-32C clouds the `.wato`
   profile accumulates (~180k points) under the engine's 300k budget, and two
-  (~353k) pass it, so `detection_3d.wato_vls128.yaml` feeds one.
+  (~353k) pass it, so `detection_3d.wato_vls128.yaml` feeds every 4th ring of
+  five.
 
 **Multi-frame verification needs CPD's voxel sampling** (2026-11-25, this
 recording with MapAnything poses; three frames of chunk 0000,
@@ -355,6 +356,9 @@ neighbours' returns): 100 hypotheses verified 27 alone, 26 pooled at 2 whole
 and at 5 sampled; at 1 and 2 frames sampling changed one verdict against
 pooling whole. On May 30 (8 frames of chunks 0002 and 0005, 136 hypotheses)
 sampling changes no verdict and takes 0.1–0.2 s a frame against 0.7–1.0 s.
+Times and pair lists are of the kernel of that day; the one since 2027-01-01
+stores no pairs (`docs/proposal_generation_measurements.md`, "Clustering without
+the pair list").
 
 **VLS-128 ground** (2026-11-25). The profile had the VLP-32C rig's
 Patchwork++ values, which are the car's `params.yaml` with a hardcoded
