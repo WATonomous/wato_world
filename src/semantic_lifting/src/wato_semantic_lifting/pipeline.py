@@ -85,7 +85,7 @@ from wato_semantic_lifting.projection import (
     project_and_clip,
 )
 from wato_semantic_lifting.stats import build_stats_row
-from wato_semantic_lifting.visibility import lidar_occluder, visible
+from wato_semantic_lifting.visibility import beam_step_px, lidar_occluder, visible
 from wato_semantic_lifting.voting import (
     Candidates,
     Frustum,
@@ -154,6 +154,13 @@ class _ChunkLifter:
                 "no ground_mask: lifting needs it (ground neither occludes nor "
                 "takes a label); lidar_preprocessing writes it with Patchwork++",
             )
+        try:
+            step_deg = world.azimuth_res_deg()
+        except ValueError as exc:
+            raise ArtifactFormatError(
+                local_path(sweep.world_path),
+                f"{exc}; lifting needs it for the width of its occlusion window",
+            ) from exc
         xyz = world.xyz
         # Ground can't occlude: it sits in front of an object's lower edge in the
         # image without hiding it. Nor can it take a label: a mask reaching past
@@ -175,9 +182,10 @@ class _ChunkLifter:
                 continue
             cam = self.calibration.camera(ref.cam_id)
             W, H = frame.size
+            model = cam.model_for_image((W, H))
             uv, d_cam, valid = project_and_clip(
                 xyz,
-                cam.model_for_image((W, H)),
+                model,
                 compute_cam_T_world(ref.world_T_ego, cam.ego_T_cam),
                 (W, H),
             )
@@ -208,7 +216,7 @@ class _ChunkLifter:
                 d_cam[idx],
                 not_ground[idx],
                 (W, H),
-                vis_cfg.lidar_cell_px,
+                beam_step_px(step_deg, model.K[0, 0]),
                 vis_cfg.lidar_neighborhood_cells,
             )[hit]
             idx, ui, vi = idx[hit], ui[hit], vi[hit]

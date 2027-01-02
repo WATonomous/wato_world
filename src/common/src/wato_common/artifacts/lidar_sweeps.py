@@ -122,6 +122,11 @@ def read_raw(lidar_path: str) -> RawSweep:
 # ---------------------------------------------------------------------------
 
 
+# Two returns of a ring closer than this are of one direction. Velodyne scanners
+# step 0.1 degrees or more, and number azimuths by 0.01.
+_ONE_DIRECTION_DEG = 0.05
+
+
 @dataclass(frozen=True)
 class WorldSweep:
     x: np.ndarray  # float64 (N,)
@@ -140,6 +145,28 @@ class WorldSweep:
     def xyz(self) -> np.ndarray:
         """(N, 3) float64."""
         return np.stack([self.x, self.y, self.z], axis=1).astype(np.float64, copy=False)
+
+    def azimuth_res_deg(self) -> float:
+        """The step between two neighbouring beams of one ring, measured on the
+        sweep; 0 when no ring has two returns. SensorModel.azimuth_res_deg is the
+        data sheet's. ValueError without `ring` or `origin`.
+
+        Where a beam came back empty its neighbours lie two or more steps apart,
+        so the step is the first quartile: right while over a quarter of the
+        neighbours are one step apart. Two returns in one direction (a beam's
+        first and last, or the azimuths the VLS-128's driver repeats, in sweeps
+        made before lidar_preprocessing corrected them) are no step."""
+        if not self.n_points:
+            return 0.0
+        if self.ring is None or self.origin is None:
+            raise ValueError("no ring or no origin, so no azimuth step")
+        by_ring = np.argsort(self.ring, kind="stable")  # firing order in a ring
+        azimuth = np.arctan2(self.y - self.origin[1], self.x - self.origin[0])
+        step = np.diff(np.degrees(azimuth)[by_ring])
+        step = np.abs((step + 180.0) % 360.0 - 180.0)
+        same_ring = np.diff(self.ring[by_ring].astype(np.int64)) == 0
+        step = step[same_ring & (step > _ONE_DIRECTION_DEG)]
+        return float(np.quantile(step, 0.25)) if step.size else 0.0
 
 
 def write_world(bag_id: str, chunk_id: str, sweep_id: int, sweep: WorldSweep) -> str:

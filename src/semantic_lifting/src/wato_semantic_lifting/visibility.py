@@ -19,7 +19,11 @@ Two sources of D, because neither works everywhere
   range but sparse, so the nearest non-ground return within a small window
   of cells around the point's pixel, with a tolerance that grows with range
   (the window's footprint, and a surface's depth change across it, scale
-  with d).
+  with d). A cell is as wide as the scanner's azimuth step in the image
+  (`beam_step_px`). Narrower, and a point behind a near surface could fall
+  between two of its returns. Wider, and the surface would hide what stands
+  beside it: at 8 px the VLS-128, whose step is 3.6 px on the WATO rig, lost a
+  third of the returns on cars at 45 to 60 m.
 
 A point must pass both.
 """
@@ -52,18 +56,24 @@ def depth_map_visible(
     return d_cam <= occluder_m + tolerance_m
 
 
+def beam_step_px(azimuth_res_deg: float, focal_px: float) -> float:
+    """How far apart two neighbouring beams of one ring land in the image, at
+    least a pixel. azimuth_res_deg: WorldSweep's."""
+    return max(1.0, float(np.radians(azimuth_res_deg)) * focal_px)
+
+
 def lidar_occluder(
     ui: np.ndarray,
     vi: np.ndarray,
     d_cam: np.ndarray,
     can_occlude: np.ndarray,
     size: tuple[int, int],
-    cell_px: int,
+    cell_px: float,
     neighborhood_cells: int,
 ) -> np.ndarray:
     """(N,) float32: per projected point, the nearest LiDAR return among the
     occluding points in the (2·neighborhood_cells+1)² cells of cell_px pixels
-    around it (+inf when there is none).
+    around it (+inf when there is none). cell_px may be a fraction (beam_step_px).
 
     Args:
         ui, vi: (N,) pixel column / row of every projected point of the sweep.
@@ -73,8 +83,9 @@ def lidar_occluder(
         size: (W, H) of the image.
     """
     W, H = size
-    gw, gh = -(-W // cell_px), -(-H // cell_px)
-    cell = (vi // cell_px) * gw + (ui // cell_px)
+    # One row and column over where the size is a multiple: empty.
+    gw, gh = int(W / cell_px) + 1, int(H / cell_px) + 1
+    cell = (vi / cell_px).astype(np.int64) * gw + (ui / cell_px).astype(np.int64)
     zbuf = np.full(gh * gw, np.inf, dtype=np.float32)
     np.minimum.at(zbuf, cell[can_occlude], d_cam[can_occlude].astype(np.float32))
     pooled = minimum_filter(

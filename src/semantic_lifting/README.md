@@ -90,9 +90,12 @@ one-vote-per-camera view.
 **Visibility.** A point must have nothing nearer around its pixel, from two
 sources: perception_2d's depth map, whose surfaces only count up to
 `depth_map_max_range_m` (10 m) because its per-frame fit is off by metres
-beyond ~15 m; and the sweep's own non-ground LiDAR returns, z-buffered in
-8 px cells, which are exact at any range but sparse. On the WATO rig this
-labels 77% of in-mask points instead of 57%, mostly cars at 20–50 m.
+beyond ~15 m; and the sweep's own non-ground LiDAR returns, which are exact at
+any range but sparse, z-buffered in cells as wide as the scanner's azimuth step
+in the image (7 px for the WATO rig's VLP-32C, 3.6 px for its VLS-128). The step
+is measured on each sweep (`WorldSweep.azimuth_res_deg`), so it isn't a setting.
+On the WATO rig the two together label 77% of in-mask points instead of 57%,
+mostly cars at 20–50 m.
 
 ## Run
 
@@ -260,7 +263,7 @@ are also rejected by the labels reader.
 ## Config
 
 `config/semantic_lifting.yaml`: `visibility.*` (Eq. 1 τ, the depth-map patch
-and its trusted range, the LiDAR occluder's cells and range tolerance — each
+and its trusted range, the LiDAR occluder's window and range tolerance — each
 commented with its measurement), `instances.*` (the merge thresholds above).
 The sweep ↔ camera window is ingest's
 `max_cam_offset_ms`.
@@ -271,5 +274,5 @@ The sweep ↔ camera window is ingest's
   where it was when the LiDAR hit it, up to ~1 m from where the camera saw it.
   Measured and deferred (`docs/semantic_lifting_measurements.md`).
 - A sweep's world NPZ must carry `ground_mask` (ground never occludes and is
-  never labeled); a sweep
-  without one stops the run.
+  never labeled) and `ring` (the azimuth step is measured along the rings); a
+  sweep without one stops the run.
