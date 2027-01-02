@@ -25,7 +25,7 @@ label_refinement:
       bicycle: 50.0
       motorcycle: 50.0
     centred_classes: [pedestrian]  # grow about the observed centre, not from the near corner
-    heading_min_speed_mps: 0.5   # frames this fast give the whole track its heading
+    heading_min_speed_mps: 0.5   # frames this fast give a track its heading, or a vehicle with detector boxes its front
     heading_speed_z: 3.0         # ...and this many standard errors of it (jitter isn't motion)
     smooth_window_s: 1.0
 

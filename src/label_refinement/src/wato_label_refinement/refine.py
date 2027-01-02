@@ -13,10 +13,11 @@ its densest frames (far frames see one face, so their boxes are small; LISO,
 OYSTER). Each frame's box is placed on the observed box's corner nearest the
 ego and extends away from it (OYSTER, CPD): the near face is where the points
 are. An axis the observed box already spans at full size keeps its observed
-centre. Heading is one model per track: a track that moves fast enough at
-some frames (VESPA) takes its heading, and its front, from its velocity there,
-and its other frames hold or interpolate that heading (track_heading); only a
-track that never does takes its boxes' own heading. Centres are smoothed by a
+centre. Heading is one model per track: a vehicle's detector boxes' modulo pi
+(detected_heading), else its velocity's where it moves fast enough (VESPA;
+track_heading), else its boxes' own. A vehicle's front is the end it covers more way
+towards (way_along); people who stand, and vehicles that hardly move, take the
+detector's word (facing_while_standing, front_vote). Centres are smoothed by a
 local linear fit (Offline-Poly's sliding window). Moving points are not
 stacked: 3DAL found aligning a mover's points by its noisy boxes hurt. A box's
 bottom is the ground's height where a ground return was measured under it, else
@@ -42,7 +43,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from wato_common.artifacts.ground import GroundGrid
-from wato_common.geometry.objects import largest_group, to_ground
+from wato_common.geometry.objects import CLASS_GROUP, largest_group, to_ground
 from wato_common.schemas import Box3D
 from wato_common.tracking import bev_corners, fit_bev_box, wrap_heading_half_pi
 from wato_label_refinement.config import MovingConfig, ParkedConfig
@@ -54,6 +55,7 @@ class Refined:
     heading_directed: list[bool]
     residual_smoothness: Optional[float]
     velocity: np.ndarray  # (N, 2) m/s of the smoothed path, input order
+    moves: np.ndarray  # (N,) bool, the frames its velocity gives a heading at
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,98 @@ def track_heading(t_s: np.ndarray, vel: np.ndarray, moving: np.ndarray) -> np.nd
     return np.arctan2(np.sin(filled), np.cos(filled))
 
 
+def detected_heading(
+    t_s: np.ndarray, detected: np.ndarray, window_s: float
+) -> np.ndarray:
+    """(N,) a vehicle's heading at each time of t_s (ascending) from its detector
+    boxes, continuous along the track and known modulo pi.
+
+    At each box the mean of the headings within window_s / 2, weighted by their
+    scores and taken on doubled angles, as a detector mixes up a vehicle's ends.
+    Linear in time between boxes, held past the ends. detected: (N, 2) heading and
+    score, NaN without a box; at least one has one.
+
+    The velocity isn't asked: the centres of a vehicle that stands drift with the
+    faces seen, in any direction, and a heading that follows them turns round on
+    the spot."""
+    has = np.isfinite(detected[:, 0])
+    twice = 2 * detected[has, 0]
+    axis = detected[has, 1, None] * np.column_stack([np.cos(twice), np.sin(twice)])
+    at = t_s[has]
+    mean = (np.abs(at[:, None] - at) <= window_s / 2) @ axis
+    heading = np.unwrap(np.arctan2(mean[:, 1], mean[:, 0])) / 2
+    filled = np.interp(t_s, at, heading)
+    return np.arctan2(np.sin(filled), np.cos(filled))
+
+
+def way_along(xy: np.ndarray, heading: np.ndarray) -> float:
+    """How far a path (N, 2) goes the way its headings (N,) point, less how far it
+    goes the other way. Standing adds nothing to it however long it lasts, where a
+    count of frames is decided by the drift of the many that stand."""
+    front = np.column_stack([np.cos(heading), np.sin(heading)])
+    return float(np.sum(np.diff(xy, axis=0) * (front[:-1] + front[1:]) / 2))
+
+
+def facing_while_standing(
+    t_s: np.ndarray,
+    walked: Optional[np.ndarray],
+    moving: np.ndarray,
+    detected: np.ndarray,
+    window_s: float,
+) -> np.ndarray:
+    """(N,) a person's directed heading at each time of t_s (ascending).
+
+    Where they walk (`moving`), the way they go: track_heading's `walked` (None
+    for someone who never does). Elsewhere the detector's: the circular mean of
+    its boxes' headings within window_s / 2, weighted by their scores, and linear
+    in time where the window holds none. Within window_s / 2 of a walking frame
+    the one turns into the other. detected: (N, 2) heading and score of each
+    frame's detector box, NaN without one; at least one has one."""
+    has = np.isfinite(detected[:, 0])
+    way = detected[has, 1, None] * np.column_stack(
+        [np.cos(detected[has, 0]), np.sin(detected[has, 0])]
+    )
+    near = np.abs(t_s[:, None] - t_s[has]) <= window_s / 2
+    mean = near @ way
+    mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-9)
+    known = near.any(1)
+    mean = np.column_stack(
+        [np.interp(t_s, t_s[known], mean[known, k]) for k in range(2)]
+    )
+    if walked is None:
+        return np.arctan2(mean[:, 1], mean[:, 0])
+    since = np.abs(t_s[:, None] - t_s[moving]).min(1)
+    walks = np.clip(1 - since / (window_s / 2), 0, 1)[:, None]
+    both = walks * np.column_stack([np.cos(walked), np.sin(walked)])
+    both += (1 - walks) * mean
+    return np.where(moving, walked, np.arctan2(both[:, 1], both[:, 0]))
+
+
+def knows_people(walks: list[tuple[np.ndarray, np.ndarray]]) -> tuple[float, int]:
+    """(the share of walking people's detector boxes that point within 45 degrees of
+    the way they walk, how many boxes). walks: each person's (headings they walk
+    with (K,), detector's (K,)) at the frames they walk and have a box; the share is
+    0 without any. Someone who walks shows which way they face, so this is the one
+    thing a recording says about the detector's word on those who stand."""
+    off = [np.cos(way - seen) for way, seen in walks]
+    off = np.concatenate([np.zeros(0), *off])
+    share = float(np.mean(off >= math.cos(math.pi / 4))) if off.size else 0.0
+    return share, off.size
+
+
+def front_vote(boxes: list[Box3D], detected: np.ndarray) -> float:
+    """Which end of a track's boxes its detector boxes call the front, -1 to 1:
+    the mean of cos(detector heading - box heading) weighted by score. 1 is the
+    end the boxes point to, -1 the other, 0 undecided or no detector box.
+    detected: (N, 2) heading and score, NaN without a box."""
+    has = np.isfinite(detected).all(axis=1)
+    weight = detected[has, 1].sum()
+    if weight <= 0:
+        return 0.0
+    off = detected[has, 0] - np.array([b.heading for b in boxes])[has]
+    return float(np.cos(off) @ detected[has, 1] / weight)
+
+
 def _undirected_mean(headings: np.ndarray) -> float:
     """Mean of headings defined mod pi (averaged as doubled angles)."""
     return wrap_heading_half_pi(
@@ -232,6 +326,7 @@ def refine_moving(
     cfg: MovingConfig,
     cls: Optional[str] = None,
     trusted: Optional[np.ndarray] = None,
+    detected: Optional[np.ndarray] = None,
 ) -> Refined:
     """Boxes for a moving (or unknown) track, one per frame in input order.
 
@@ -246,7 +341,9 @@ def refine_moving(
     before the first or after the last keeps its own anchored centre,
     smoothed as before, with the track's size and the heading held. SLF
     (slf.py) starts from these boxes and, where accepted, replaces them with
-    its own evaluated poses.
+    its own evaluated poses. detected: (N, 2) the heading and score of each
+    frame's detector box, NaN without one: a vehicle's heading modulo pi, from
+    the trusted frames.
     """
     n = len(boxes)
     order = np.argsort(t_ns, kind="stable")
@@ -289,7 +386,19 @@ def refine_moving(
     # flipped their front at every switch. track_heading fills every frame
     # that isn't a moving one, untrusted frames included.
     directed = bool(moving.any())
-    heading = track_heading(t, vel, moving) if directed else np.full(n, still_heading)
+    vehicle = CLASS_GROUP.get(cls) == "vehicle"
+    seen = np.full((n, 2), np.nan)  # a vehicle's trusted detector boxes
+    if vehicle and detected is not None:
+        seen[good] = detected[order][good]
+    if np.isfinite(seen).any():
+        # One that never moves never turns: all its boxes' mean.
+        heading = detected_heading(t, seen, cfg.smooth_window_s if directed else np.inf)
+    elif directed:
+        heading = track_heading(t, vel, moving)
+    else:
+        heading = np.full(n, still_heading)
+    if directed and vehicle and way_along(measured[good], heading[good]) < 0:
+        heading = np.arctan2(-np.sin(heading), -np.cos(heading))
 
     centred = cls in cfg.centred_classes
     anchored = np.array(
@@ -337,9 +446,12 @@ def refine_moving(
         out[i] = replace(placed[j], cz=float(bottoms[j]) + height / 2)
     velocity = np.zeros((n, 2))
     velocity[order] = vel
+    moves = np.zeros(n, bool)
+    moves[order] = moving
     return Refined(
         boxes=out,
         heading_directed=[directed] * n,
         residual_smoothness=residual,
         velocity=velocity,
+        moves=moves,
     )

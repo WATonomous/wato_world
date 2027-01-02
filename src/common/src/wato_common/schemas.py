@@ -1043,7 +1043,11 @@ class RefinedTrackRow(BaseModel):
     Every row of a track shares one size (w, l, h). A parked track has one box
     on every frame; a moving one a pose per instant (an instant's rows from
     both chunks of a shared span get the same box). heading_directed marks a
-    heading taken from the track's motion (its front is known); otherwise
+    heading whose front is known: taken from the track's motion, or from the
+    detector for a pedestrian where they don't walk (on a recording where it is
+    right about those who do) and for a vehicle or
+    two-wheeler that gave none by moving, if its detector boxes agree on one
+    end; otherwise
     heading is undirected (mod pi), as proposed. size_source says where the
     size came from: "aggregate" (fit to the parked track's points over every
     frame), "percentile" (a high percentile of its densest frames' boxes),

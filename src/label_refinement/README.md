@@ -62,20 +62,28 @@ with no confident frame (confirmation off) uses every frame.
   - One size: the 90th percentile of l, w, h over its denser half of frames
     (far frames see one face, so their boxes are small); the median for
     pedestrians, bicycles and motorcycles, whose high percentile is bleed.
-  - One heading model per track. A frame where the track moves ≥ 0.5 m/s,
-    and that speed is ≥ 3 standard errors of a local linear fit's velocity
-    over 1 s, gives the heading from that velocity. The second test rejects a
-    parked car's jitter: as its visible faces change, its box centre moves
-    back and forth faster than 0.5 m/s, giving headings tens of degrees off.
-    A velocity heading obtuse to the previous one is turned by π (3DAL's
-    rule), and the front is the one most of those frames travel towards
-    (LabelFormer's majority vote), so a reversal keeps it. The track's other
-    frames take the heading interpolated in time between their moving
-    neighbours, held before the first and after the last (a vehicle turns
-    only while it moves), and the whole track is `heading_directed`. A track
-    with no such frame takes the mean of its denser frames' headings, mod π,
-    on every frame. Switching frame by frame between the two turned boxes by
-    tens of degrees and flipped their front at every switch.
+  - One heading model per track. A vehicle with detector boxes takes its
+    confident frames' boxes' heading, mod π: their mean over 1 s weighted by
+    their scores, linear in time where there is none (`refine.detected_heading`).
+    Any other track takes its velocity's where it moves ≥ 0.5 m/s and ≥ 3 standard
+    errors of it (a parked car's centre jitters faster than 0.5 m/s), a reversal
+    keeping the front (3DAL's rule), and its other frames interpolate or hold that
+    (`refine.track_heading`). A track with no such frame takes the mean of its denser
+    frames' headings, mod π, on every frame.
+  - A pedestrian's box has no long side, so where they don't walk they get the
+    detector's direction (`refine.facing_while_standing`), on a recording where at
+    least 80 % of walking people's detector boxes point within 45° of the way they
+    walk (`pipeline.with_facing`; the log says the share). Elsewhere a person who
+    stands isn't `heading_directed`, so `annotate` asks
+    ([measurements](../../docs/label_refinement_measurements.md), "The direction
+    of people who stand").
+  - The front of a vehicle with a moving frame is the end it covers more way
+    towards, along its heading (`refine.way_along`;
+    [measurements](../../docs/label_refinement_measurements.md), "Headings of
+    vehicles that stop"). A vehicle that covers less than its own length, and any
+    vehicle or two-wheeler without a front, gets the one its detector boxes agree
+    on, last of all, after the estimate and SLF (`pipeline.with_front`). Without a
+    clear vote it stays as it was, and `annotate` asks for a missing front.
   - Each frame's box is placed on the observed box's corner nearest the ego
     and extends away from it (OYSTER, CPD); along an axis the observed box
     already spans at full size, its centre is kept. A pedestrian's box keeps
