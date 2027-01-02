@@ -236,6 +236,14 @@ class FalseVehiclesConfig(BaseModel):
     min_shared_fraction: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+class RidersConfig(BaseModel):
+    """A person and the two-wheeler they ride become one track (riders.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+
+
 class StitchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -266,6 +274,7 @@ class ComponentConfig(BaseModel):
     gaps: GapsConfig = Field(default_factory=GapsConfig)
     false_vehicles: FalseVehiclesConfig = Field(default_factory=FalseVehiclesConfig)
     stitch: StitchConfig = Field(default_factory=StitchConfig)
+    riders: RidersConfig = Field(default_factory=RidersConfig)
 
 
 def load_config(path: str) -> ComponentConfig:

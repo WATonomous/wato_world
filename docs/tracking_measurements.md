@@ -462,3 +462,69 @@ fronts.
   Used on every vehicle track instead, in place of confirmation's count, it
   halved chunk 0005's unmatched boxes and lost 7 or 8 labelled cars half hidden
   behind others: few beams reach them, which is also what a hedge looks like.
+
+## Riders (2027-01-01)
+
+A person and the bicycle or motorcycle they ride become one track (README,
+"Riders"). The whole basis is seven riders: three on nuScenes, four on July 7.
+The marks were written down before the first run.
+
+| | mark | result |
+|---|---|---|
+| July 7 | four cyclists, one bicycle track each, no second track beside them | met |
+| nuScenes | at least 14 of 27 labelled two-wheelers that were called pedestrian get the right class, none of the 87 right ones is lost | **missed: 12**, none lost |
+| people | nobody who is right today becomes a cyclist | met; on July 7 one who pushes, then rides (below) |
+| length error of the matched two-wheelers, nuScenes | goes down | **missed** by the first version: 0.452 → 0.454 m |
+| every other class | its rows don't change | met on all six recordings |
+
+nuScenes counts labelled instants (2 Hz) over scenes 0061, 0553, 1077 and 1100;
+114 labelled two-wheelers have a box of a person or two-wheeler within 2 m, one
+to one. By object, of the 27: the cyclist of 0553 4 of 4; the two scooters of
+1100 8 of 8 and 0 of 6; a bicycle standing among people in 0061 0 of 9, which
+the rule isn't meant to reach (it doesn't move, and no camera mask shows a
+bicycle there). The 8 hang on one motorcycle mask 0.9 s long.
+
+- **The scooter that stays two:** its own two-wheeler track is cut by a gap of
+  1.9 s, and beside either piece the person moves no further than their own size.
+  Over both pieces they move 8.7 m together. No border was loosened for it.
+- **The size was changed after the first result.** The first version gave a
+  joined box at least its class's mean size. 1100's scooter then got 2.11 m; it is
+  labelled 1.28 m, and its own two-wheeler rows measure 1.83 m. Its finished box
+  overlapped the label less than before. Now a box takes the size measured on the
+  two-wheeler itself. The track boxes' length error falls to 0.422 m (change
+  −0.029 m, −0.101 to 0.000 when whole objects are redrawn): two objects.
+- **Where a length comes from.** The class mean is never used directly. 434 of
+  the 1,051 rows saw only the person and take the median of the two-wheeler's.
+  Of the 617 rows with a two-wheeler, 291 are a bicycle's that
+  proposal_generation had already extended to the mean, 1.70 m.
+
+Finished boxes (label_refinement), before → after, 55 labelled instants of 4
+objects in 0553 and 1100, ranges from redrawing whole objects:
+
+| | before | after | change |
+|---|---:|---:|---|
+| length error | 0.398 m | 0.332 m | −0.066 (−0.186 to 0.000) |
+| width error | 0.240 m | 0.213 m | −0.027 (−0.071 to 0.000) |
+| heading error, modulo 180° | 4.4° | 3.8° | −0.6 (−1.5 to 0.0) |
+| too short by more than 0.3 m | 18 | 6 | |
+| too long by more than 0.3 m | 11 | 20 | |
+
+The cyclist of 0553 overlaps its label better (0.45 → 0.56, 13 instants). The
+scooter of 1100 is one object of 13 instants (0.44 → 0.47, 0.55 m too long where
+it was 0.55 m too short), which says nothing in general. July's four finish
+1.95, 1.90, 1.70 and 1.70 m long; no independent length is known there. Each
+finished box holds at least as large a share of the person's and of the
+two-wheeler's own returns as the two boxes before did, and no other track's
+finished box changes in those scenes and clips.
+
+- **Pushing looks like riding.** One of July's four pushes the bicycle for about
+  the first half of the track, then gets on. It counts as a cyclist throughout,
+  since the verdict is the whole track's. Person and bicycle lie 0.13 m apart
+  sideways while it is pushed, and up to 0.12 m for somebody who rides. So
+  someone who only ever pushes would become a cyclist too; no recording has one,
+  so that is untested.
+- **Without a two-wheeler's track nothing is joined.** The detector alone isn't
+  believed: it also calls someone on a bench and someone with a pushchair a
+  bicycle.
+- **A mobility scooter** on July 7 stays a person and a motorcycle: they are seen
+  together over only 1.3 m.

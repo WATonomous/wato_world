@@ -922,7 +922,9 @@ class TrackRow(DetectorColumns):
     marks the row of the chunk that labels it, the chunk on its side of the
     shared span's midpoint (wato_common.chunk_spans), so a track has at most
     one owned row per instant. The box is the proposal's, as measured;
-    label_refinement refines it. cls is the track's class (TrackSummaryRow),
+    label_refinement refines it. A rider and their two-wheeler are one track:
+    its box is around both and its masklets are both's, while proposal_id names
+    one of the two proposals (wato_tracking/riders.py). cls is the track's class (TrackSummaryRow),
     on every row. confident: LiDAR evidence backs this frame's box (a lidar_mos member, a LiDAR-verified
     lifted member, a detector-only box scored to start a track, or a detector
     box no fused row holds scored association.min_left_over_score); a lift
