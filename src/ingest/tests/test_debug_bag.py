@@ -1,6 +1,7 @@
 """debug-bag: proposals, tracks and refined labels as ego-frame MarkerArrays
 merged into the source bag."""
 
+import dataclasses
 import math
 import shutil
 import subprocess
@@ -165,6 +166,19 @@ def test_refined_labels_draw_an_arrow_only_for_a_directed_heading():
     )
     assert a.layer == debug_bag.REFINED and a.text == "0000-1 car 0.70\nmoving slf"
     assert a.directed and not b.directed
+
+
+def test_a_refined_box_outside_the_detectors_range_is_faint():
+    within, far, unknown = debug_bag.refined_items(
+        [
+            dataclasses.replace(_refined("0000-1", 0, 0), within_detector_range=w)
+            for w in (True, False, None)
+        ]
+    )
+    assert far.alpha < within.alpha == unknown.alpha == debug_bag.BOX_ALPHA
+    assert far.text == within.text + " far" and unknown.text == within.text
+    drawn = debug_bag.ego_box(far, np.eye(4))
+    assert drawn.rgba == (*debug_bag.CLASS_RGB["car"], far.alpha)
 
 
 def _gt(instance_id, t_ms, cls="car", region=False, **kw):

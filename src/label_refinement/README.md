@@ -270,7 +270,8 @@ unless `--force`; labels made with other settings or inputs stop the run
 ("Reusing outputs" in the root README). Each chunk gets `manifest_label_refinement.json`.
 `eval_refined.py` scores the owned refined boxes and the track boxes they came
 from against `gt_boxes.parquet`, side by side, each labelled instant once, in
-the chunk that owns it. It also writes both sources' symptom profile
+the chunk that owns it, also apart for boxes within and beyond the 3D
+detector's range (`by_detector_range`). It also writes both sources' symptom profile
 (`wato_common.eval.symptoms`, `GLOSSARY.md`) under `symptoms`: heading modulo
 360° and flips, false positives as TIDE's Dupe / Loc / Bkg, jitter against the
 ground truth, overlapping boxes beside the ground truth's own rate, identity
@@ -285,6 +286,8 @@ Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
 for the estimate ingest's raw sweeps, whose returns' times the world sweeps don't
 keep (`wato_common.sweep_times`),
+for `within_detector_range` detection_3d's frames
+(`wato_common.artifacts.detections_3d`),
 for the parked pool semantic_lifting's `lifted_instances.parquet` and
 `lifted_candidates` (`wato_common.artifacts.lifted_labels` /
 `lifted_candidates`), and
@@ -299,6 +302,13 @@ Writes bag-level `refined_labels.parquet` through
 tracks.parquet row, with `owned` carried from it; the two rows of an instant
 both chunks saw get the same box. `size_source` is `aggregate` (parked, from
 its points), `percentile`, `estimate` or `slf`.
+
+**Train only on rows with `within_detector_range` true.** Beyond the range of
+the 3D detector (`detections_3d.RANGE_MIN` / `RANGE_MAX`) nothing checks a box
+but the camera and a few returns. Each row says whether its box's centre lay
+within that range in its frame, height included; null means unknown:
+detection_3d didn't run there, or the file is older than the column. Farther
+boxes stay in the file.
 
 Configuration: `config/label_refinement.yaml` and `.wato.yaml` (the canonical
 LiDAR only; a test fails on any other drift); every field is documented in

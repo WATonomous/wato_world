@@ -160,6 +160,7 @@ def tally_frame(
     by_class: Optional[dict[str, Tally]] = None,
     gt_groups: Optional[Sequence[Optional[str]]] = None,
     by_group: Optional[dict[str, Tally]] = None,
+    pred_groups: Optional[Sequence[str]] = None,
 ) -> None:
     """Add one instant to per-band tallies (key "all" plus each range band).
 
@@ -168,12 +169,16 @@ def tally_frame(
     ground-truth class (n_gt, hits and the errors on them; false positives
     have no ground-truth class, so its precision is meaningless).
     by_group is the same per gt_groups[j], a label per ground-truth box
-    (None: in no group), e.g. its class and motion state.
+    (None: in no group), e.g. its class and motion state. With pred_groups, a
+    label per prediction, by_group also counts the predictions and the false
+    positives, as the bands do.
     """
     if (gt_groups is None) != (by_group is None):
         raise ValueError("gt_groups and by_group go together")
     if gt_groups is not None and len(gt_groups) != len(gts):
         raise ValueError(f"{len(gt_groups)} gt_groups for {len(gts)} gts")
+    if pred_groups is not None and (by_group is None or len(pred_groups) != len(preds)):
+        raise ValueError("pred_groups needs by_group and a label per prediction")
     m = match_frame(preds, gts, max_dist_m)
 
     def at(key: str) -> Tally:
@@ -192,9 +197,13 @@ def tally_frame(
             continue
         for key in ("all", band_of(preds[i].range_m)):
             at(key).n_pred += 1
+        if pred_groups is not None:
+            by_group.setdefault(pred_groups[i], Tally()).n_pred += 1
     for i in m.false_positives:
         for key in ("all", band_of(preds[i].range_m)):
             at(key).false_positives += 1
+        if pred_groups is not None:
+            by_group.setdefault(pred_groups[i], Tally()).false_positives += 1
     for i, j in m.pairs:
         p, g = preds[i], gts[j]
         targets = [at("all"), at(band_of(g.range_m))]

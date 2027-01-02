@@ -1051,6 +1051,9 @@ class RefinedTrackRow(BaseModel):
     either where it passed SLF's gates). confidence is an uncalibrated ranking
     until labels calibrate it. owned is tracks.parquet's. The residual
     columns are null unless the step that measures them ran.
+
+    Train only on rows with within_detector_range true: past the detector's
+    range nothing checks a box but the camera and a few returns.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1081,6 +1084,11 @@ class RefinedTrackRow(BaseModel):
     # RMS distance [m] between the anchored and the smoothed centres
     # (size_source "percentile").
     residual_smoothness: Optional[float] = None
+    # Whether the box's centre lay in the box around the car the 3D detector
+    # sees in that frame, height included (detections_3d.RANGE_MIN/MAX). None,
+    # unknown: the detector didn't run there, or the file is older than this
+    # column.
+    within_detector_range: Optional[bool] = None
 
 
 REFINED_TRACK_SCHEMA = pa.schema(
@@ -1106,6 +1114,7 @@ REFINED_TRACK_SCHEMA = pa.schema(
         pa.field("residual_silhouette", pa.float64()),
         pa.field("residual_lidar_fit", pa.float64()),
         pa.field("residual_smoothness", pa.float64()),
+        pa.field("within_detector_range", pa.bool_()),
     ]
 )
 

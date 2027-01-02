@@ -95,6 +95,27 @@ def test_tally_reports_yaw_error_and_gt_groups():
         tally_frame({}, preds, gts, 1.0, gt_groups=["a", "b"])
 
 
+def test_a_false_positive_counts_in_its_own_group_a_hit_in_the_ground_truths():
+    groups: dict[str, Tally] = {}
+    gts = [Scored(_box(53, 0), cls="car"), Scored(_box(80, 0), cls="car")]
+    preds = [Scored(_box(54.5, 0)), Scored(_box(0, 0)), Scored(_box(60, 9))]
+    tally_frame(
+        {},
+        preds,
+        gts,
+        max_dist_m=2.0,
+        gt_groups=["within", "beyond"],
+        by_group=groups,
+        pred_groups=["beyond", "within", "beyond"],
+    )
+    within, beyond = groups["within"], groups["beyond"]
+    assert (within.n_gt, within.hits, within.false_positives) == (1, 1, 1)
+    assert (beyond.n_gt, beyond.hits, beyond.false_positives) == (1, 0, 1)
+    assert (within.n_pred, beyond.n_pred) == (1, 2)
+    with pytest.raises(ValueError, match="pred_groups"):
+        tally_frame({}, preds, gts, 2.0, pred_groups=["within"] * 3)
+
+
 def test_prediction_inside_an_ignore_region_is_ignored_not_scored():
     region = Box3D(cx=20, cy=0, cz=1, w=10, l=10, h=3, heading=0.5)
     gts = [Scored(region, region=True), Scored(_box(0, 0), cls="car")]

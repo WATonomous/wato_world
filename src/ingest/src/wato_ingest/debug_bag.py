@@ -12,7 +12,8 @@ it came from. One visualization_msgs/MarkerArray topic per layer that exists:
                                        changes colour
   /wato_world/refined_labels           label_refinement's boxes, coloured by
                                        class, with an arrow where the heading
-                                       has a front
+                                       has a front; fainter and marked "far"
+                                       outside the 3D detector's range
   /wato_world/gt_boxes/<source>        imported ground truth (gt_boxes), one
                                        topic per source (annotator, ...);
                                        coloured by class, ignore regions
@@ -121,6 +122,7 @@ COMPRESSED_IMAGE = "sensor_msgs/msg/CompressedImage"
 JPEG_FORMAT = "rgb8; jpeg compressed bgr8"  # image_transport's, as WATO records
 NAMESPACES = ("boxes", "labels", "headings")
 BOX_ALPHA = 0.35
+FAR_ALPHA = 0.1  # a refined box outside the 3D detector's range: not for training
 LABEL_RGBA = (1.0, 1.0, 1.0, 0.8)
 LABEL_HEIGHT_M = 0.4
 ARROW_BEYOND_M = 1.0  # a heading arrow reaches this far past the box's front
@@ -157,6 +159,7 @@ class Drawn:
     rgb: tuple[float, float, float]
     directed: bool = False  # heading has a front: draw an arrow
     key: str = ""  # orders a frame's boxes, so marker ids are stable
+    alpha: float = BOX_ALPHA
 
 
 @dataclass(frozen=True)
@@ -222,7 +225,7 @@ def ego_box(d: Drawn, ego_T_world: np.ndarray) -> EgoBox:
         centre=(float(c[0]), float(c[1]), float(c[2])),
         quat_xyzw=(float(q[0]), float(q[1]), float(q[2]), float(q[3])),
         size=(b.l, b.w, b.h),
-        rgba=(*d.rgb, BOX_ALPHA),
+        rgba=(*d.rgb, d.alpha),
         text=d.text,
         directed=d.directed,
     )
@@ -296,8 +299,10 @@ def refined_items(rows: list[RefinedBox]) -> list[Drawn]:
             text=(
                 f"{r.track_id} {r.cls or '?'} {r.confidence:.2f}\n"
                 f"{r.motion_state} {r.size_source}"
+                + (" far" if r.within_detector_range is False else "")
             ),
             rgb=class_rgb(r.cls),
+            alpha=FAR_ALPHA if r.within_detector_range is False else BOX_ALPHA,
             directed=r.heading_directed,
             key=r.track_id,
         )
