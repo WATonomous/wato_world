@@ -18,15 +18,16 @@ from wato_common.artifact_store import (
     lidar_proc_index_path,
     lidar_world_path,
     local_path,
+    poses_path,
     static_map_path,
 )
 from wato_common.io.parquet_io import write_table
-from wato_common.schemas import PROCESSED_SWEEPS_SCHEMA
+from wato_common.schemas import POSES_SCHEMA, PROCESSED_SWEEPS_SCHEMA
 from wato_common.artifacts import ArtifactFormatError
 from wato_common.artifacts import ground as ground_artifact
 from wato_lidar_preprocessing.config import ComponentConfig, PatchworkParams
 from wato_lidar_preprocessing.ground import _build_height_grid, process_chunk
-from wato_lidar_preprocessing.ground._core import _on_the_road
+from wato_lidar_preprocessing.ground._core import _on_the_road, _one_per_cell
 
 
 def test_flat_plane_height_grid():
@@ -182,6 +183,29 @@ def _write_proc_index(bag_id: str, chunk_id: str, sweep_ids: list[int]):
             }
         )
     write_table(rows, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(bag_id, chunk_id))
+    _write_poses(bag_id, chunk_id, [0.0, 0.01])
+
+
+def _write_poses(bag_id: str, chunk_id: str, heights: list[float]):
+    rows = [
+        {
+            "bag_id": bag_id,
+            "chunk_id": chunk_id,
+            "timestamp_ns": i * 100_000_000,
+            "x": float(i),
+            "y": 0.0,
+            "z": z,
+            "qx": 0.0,
+            "qy": 0.0,
+            "qz": 0.0,
+            "qw": 1.0,
+            "world_T_ego_flat": np.eye(4).flatten().tolist(),
+            "source": "odom",
+            "valid": True,
+        }
+        for i, z in enumerate(heights)
+    ]
+    write_table(rows, POSES_SCHEMA, poses_path(bag_id, chunk_id))
 
 
 def test_aggregates_per_sweep_ground_masks(tmp_env):
@@ -496,13 +520,22 @@ def test_deskew_estimates_ground_in_sensor_frame(tmp_env):
 
     result = process_chunk(cfg, bag_id, chunk_id)
     assert result.status == "ok"
-    # Ground past Patchwork++'s first zone (12.125 m here) stays out of the grid.
+    # Ground past Patchwork++'s first zone (12.125 m here) stays out of the grid,
+    # and is the road around it, out to the corners of the plane.
     r = np.hypot(
         world_xyz[:, 0] - world["origin"][0], world_xyz[:, 1] - world["origin"][1]
     )
     near = r < cfg.patchwork.inner_zone_m
     assert result.n_ground == int((world["ground_mask"] & near).sum()) > 500
     assert result.n_beyond_inner_zone == int((world["ground_mask"] & ~near).sum())
+    # One pose alone has no height to go by.
+    assert result.n_far_road_cells == 0
+    _write_poses(bag_id, chunk_id, [0.0, 0.01])
+    result = process_chunk(cfg, bag_id, chunk_id)
+    far = ground_artifact.read(bag_id, chunk_id, with_measured=True).far_road
+    assert result.n_far_road_cells == len(far) > 300
+    np.testing.assert_allclose(far[:, 2], -1.8, atol=0.15)
+    assert np.hypot(far[:, 0], far[:, 1]).max() > 20
 
 
 def _road(cx: float, cy: float, half: float, step: float = 0.2) -> np.ndarray:
@@ -517,19 +550,29 @@ def test_patchwork_inner_zone_is_its_first_zone_boundary():
     assert PatchworkParams(min_range=2.7, max_range=80.0).inner_zone_m == 12.3625
 
 
-def test_ground_seen_only_from_beyond_the_inner_zone_is_left_out(tmp_env):
+def _rect(cx: float, cy: float, length: float, width: float) -> np.ndarray:
+    return np.array([cx, cy]) + 0.5 * np.array(
+        [[-length, -width], [length, -width], [length, width], [-length, width]]
+    )
+
+
+def test_a_trucks_side_seen_from_afar_is_never_the_road(tmp_env):
     """A parked truck: the near sweep sees the road around it but never under
     it; a sweep 30 m away labels a line of returns along its side, 3 m up, as
-    ground (Patchwork++ runs no height check past its first zone). The grid
-    under the truck must come from the road around it, not from that line
-    (nuScenes 0061: label_refinement boxes 3 m up)."""
+    ground (Patchwork++ runs no height check past its first zone). That sweep
+    may show the road it sees, but its line connects to no road, so nothing
+    under the truck may come from it, whoever asks (nuScenes 0061:
+    label_refinement boxes 3 m up)."""
     bag_id, chunk_id = "bag_g_truck", "chunk0"
     near = _road(0.0, 0.0, 8.0)
     under_truck = (np.abs(near[:, 0] - 10.0) <= 1.0) & (np.abs(near[:, 1]) <= 1.0)
     near = near[~under_truck]
     line = np.column_stack([np.arange(9.2, 10.81, 0.1), np.zeros(17), np.full(17, 3.0)])
     far_road = _road(40.0, 0.0, 8.0)
-    far = np.concatenate([far_road, line])
+    # Road the far sweep sees from past its first zone, up to the truck.
+    between = _road(20.0, 0.0, 6.0)
+    between = between[between[:, 0] > 11.0]
+    far = np.concatenate([far_road, between, line])
     _write_world_sweep_with_mask(
         bag_id, chunk_id, 0, near, np.ones(len(near), bool), origin=(0.0, 0.0, 1.8)
     )
@@ -541,10 +584,90 @@ def test_ground_seen_only_from_beyond_the_inner_zone_is_left_out(tmp_env):
 
     result = process_chunk(ComponentConfig(), bag_id, chunk_id)
     assert result.status == "ok"
-    grid = ground_artifact.read(bag_id, chunk_id)
+    grid = ground_artifact.read(bag_id, chunk_id, with_measured=True)
     assert abs(float(grid.height_at(np.array([[10.0, 0.0]]))[0])) < 0.05
-    assert result.n_beyond_inner_zone == len(line)
+    assert result.n_beyond_inner_zone == len(line) + len(between)
+    # The line is among the returns asked about, and is what was left out.
+    assert np.abs(grid.far_road[:, 2]).max() < 1e-6
+    assert grid.road_under(_rect(10.0, 0.0, 1.6, 0.8), far=True) is None
+    assert grid.road_under(_rect(20.0, 0.0, 4.0, 2.0), far=True) == pytest.approx(0)
     assert result.n_ground == len(near) + len(far_road)
+
+
+def test_a_far_sweep_gives_each_cell_one_return_of_its_road():
+    """The middle of the returns within a kerb of the lowest: neither the noise's
+    lowest nor the bonnet over it."""
+    road = np.array([[0.1, 0.1, z] for z in (0.04, 0.0, 0.02)])
+    bonnet = np.array([[0.1, 0.2, z] for z in (0.9, 0.91, 0.92, 0.93)])
+    other = np.array([[-0.1, 0.1, 1.0]])
+    got = _one_per_cell(np.concatenate([bonnet, road, other]), 0.25)
+    np.testing.assert_array_equal(got, [[-0.1, 0.1, 1.0], [0.1, 0.1, 0.02]])
+    assert _one_per_cell(np.empty((0, 3)), 0.25).shape == (0, 3)
+
+
+def test_the_far_road_leaves_the_near_one_as_it_was(tmp_env):
+    """A hill at 4 %, seen near one sweep and from afar by another whose returns
+    are 5 cm high. The grid is the same with and without the far sweep, and the
+    far road holds only the cells the near sweep has nothing in."""
+    near, far = _road(0.0, 0.0, 8.0), _road(8.0, 0.0, 12.0)
+    for p in (near, far):
+        p[:, 2] = 0.04 * p[:, 0]
+    far[:, 2] += 0.05
+    grids = []
+    for chunk_id, sweeps in (("alone", [near]), ("both", [near, far])):
+        for sid, xyz in enumerate(sweeps):
+            _write_world_sweep_with_mask(
+                "bag_g_far",
+                chunk_id,
+                sid,
+                xyz,
+                np.ones(len(xyz), bool),
+                origin=(33.0 * sid, 0.0, 1.8),
+            )
+        _write_proc_index("bag_g_far", chunk_id, list(range(len(sweeps))))
+        _write_static_map_covering_all("bag_g_far", chunk_id, near)
+        process_chunk(ComponentConfig(), "bag_g_far", chunk_id)
+        grids.append(ground_artifact.read("bag_g_far", chunk_id, with_measured=True))
+    alone, both = grids
+    for name in ("height_grid", "normal_grid", "grid_origin", "measured"):
+        np.testing.assert_array_equal(getattr(alone, name), getattr(both, name))
+    assert len(alone.far_road) == 0 < len(both.far_road)
+    x, y, z = both.far_road.T
+    # Cells of the same lattice, past the grid's edge or unseen inside it.
+    cell = (both.far_road[:, :2] - both.grid_origin) / both.cell_size - 0.5
+    np.testing.assert_allclose(cell, np.round(cell), atol=1e-6)
+    ix, iy = np.round(cell).astype(int).T
+    h, w = both.measured.shape
+    inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+    assert not both.measured[iy[inside], ix[inside]].any()
+    np.testing.assert_allclose(z, 0.04 * x + 0.05, atol=0.01)
+    # Nothing from further than far_road_m (35 m) from its own sensor.
+    assert np.hypot(x - 33.0, y).max() <= 35.0 + both.cell_size
+
+
+def test_poses_without_height_give_no_far_road(tmp_env, caplog):
+    """nuScenes' z is 0 throughout: a place on a slope is at another height seen
+    from further away, so only the near road is known."""
+    bag_id, chunk_id = "bag_g_flat", "chunk0"
+    near, far = _road(0.0, 0.0, 8.0), _road(14.0, 0.0, 6.0)
+    for sid, xyz in enumerate((near, far)):
+        _write_world_sweep_with_mask(
+            bag_id,
+            chunk_id,
+            sid,
+            xyz,
+            np.ones(len(xyz), bool),
+            origin=(33.0 * sid, 0.0, 1.8),
+        )
+    _write_proc_index(bag_id, chunk_id, [0, 1])
+    _write_static_map_covering_all(bag_id, chunk_id, near)
+    assert process_chunk(ComponentConfig(), bag_id, chunk_id).n_far_road_cells > 0
+    _write_poses(bag_id, chunk_id, [1.5, 1.5, 1.5])
+    with caplog.at_level("INFO"):
+        result = process_chunk(ComponentConfig(), bag_id, chunk_id)
+    assert result.n_far_road_cells == 0
+    assert result.n_ground == len(near)
+    assert "every pose has the same height" in caplog.text
 
 
 def test_a_ground_mask_without_its_sensor_origin_raises(tmp_env):

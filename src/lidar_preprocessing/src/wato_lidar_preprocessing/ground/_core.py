@@ -4,8 +4,8 @@ Reads each world-frame sweep NPZ. Sweeps carrying a `ground_mask` contribute
 their ground points to the chunk-level ground cloud, which is then binned
 into a 2D height grid + surface-normal grid.
 
-Only ground within Patchwork++'s first zone of its sweep's sensor
-(`PatchworkParams.inner_zone_m`, 12.1 m at the shipped ranges) enters. Past
+The grid takes only ground within Patchwork++'s first zone of its sweep's
+sensor (`PatchworkParams.inner_zone_m`, 12.1 m at the shipped ranges). Past
 it Patchwork++ runs no height or vertical-plane check, and a patch holding one
 ring's line along a truck's side or a wall passes as level ground: on the
 nuScenes GT scenes 35 % of ground labelled 18-30 m away and 64-83 % beyond
@@ -16,6 +16,14 @@ vehicle no sweep sees the road, so those returns were the cell's only ground
 Inside the zone a car's bonnet, windscreen or roof still passes as level
 ground, and a box standing there would stand on a car. The road is one surface
 the vehicle drove along, so only what connects to it stays (_on_the_road).
+
+The same test takes the trucks' sides and walls out past the zone, so road seen
+from up to `PatchworkParams.far_road_m` away is kept too, beside the grid and
+never in it (_far_road): in cells no nearer sweep saw, for what drives there.
+Next to a parked car a far sweep sees only the higher ground beside the road,
+which connects to it over a driveway, and no height tells the two apart.
+Where the recording's poses carry no height there is no far road: on a slope
+the same place seen from further away is at another height.
 
 Ground points in a voxel Step B called DYNAMIC are dropped (low-riding movers
 that fooled Patchwork++); every other voxel class passes. Not "keep only
@@ -50,6 +58,7 @@ from wato_common.artifact_store import (
 )
 from wato_common.io.parquet_io import read_rows
 from wato_lidar_preprocessing.config import ComponentConfig, PatchworkParams
+from wato_lidar_preprocessing._inputs import load_pose_samples
 from wato_lidar_preprocessing.voxel import voxel_indices
 
 log = logging.getLogger(__name__)
@@ -70,6 +79,8 @@ class GroundResult:
     n_dropped_dynamic: int = 0  # rejected by dynamic-voxel intersection
     # Patchwork++ ground past its first zone from the sweep's sensor.
     n_beyond_inner_zone: int = 0
+    # Cells whose road only those returns show.
+    n_far_road_cells: int = 0
     # Patchwork++ ground that doesn't connect to the road (a car's roof).
     n_off_road: int = 0
 
@@ -191,6 +202,70 @@ def _on_the_road(
     return keep
 
 
+def _poses_have_height(bag_id: str, chunk_id: str) -> bool:
+    """Whether the vehicle's height changes at all: some recordings' poses are
+    flat (nuScenes' z is 0 throughout)."""
+    z = [s.translation[2] for s in load_pose_samples(bag_id, chunk_id)]
+    return len(z) > 0 and min(z) < max(z)
+
+
+def _one_per_cell(xyz: np.ndarray, cell_size: float) -> np.ndarray:
+    """One sweep's ground returns cut to one a cell: the middle one of those
+    within a kerb of the cell's lowest. A far cell's height is then the median
+    over sweeps, and a 128-ring scanner's 15 million far returns a chunk become
+    5 million."""
+    if xyz.shape[0] == 0:
+        return xyz
+    cell = np.floor(xyz[:, :2] / cell_size)
+    order = np.lexsort((xyz[:, 2], cell[:, 1], cell[:, 0]))
+    cell, z = cell[order], xyz[order, 2]
+    new = np.r_[True, (np.diff(cell, axis=0) != 0).any(axis=1)]
+    first = np.flatnonzero(new)
+    low = z - z[first][np.cumsum(new) - 1] <= _KERB_M
+    return xyz[order[first + (np.add.reduceat(low.astype(int), first) - 1) // 2]]
+
+
+def _far_road(
+    road_xyz: np.ndarray,
+    road_sweep: np.ndarray,
+    far_xyz: np.ndarray,
+    far_sweep: np.ndarray,
+    cell_size: float,
+) -> np.ndarray:
+    """(K, 3) centre x, y and median height of the cells where only far returns
+    show the road. road_xyz: the returns the grid is built from, whose lower
+    left corner its cells count from (_build_height_grid).
+
+    A far return is on the road if it connects to it with the grid's returns in
+    place, so a wall or a truck's side hangs over nothing and goes."""
+    if road_xyz.shape[0] == 0 or far_xyz.shape[0] == 0:
+        return np.empty((0, 3))
+    origin = road_xyz[:, :2].min(axis=0)
+    on_road = _on_the_road(
+        np.concatenate([road_xyz, far_xyz]),
+        np.concatenate([road_sweep, far_sweep]),
+        cell_size,
+    )[len(road_xyz) :]
+    far_xyz = far_xyz[on_road]
+    far = np.floor((far_xyz[:, :2] - origin) / cell_size).astype(np.int64)
+    near = np.floor((road_xyz[:, :2] - origin) / cell_size).astype(np.int64)
+    w, h = near.max(axis=0) + 1
+    in_grid = ((far >= 0) & (far < (w, h))).all(axis=1)
+    measured = np.zeros((h, w), bool)
+    measured[near[:, 1], near[:, 0]] = True
+    alone = ~in_grid
+    alone[in_grid] = ~measured[far[in_grid, 1], far[in_grid, 0]]
+    far, z = far[alone], far_xyz[alone, 2]
+    if z.size == 0:
+        return np.empty((0, 3))
+    order = np.lexsort((z, far[:, 1], far[:, 0]))
+    far, z = far[order], z[order]
+    first = np.flatnonzero(np.r_[True, (np.diff(far, axis=0) != 0).any(axis=1)])
+    count = np.diff(np.r_[first, z.size])
+    median = (z[first + (count - 1) // 2] + z[first + count // 2]) / 2
+    return np.column_stack([origin + (far[first] + 0.5) * cell_size, median])
+
+
 def _build_height_grid(
     ground_xyz: np.ndarray,
     cell_size: float,
@@ -288,6 +363,9 @@ def process_chunk(
         )
 
     ground_chunks: list[np.ndarray] = []
+    far_chunks: list[np.ndarray] = []
+    sweep_of: list[int] = []  # of ground_chunks, and
+    far_sweep_of: list[int] = []  # of far_chunks
     # Counted only over sweeps with a ground_mask, so n_nonground reflects
     # "Patchwork said non-ground" rather than "Patchwork never ran".
     n_classified_pts = 0
@@ -300,6 +378,15 @@ def process_chunk(
     dynamic_keys, classify_origin, classify_voxel_size = _load_dynamic_voxel_set(
         bag_id, chunk_id
     )
+
+    far_road_m = cfg.patchwork.far_road_m
+    if not _poses_have_height(bag_id, chunk_id):
+        log.info(
+            "chunk %s: no far road: every pose has the same height, so road seen "
+            "from further away lies at another height than it does from near by",
+            chunk_id,
+        )
+        far_road_m = 0.0
 
     for row in tqdm(
         meta_rows,
@@ -326,11 +413,20 @@ def process_chunk(
             )
         xyz = data.xyz[mask]
         n_patchwork_ground += xyz.shape[0]
-        near = (
-            np.hypot(xyz[:, 0] - data.origin[0], xyz[:, 1] - data.origin[1])
-            < inner_zone_m
-        )
+        away = np.hypot(xyz[:, 0] - data.origin[0], xyz[:, 1] - data.origin[1])
+        near = away < inner_zone_m
         n_beyond_inner_zone += int((~near).sum())
+        far = _drop_dynamic_voxel_points(
+            xyz[~near & (away < far_road_m)],
+            dynamic_keys,
+            classify_origin,
+            classify_voxel_size,
+            chunk_id=chunk_id,
+        )
+        far = _one_per_cell(far, cfg.patchwork.ground_cell_size_m)
+        if far.shape[0] > 0:
+            far_chunks.append(far)
+            far_sweep_of.append(n_with_mask)
         xyz = xyz[near]
         n_before = xyz.shape[0]
         xyz = _drop_dynamic_voxel_points(
@@ -344,6 +440,7 @@ def process_chunk(
         if xyz.shape[0] == 0:
             continue
         ground_chunks.append(xyz)
+        sweep_of.append(n_with_mask)
 
     if n_with_mask == 0:
         log.warning(
@@ -363,15 +460,23 @@ def process_chunk(
     else:
         ground_pts = np.empty((0, 3), dtype=np.float64)
 
-    sweep = np.repeat(np.arange(len(ground_chunks)), [len(g) for g in ground_chunks])
+    sweep = np.repeat(np.array(sweep_of, np.int64), [len(g) for g in ground_chunks])
     road = _on_the_road(ground_pts, sweep, cfg.patchwork.ground_cell_size_m)
     n_off_road = int((~road).sum())
     ground_pts = ground_pts[road]
+    far_road = _far_road(
+        ground_pts,
+        sweep[road],
+        np.concatenate(far_chunks) if far_chunks else np.empty((0, 3)),
+        np.repeat(np.array(far_sweep_of, np.int64), [len(f) for f in far_chunks]),
+        cfg.patchwork.ground_cell_size_m,
+    )
     n_ground = ground_pts.shape[0]
     n_nonground = n_classified_pts - n_patchwork_ground
     log.info(
         "chunk %s: aggregated ground=%d nonground=%d dropped_dynamic=%d "
-        "beyond_inner_zone(%.2f m)=%d off_the_road=%d across %d classified sweeps",
+        "beyond_inner_zone(%.2f m)=%d off_the_road=%d far_road_cells=%d "
+        "across %d classified sweeps",
         chunk_id,
         n_ground,
         n_nonground,
@@ -379,6 +484,7 @@ def process_chunk(
         inner_zone_m,
         n_beyond_inner_zone,
         n_off_road,
+        len(far_road),
         n_with_mask,
     )
 
@@ -392,6 +498,7 @@ def process_chunk(
         n_dropped_dynamic=n_dropped_dynamic,
         n_beyond_inner_zone=n_beyond_inner_zone,
         n_off_road=n_off_road,
+        far_road=far_road,
     )
 
 
@@ -406,6 +513,7 @@ def _save_ground(
     n_dropped_dynamic: int = 0,
     n_beyond_inner_zone: int = 0,
     n_off_road: int = 0,
+    far_road: np.ndarray | None = None,
 ) -> GroundResult:
     height_grid, normal_grid, grid_origin = _build_height_grid(
         ground_pts, cell_size=params.ground_cell_size_m
@@ -414,7 +522,11 @@ def _save_ground(
         bag_id,
         chunk_id,
         ground_artifact.GroundGrid(
-            height_grid, normal_grid, grid_origin, params.ground_cell_size_m
+            height_grid,
+            normal_grid,
+            grid_origin,
+            params.ground_cell_size_m,
+            far_road=far_road,
         ),
         ground_pts,
         status=status,
@@ -427,4 +539,5 @@ def _save_ground(
         n_dropped_dynamic=int(n_dropped_dynamic),
         n_beyond_inner_zone=int(n_beyond_inner_zone),
         n_off_road=int(n_off_road),
+        n_far_road_cells=0 if far_road is None else len(far_road),
     )

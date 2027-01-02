@@ -98,6 +98,58 @@ def test_measured_under_a_footprint():
         g.measured_under(square(1.0, 1.0, 1.0))
 
 
+def _box(cx, cy, length, width):
+    return np.array([cx, cy]) + 0.5 * np.array(
+        [[-length, -width], [length, -width], [length, width], [-length, width]]
+    )
+
+
+def test_the_road_under_a_footprint_is_the_median_of_its_measured_cells():
+    measured = np.zeros((20, 20), bool)
+    measured[4, 3:6] = True
+    g = _grid(20, 20)  # row 4 holds 43, 44, 45
+    height = g.height_grid.copy()
+    height[4, 5] = 60.0  # one bad cell
+    height[5, 4] = 99.0  # the box's middle: nothing measured there
+    far = np.array([[6.5, 4.5, 7.0], [12.5, 4.5, 1.0], [13.5, 4.5, 2.0]])
+    ground.write(
+        BAG,
+        CHUNK,
+        ground.GroundGrid(height, g.normal_grid, np.zeros(2), 1.0, far_road=far[::-1]),
+        np.argwhere(measured)[:, ::-1] @ np.eye(2, 3) + [0.5, 0.5, 0.0],
+    )
+    got = ground.read(BAG, CHUNK, with_measured=True)
+    np.testing.assert_array_equal(got.measured, measured)
+    np.testing.assert_array_equal(got.far_road, far)
+    # A measured cell under it: the far one beside them isn't asked.
+    for asked in (False, True):
+        assert got.road_under(_box(5.0, 5.0, 4.0, 3.0), far=asked) == 44.0
+    # None: the far cells, where the caller drives.
+    beyond = _box(13.0, 4.5, 3.0, 2.0)
+    assert got.road_under(beyond, far=False) is None
+    assert got.road_under(beyond, far=True) == 1.5
+    assert got.road_under(_box(17.0, 15.0, 3.0, 2.0), far=True) is None
+    with pytest.raises(ValueError, match="with_measured"):
+        ground.read(BAG, CHUNK).road_under(beyond, far=True)
+
+
+def test_far_road_past_the_grids_edge_is_found_and_checked():
+    g = _grid()  # x 100-102, y 200-201.5
+    far = np.array([[96.25, 198.75, 0.4]])
+    grid = ground.GroundGrid(
+        g.height_grid, g.normal_grid, g.grid_origin, 0.5, far_road=far
+    )
+    ground.write(BAG, CHUNK, grid, np.array([[100.1, 200.2, 0.0]]))
+    got = ground.read(BAG, CHUNK, with_measured=True)
+    assert got.road_under(_box(96.0, 199.0, 2.0, 1.0), far=True) == 0.4
+    for bad in (np.empty((0, 2)), np.array([[0.0, 0.0, np.nan]])):
+        grid = ground.GroundGrid(
+            g.height_grid, g.normal_grid, g.grid_origin, 0.5, far_road=bad
+        )
+        with pytest.raises(ValueError, match="far_road"):
+            ground.write(BAG, CHUNK, grid, np.empty((0, 3)))
+
+
 @pytest.mark.parametrize("status", ["empty", "skipped_no_ground_mask"])
 def test_sentinel_raises_unavailable_but_keeps_points(status):
     ground.write(BAG, CHUNK, _grid(1, 1), np.empty((0, 3)), status=status)
@@ -157,6 +209,7 @@ def test_reader_rejects_non_finite_heights():
         grid_origin=g.grid_origin,
         cell_size=np.float32(0.5),
         ground_xyz=np.empty((0, 3)),
+        far_road=np.empty((0, 3)),
         status=np.array("ok"),
     )
     with pytest.raises(ArtifactFormatError, match="non-finite"):

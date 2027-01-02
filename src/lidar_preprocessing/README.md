@@ -191,7 +191,17 @@ Patchwork++ runs no height or vertical-plane check: one ring's line along a
 truck's side or a wall passes as level ground, and under a parked vehicle,
 where no sweep sees the road, those returns were the cell's only ground. The
 grid is the road under every object (box bottoms, Step F's height floor), so
-cells only seen from further away are filled from the nearest near cell
+cells only seen from further away are filled from the nearest near cell, and
+what those sweeps saw is kept beside it, as `far_road`: for each cell no near
+return shows, the road's median height as sweeps up to `patchwork.far_road_m`
+(35 m) away saw it. A truck's side or a wall is left out there because it
+connects to no road, by the same test as a roof; the grid's own returns take
+part in it and stay as they are. Each sweep counts once a cell. Only
+label_refinement reads it, and only under vehicles that move: beside a parked
+car a far sweep sees the higher ground next to the road, which connects to it
+over a driveway. Where every pose of the chunk has the same height (nuScenes'
+have none) there is no `far_road`, and the log says so: on a slope the same place
+seen from further away is at another height.
 ([measurements](../../docs/lidar_preprocessing_measurements.md), "Ground
 grid"; GroundGrid, RA-L 2024, keeps far terrain but is worse under objects:
 "GroundGrid against Patchwork++"). The per-sweep `ground_mask` is unchanged. With no ground masks
@@ -264,7 +274,7 @@ Per chunk, under `raw/<bag_id>/chunks/<chunk_id>/`:
 | `lidar_proc_summary.parquet` | One `ChunkSummaryRow`: counts, filter drops, Step F stats |
 | `static_map.npz` | Static cloud + static / dynamic / ambiguous voxel-key sets |
 | `dynamic_map.npz` | Dynamic cloud + per-point `sweep_id` |
-| `ground.npz` | `height_grid`, `normal_grid`, `grid_origin`, `cell_size`, `ground_xyz` |
+| `ground.npz` | `height_grid`, `normal_grid`, `grid_origin`, `cell_size`, `ground_xyz`, `far_road` |
 | `motion_clusters.parquet` | One `MotionClusterRow` per cluster (written last) |
 | `voxel_occupancy.npz`, `voxel_diag.npz`, `voxel_occupancy_frame_NNNN.npz` | Optional exports (`save_*` flags); no downstream consumer yet |
 | `manifest_lidar_preprocessing.json` | Provenance, hashed inputs, outputs |

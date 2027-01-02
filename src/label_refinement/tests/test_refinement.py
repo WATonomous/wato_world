@@ -571,6 +571,44 @@ def test_a_moving_track_leaves_the_grid_where_its_ground_was_not_measured():
     assert np.std(bottom[far] - road[far]) < 0.6 * np.std(noise[far])
 
 
+def _far_hill():
+    """_grid's 0 m measured to x = 10, and a road climbing 10 % from there seen
+    only from further away."""
+    x, y = (a.ravel() for a in np.mgrid[10.5:40, -9.5:10])  # by x, as read
+    return replace(_grid(0.0, 10), far_road=np.column_stack([x, y, 0.1 * (x - 10)]))
+
+
+@pytest.mark.parametrize("drives", [True, False])
+def test_only_a_moving_track_stands_on_road_seen_from_further_away(drives):
+    n = 41
+    x = 15.0 + 0.5 * np.arange(n) * 0.1 * 5
+    own = 0.1 * (x - 10) + 0.3  # its returns miss the road by 0.3 m
+    r = refine.refine_moving(
+        np.arange(n) * 100 * MS,
+        [
+            Box3D(cx=xi, cy=0, cz=b + 0.75, w=1.8, l=4.0, h=1.5, heading=0.0)
+            for xi, b in zip(x, own)
+        ],
+        np.full(n, 50),
+        np.zeros((n, 2)),
+        [_far_hill()] * n,
+        MovingConfig(),
+        drives=drives,
+    )
+    bottom = np.array([b.cz - b.h / 2 for b in r.boxes])
+    centre = np.array([b.cx for b in r.boxes])
+    want = 0.1 * (centre - 10) if drives else own
+    np.testing.assert_allclose(bottom, want, atol=0.06)
+
+
+def test_a_parked_box_is_never_lowered_to_road_seen_from_further_away():
+    """Beside a parked car a far sweep sees only the ground next to the road."""
+    rng = np.random.default_rng(6)
+    pts = rng.uniform([18.0, -0.9, 1.3], [22.0, 0.9, 2.5], (600, 3))
+    box = refine.refine_parked(pts, _far_hill(), ParkedConfig())
+    assert box.cz - box.h / 2 == pytest.approx(1.3, abs=0.05)
+
+
 def test_an_untrusted_frames_bottom_comes_from_the_trusted_ones():
     boxes = [
         Box3D(cx=0, cy=0, cz=0.75, w=1.8, l=4.0, h=1.5, heading=0.0) for _ in range(10)

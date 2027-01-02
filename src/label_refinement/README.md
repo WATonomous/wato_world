@@ -85,11 +85,14 @@ with no confident frame (confirmation off) uses every frame.
     centres; `residual_smoothness` is the RMS distance it moved the confident
     frames' centres. A mover's points
     are not stacked: 3DAL found aligning them by noisy boxes hurt.
-  - A box's bottom is the ground grid's height where a ground return was
-    measured under its footprint (`GroundGrid.measured_under`). Elsewhere it
-    is the track's own bottom, smoothed over the confident frames as the
-    centres are. Step C keeps ground within 12.1 m of a sensor and fills the
-    rest of the grid from the nearest measured cell, so a far box used to be
+  - A box's bottom is the road's height where it was measured under its
+    footprint: the median of the measured cells there
+    (`GroundGrid.road_under`), from sweeps within 12.1 m, or for a track that
+    moves and has none of those, within 35 m (Step C's `far_road`). A parked
+    vehicle never takes the far road: beside it a far sweep sees only the
+    higher ground next to the road. Elsewhere the bottom is the track's own,
+    smoothed over the confident frames as the centres are. The grid's other
+    cells are filled from the nearest measured one, so a far box used to be
     seated on a height from tens of metres away
     ([measurements](../../docs/label_refinement_measurements.md), "Box
     bottoms"). Measured is not always right: where the recording's poses step

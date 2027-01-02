@@ -119,7 +119,11 @@ def to_ground(box: Box3D, ground: Optional[GroundGrid]) -> Box3D:
     """
     if ground is None:
         return box
-    ground_z = float(ground.height_at(np.array([[box.cx, box.cy]]))[0])
+    return lowered_to(box, float(ground.height_at(np.array([[box.cx, box.cy]]))[0]))
+
+
+def lowered_to(box: Box3D, ground_z: float) -> Box3D:
+    """The box with its bottom lowered to ground_z, its top kept; never raised."""
     top = box.cz + box.h / 2.0
     bottom = min(box.cz - box.h / 2.0, ground_z)
     return Box3D(
