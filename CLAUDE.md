@@ -469,13 +469,16 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `topics.pose_corrected`, only compared with `topics.pose` to record the
   corrections (manifest `pose_check`); a bag with only it is refused, one with
   nothing to compare warns. The odom frame drifts, so a place revisited minutes
-  later doesn't line up. A pose topic change is a new world frame: ingest a
+  later doesn't line up. A stream recorded level (roll and pitch exactly 0:
+  nuScenes' `/odom`) takes its lean from the full poses on `topics.pose_lean`
+  (`/tf` there) or is refused; chunks ingested without it lie in a level world
+  and need a rerun from ingest. A pose topic change is a new world frame: ingest a
   labelled bag under a new `--bag-id` and convert its labels with
   `src/ingest/scripts/convert_labels.py` (`src/ingest/README.md`). Not
   `slam/odometry` (newest-keyframe pose: one per 5 m on eidos main; on
   `ring_road_corrected`, LISO poses stamped 244–450 ms late, uncorrectable by a
   shift). Not `/novatel/oem7/odom` (~2° attitude bias vs the LiDAR, mount vs INS
-  undetermined; no profile ships). Never `/tf` (eidos_transform stamps it with
+  undetermined; no profile ships). Never `/tf` as the pose (eidos_transform stamps it with
   wall-clock time). A bag without eidos topics: run
   `wato_monorepo/tools/eidos_offline_to_bag.sh` and ingest the
   `<bag>_with_eidos.mcap` it writes.

@@ -7,6 +7,9 @@ stationary), tracks from tracking's defaults. Owned frames only, matched within
 2 m at the annotated instants. "Tracked" is the track's box as proposed;
 errors are medians on matched boxes, prediction − ground truth.
 
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
+
 Paths under `data/artifacts/eval_runs/` name local, gitignored run
 directories that no longer exist; the text records what their scripts and
 tables showed.

@@ -78,7 +78,12 @@ def test_unknown_type_skips_the_type_check():
 def test_calibration_file_makes_info_and_tf_optional():
     bag = _bag(**{"/CAM_FRONT/camera_info": None, "/tf": None})
     assert not validate(bag, _cfg()).ok
-    assert validate(bag, _cfg(), calibration_from_bag=False).ok
+    r = validate(bag, _cfg(), calibration_from_bag=False)
+    assert r.missing == ["/tf"]  # still topics.pose_lean
+    cfg = _cfg()
+    topics = cfg.topics.model_copy(update={"pose_lean": None})
+    cfg = cfg.model_copy(update={"topics": topics})
+    assert validate(bag, cfg, calibration_from_bag=False).ok
 
 
 def test_unconfigured_info_topic_fails_only_when_calibrating_from_bag():

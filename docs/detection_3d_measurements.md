@@ -14,6 +14,9 @@ model can do; they are not held-out accuracy. The held-out mini scenes are
 0103 and 0916 (`mini_val`), not yet converted. WATO's only ground truth, the
 annotator's labels for July 7 chunk 0005, is not scored here yet.
 
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
+
 ## The box conventions, against nuScenes ground truth
 
 Scene-0061, 37 labelled instants, boxes of the six pipeline classes matched
