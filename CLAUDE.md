@@ -371,10 +371,13 @@ doesn't load; the trim-bag end-to-end test skips).
   box on one thing: change it there, not per step, and read
   `src/tracking/README.md` and `docs/tracking_measurements.md` ("Half a thing")
   first.
-  `existence` (off by default) judges vehicle tracks on all of their
-  evidence instead of the count; when changing it or the confirmation, read
-  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
-  existence"). Each `tracks.parquet` row carries
+  A confirmed vehicle that was within the detector's range at 7 instants or
+  more (`confirmation.min_confident_vehicle`) goes when the detector had no box
+  there at any instant (`false_vehicles`, on by default; fewer, or the detector
+  didn't run: not judged); when changing it
+  or the confirmation, read `src/tracking/README.md` and
+  `docs/tracking_measurements.md` ("False vehicles"). Each `tracks.parquet` row
+  carries
   that verdict (`confident`), and label_refinement takes a track's geometry
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front

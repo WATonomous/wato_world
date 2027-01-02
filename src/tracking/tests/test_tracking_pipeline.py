@@ -705,9 +705,7 @@ def test_old_proposals_whose_detections_changed_since_name_the_rerun():
 
 
 def _stage_sweeps(objects):
-    """A world sweep per staged frame, 60 beams aimed at each object from a
-    sensor at the origin: ending on it, or 10 m behind it where `open`."""
-    origin = np.array([0.0, 0.0, 1.8])
+    """A world sweep per staged frame, 60 returns on each object."""
     rng = np.random.default_rng(0)
     metas = []
     ensure_local_dir(local_path(f"{chunk_root(BAG, '0000')}/lidar_proc"))
@@ -715,17 +713,14 @@ def _stage_sweeps(objects):
         ends = []
         for o in objects:
             at = np.array([*o["xy"](k), 0.8]) + rng.uniform(-0.6, 0.6, (60, 3))
-            way = at - origin
-            far = 1 + 10.0 / np.linalg.norm(way, axis=1, keepdims=True)
-            through = rng.random((60, 1)) < (0.7 if o["open"] else 0.1)
-            ends.append(origin + way * np.where(through, far, 1.0))
+            ends.append(at)
         xyz = np.concatenate(ends)
         sweep = WorldSweep(
             x=xyz[:, 0],
             y=xyz[:, 1],
             z=xyz[:, 2],
             intensity=np.ones(len(xyz), np.float32),
-            origin=origin,
+            origin=np.array([0.0, 0.0, 1.8]),
         )
         metas.append(
             ProcessedSweepMeta(
@@ -747,43 +742,115 @@ def _stage_sweeps(objects):
     write_table(metas, PROCESSED_SWEEPS_SCHEMA, lidar_proc_index_path(BAG, "0000"))
 
 
-def test_existence_judges_a_vehicle_on_its_whole_life():
-    # Beside six parked cars, six hedges a lift boxed as cars, whose boxes the
-    # beams pass through. Two have three verified frames, enough for the count.
-    def parked(name, angle, verified, open_):
-        xy = (20 * np.cos(angle), 20 * np.sin(angle))
-        return dict(name=name, cls="car", xy=lambda k: xy, verified=verified) | {
-            "open": open_
-        }
+def _detector_ran(at=(0.0, 0.0, 0.0), boxes=(), n_ok=N):
+    """detection_3d's frames with the model's frame at `at`, and its boxes:
+    (class, x, y) in every frame. n_ok: the first frames it ran on."""
+    pose = np.eye(4)
+    pose[:3, 3] = at
+    frames = [
+        detections_3d.DetectorFrame(
+            sweep_id=k,
+            frame_id=k,
+            reference_timestamp_ns=_t(k),
+            status=detections_3d.OK if k < n_ok else detections_3d.MISSING_CAMERA,
+            input_sweep_ids=(k,) if k < n_ok else (),
+            world_T_model=pose if k < n_ok else None,
+        )
+        for k in range(N)
+    ]
+    dets = []
+    for k in range(N):
+        for i, (cls, x, y) in enumerate(boxes):
+            sizes = dict(w=2.5, l=6.0, h=2.0)
+            dets.append(
+                detections_3d.Detection3D(
+                    detection_id=f"d-{k}-{i}",
+                    sweep_id=k,
+                    frame_id=k,
+                    reference_timestamp_ns=_t(k),
+                    cx=x,
+                    cy=y,
+                    cz=0.8,
+                    heading=0.0,
+                    vx=0.0,
+                    vy=0.0,
+                    class_id=detections_3d.CLASSES.index(cls),
+                    cls=cls,
+                    score=0.1,
+                    model_x=x,
+                    model_y=y,
+                    model_z=0.8,
+                    model_rot=0.0,
+                    model_vx=0.0,
+                    model_vy=0.0,
+                    **sizes,
+                    **{f"model_{n}": v for n, v in sizes.items()},
+                )
+            )
+    detections_3d.write(BAG, "0000", frames, dets)
 
-    around = np.arange(12) * np.pi / 6
-    objects = [parked(f"C{i}", around[i], set(range(1, N)), False) for i in range(6)]
-    objects += [
-        parked(f"H{i}", around[6 + i], {2, 5, 8} if i < 2 else {5}, True)
-        for i in range(6)
+
+def _stage_parked(**seen) -> ComponentConfig:
+    """Two parked cars (A, B) with enough verified frames to be confirmed;
+    seen: the score of a detector box in that one's first frame."""
+    objects = [
+        dict(name=name, cls="car", xy=lambda k, xy=xy: xy, verified=set(range(N)))
+        | dict(detected=seen.get(name), seen=1)
+        for name, xy in PARKED.items()
     ]
     _object_rows("0000", objects)
     _index((1_000, 1_600, 1_000, 1_600))
     _stage_sweeps(objects)
+    return ComponentConfig()
 
-    cfg = ComponentConfig()
+
+PARKED = dict(A=(20.0, 0.0), B=(0.0, 20.0))
+
+
+def _kept() -> set[str]:
+    at = {(round(f.cx), round(f.cy)) for f in tracks.read(BAG)[0]}
+    return {name for name, xy in PARKED.items() if xy in at}
+
+
+def test_a_vehicle_the_detector_never_saw_goes_and_one_box_keeps_it():
+    cfg = _stage_parked(A=0.1)
+    _detector_ran()
     run(cfg, bag_id=BAG)
-    assert len(tracks.read(BAG)[1]) == 8
-
-    cfg.existence.enabled, cfg.existence.workers = True, 1
-    run(cfg, bag_id=BAG, force=True)  # 12 tracks: too few to measure from
-    assert len(tracks.read(BAG)[1]) == 8
-
-    cfg.existence.min_tracks = 12
-    run(cfg, bag_id=BAG, force=True)
-    frames, summaries = tracks.read(BAG)
-    assert len(summaries) == 6
-    assert all(f.cy >= -0.1 for f in frames)  # the cars' half
-    odds = [
-        (r["decision"], r["existence_log_odds"] > 0)
-        for r in read_rows(track_confirmation_path(BAG))
+    assert _kept() == {"A"}
+    rows = read_rows(track_confirmation_path(BAG))
+    assert sorted((r["decision"], r["n_unseen_in_range"]) for r in rows) == [
+        ("kept", None),
+        ("unseen_vehicle", N),
     ]
-    assert sorted(odds) == [("kept", True)] * 6 + [("unconfirmed", False)] * 6
+    cfg.false_vehicles.enabled = False
+    run(cfg, bag_id=BAG, force=True)
+    assert _kept() == {"A", "B"}
+
+
+@pytest.mark.parametrize("at", [(0.0, 90.0, 0.0), (0.0, 0.0, 9.0), None])
+def test_a_vehicle_the_detector_could_not_see_stays(at):
+    """Too far off, too low, or the detector never ran."""
+    cfg = _stage_parked()
+    if at is not None:
+        _detector_ran(at)
+    run(cfg, bag_id=BAG)
+    assert _kept() == {"A", "B"}
+
+
+@pytest.mark.parametrize("n_ok, kept", [(6, {"A", "B"}), (7, set())])
+def test_it_takes_as_many_instants_to_disbelieve_a_vehicle_as_to_believe_it(n_ok, kept):
+    cfg = _stage_parked()
+    assert cfg.confirmation.min_confident_vehicle == 7
+    _detector_ran(n_ok=n_ok)
+    run(cfg, bag_id=BAG)
+    assert _kept() == kept
+
+
+def test_a_trailer_of_the_detectors_on_the_same_returns_counts_as_seen():
+    cfg = _stage_parked()
+    _detector_ran(boxes=[("trailer", *PARKED["A"]), ("barrier", *PARKED["B"])])
+    run(cfg, bag_id=BAG)
+    assert _kept() == {"A"}
 
 
 def test_a_record_that_cannot_be_saved_fails_the_run():

@@ -76,14 +76,17 @@ tracking:
     enabled: true
     min_points: 5                    # as proposal_generation's fusion_detector.unmatched_min_points
 
-  # Judge vehicle tracks on all of their evidence, for and against, in place of
-  # confirmation's count (existence.py). Off: on the labelled WATO chunk it
-  # halves the false boxes but also drops real cars half hidden behind others
-  # (docs/tracking_measurements.md, "Whole-track existence").
-  existence:
-    enabled: false
-    min_tracks: 200                  # fewer vehicle tracks: confirmation decides
-    workers: null                    # processes reading sweeps; null: half the cores
+  # A vehicle the 3D detector never saw, though it was within its range at
+  # confirmation.min_confident_vehicle instants or more, goes
+  # (false_vehicles.py). The detector saw it if any of its boxes of these
+  # classes holds the same returns; the other four as proposal_generation's.
+  false_vehicles:
+    enabled: true
+    detector_classes: [car, truck, bus, trailer, construction_vehicle]
+    min_score: 0.08
+    ego_suppression_radius_m: 2.5
+    min_shared_points: 5
+    min_shared_fraction: 0.3
 
   stitch:                            # link chunk k's tracks to chunk k+1's
     max_centre_dist_m: 1.0           # centres this close at a shared instant agree
