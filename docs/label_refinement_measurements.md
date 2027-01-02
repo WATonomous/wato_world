@@ -1118,3 +1118,95 @@ ones on whatever accepts a fit**: over objects, the 95 % interval of (current �
 labelled) residual above zero, with label heights checked against the road.
 Comparing the mask with a car's outline instead of a rounded box, at the time
 the returns were taken, is the place to start.
+
+## The front of a vehicle that never moved
+
+Refinement took a front only from motion, so a parked vehicle kept whichever end
+its heading mod π pointed to. Against nuScenes labels (four scenes, two versions
+of the tracks) 80 % of the parked vehicles' instants were turned round, while the
+detector's own heading was off by 30° or more in at most 1 % of them.
+`pipeline.with_front` lets the track's detector boxes vote.
+
+| parked vehicles, heading within 30° of the label | before | after |
+|---|---|---|
+| today's tracks, 266 label instants | 19.5 % | 100 % |
+| a denser tracker's, 430 label instants | 20.5 % | 99.5 % |
+
+On our recordings 40 parked vehicles were judged on pictures without knowing
+which end was written: 38 of 38 with a clear vote are right (11 of them before),
+and the two with a vote under 0.5 (−0.01, −0.45) stay without a front. Parked
+two-wheelers take the vote too: it was right on every one (9 tracks of 4
+objects), but it changes little, as most of them have a front from motion, which
+the vote never overrides. Every other column of refined_labels is bit for bit
+the same.
+
+## Headings of vehicles that stop (2027-01-01)
+
+A moving vehicle's heading came from the velocity of its box centres. While it
+waits, the centre drifts with the faces seen, and the drift passes the motion
+test (0.5 m/s and three standard errors) in any direction. Two things went wrong:
+
+- *Turned round on the spot.* Turning each velocity the short way to the last one
+  walks the heading round, and the estimate, which asks the detector's boxes only
+  modulo π, keeps the end it starts from.
+- *The wrong front.* The end most moving frames travel towards: 14 m of driving in
+  3 s were outvoted by 28 s of waiting. A car driving 19 m backwards had been
+  turned round halfway, so its frames were split 33 to 32.
+
+Now the heading is the detector's boxes' modulo π, and the front the end more way
+is covered towards (README, "One heading model per track"). Finished boxes on the
+same tracks, whole-track estimate on; the detector's boxes are those scored 0.4
+or more:
+
+| | July 7 before | after | November 24 before | after |
+|---|---|---|---|---|
+| boxes over 45° off the detector's axis | 0.25 % | 0.01 % | 0.15 % | 0.06 % |
+| tracks turned round inside | 6 | 3 | 10 | 9 |
+| tracks driving over 1 m backwards, net | 1 | 0 | 1 | 0 |
+
+In the tracks that stay, the detector itself changes its mind about the front;
+their axis agrees with its boxes but for one or two. Little else moves: 356 of
+372 vehicle tracks on July and 199 of 201 on November by at most 1 cm at the
+median, 368 and 200 by at most 0.5°. The 118 cars of known size change by 0.06 cm
+in length on average, people and two-wheelers not at all. One bus with detector
+boxes in its first second only moves by 0.3 m. Vehicles without any keep their
+velocity's heading.
+
+A car that hardly moves passes the motion test too, and its front was then its
+drift's. On November's run with five sweeps per cloud two cars stood against a
+clear vote of their detector boxes, 0.5 m and 1.0 m along their axis (votes −1.00
+and −0.94). A vehicle that covers less way than its own length now takes that
+vote, as a parked one does (`pipeline.with_front`). It turns those two and no
+other track, and none on July or on November with one sweep. Over a longer way
+motion stays first: two cars drive 18 and 27 m against their only three and one
+detector boxes.
+
+Against nuScenes labels (four scenes, 651 boxes of 74 moving vehicle tracks,
+before the estimate) the heading modulo π is off by 1.1° at the median and 3.2°
+at the 90th percentile, where the velocity's was 1.7° and 8.9°.
+
+## The direction of people who stand (2027-01-01)
+
+A person who stands takes the detector's direction. On July 8 of 8 judged on
+pictures were right, on November 24 with one sweep per cloud 4 of 10: there the
+detector can't see movement and gets people's direction wrong. People who walk
+show it, as they face the way they go. Share of their detector boxes that point
+within 45° of it:
+
+| recording | share | boxes |
+|---|---|---|
+| July 7 | 100 % | 3,610 |
+| nuScenes, four scenes | 95 to 100 % | 7,395 |
+| November 24, five sweeps | 99 % | 2,678 |
+| November 24, one sweep | 48 % | 2,273 |
+
+Below 80 % the detector's direction isn't taken, and nobody who stands is marked
+as facing a known way (`pipeline.with_facing`). Any limit from 50 to 95 % decides
+the same on all of them. This changes November with one sweep only.
+
+Asking the boxes within 1.5 s to agree as well (length of their weighted mean
+direction at least 0.9) costs more than it saves, so it isn't asked. On nuScenes
+it takes the direction from 46 right boxes for 34 wrong ones, and on July it
+fails in most frames of 6 of the 8 people judged right. Without it 83 % [72, 91]
+of the 612 nuScenes boxes of people who don't walk are within 45° of the label,
+with it 87 %: the 85 % asked for beforehand is missed.

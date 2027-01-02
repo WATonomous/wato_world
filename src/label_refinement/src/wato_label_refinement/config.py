@@ -112,7 +112,9 @@ class MovingConfig(BaseModel):
     # A frame where the track moves at least this fast (VESPA's 0.5 m/s)
     # gives the track's heading from its smoothed velocity; the track's other
     # frames hold or interpolate it (refine.track_heading). A track with no
-    # such frame takes its boxes' own heading.
+    # such frame takes its boxes' own heading. A vehicle with detector boxes
+    # takes theirs (refine.detected_heading): there such a frame only says that
+    # it moved, so that its way may tell its front.
     heading_min_speed_mps: float = 0.5
     # ...and at least heading_speed_z standard errors of that velocity (the
     # local linear fit's): a speed the centres' jitter explains is no heading.

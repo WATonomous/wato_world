@@ -1075,10 +1075,11 @@ def test_a_parked_car_the_detector_saw_is_estimated_at_one_place():
     assert len({(x.cx, x.cy, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
     # Its bottom is each frame's own; in a world that holds still it hardly moves.
     assert np.ptp([x.cz - x.h / 2 for x in boxes]) < 0.05
-    assert b.size_source == "estimate" and not b.heading_directed
+    assert b.size_source == "estimate" and b.heading_directed
     assert (b.cx, b.cy) == pytest.approx((10.0, 5.0), abs=0.15)
     assert (b.l, b.w) == pytest.approx((4.4, 1.8), abs=0.2)
-    assert b.heading == pytest.approx(0.0, abs=0.05)
+    # It never moved: its front is the end the detector's boxes give.
+    assert abs(b.heading) == pytest.approx(math.pi, abs=0.05)
 
 
 def test_returns_are_timed_when_they_were_fired():

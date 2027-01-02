@@ -76,6 +76,7 @@ from wato_common.artifacts.refined_labels import (
     RefinedBox,
 )
 from wato_common.artifacts.tracks import PARKED, TrackFrame, TrackSummary
+from wato_common.geometry.objects import CLASS_GROUP
 from wato_common.io.parquet_io import read_rows
 from wato_common.pose_lookup import PoseLookup
 from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
@@ -91,6 +92,15 @@ _COMPONENT = "label_refinement"
 
 # Margin when counting a box's points: ~3σ of the scanners' range noise.
 _COUNT_MARGIN_M = 0.1
+
+# A detector's vote on a track's front counts from here (with_front): for
+# boxes along its axis, three quarters of their weight for one end.
+_CLEAR_FRONT = 0.5
+
+# The detector's direction counts for people who stand (with_facing) where this
+# share of walking people's boxes points the way they walk. A recording's share is
+# under a half or nearly all, so the exact value decides nothing.
+_KNOWS_PEOPLE = 0.8
 
 
 @dataclass(frozen=True)
@@ -355,6 +365,7 @@ class Phase3:
     velocity: np.ndarray  # (N, 2) m/s, zero for a parked box
     ego_xy: np.ndarray  # (N, 2)
     still: bool = False  # one pose for every frame, but its bottom
+    moves: Optional[np.ndarray] = None  # (N,) bool, the frames it moves at; None: still
 
 
 def refine_track(
@@ -389,7 +400,13 @@ def refine_track(
         )
     r = moving(cfg, frames, summary, counts, ego, grounds, trusted)
     return Phase3(
-        r.boxes, r.heading_directed, r.residual_smoothness, PERCENTILE, r.velocity, ego
+        r.boxes,
+        r.heading_directed,
+        r.residual_smoothness,
+        PERCENTILE,
+        r.velocity,
+        ego,
+        moves=r.moves,
     )
 
 
@@ -403,7 +420,96 @@ def moving(cfg, frames, summary, counts, ego, grounds, trusted=None):
         cfg.moving,
         cls=summary.cls,
         trusted=trusted,
+        detected=_detected(frames),
     )
+
+
+def _detected(frames: list[TrackFrame]) -> np.ndarray:
+    """(N, 2) heading and score of each frame's detector box, NaN without one."""
+    return np.array(
+        [
+            (f.detector.heading, f.detector.score) if f.detector else (np.nan,) * 2
+            for f in frames
+        ]
+    )
+
+
+def with_facing(
+    line: dict[str, list[TrackFrame]],
+    summary_of: dict[str, TrackSummary],
+    p3: dict[str, Phase3],
+    window_s: float,
+) -> dict[str, Phase3]:
+    """p3 with the direction people face where they don't walk: the detector's
+    (refine.facing_while_standing), where it is right about this recording's people
+    who walk (refine.knows_people). Where it isn't, nobody who stands faces a known
+    way: they keep their heading and aren't directed, but within window_s / 2 of a
+    frame they walk at."""
+    people = {
+        t: _detected(line[t])
+        for t, p in p3.items()
+        if summary_of[t].cls == "pedestrian" and p.moves is not None
+    }
+    heading = {t: np.array([b.heading for b in p3[t].boxes]) for t in people}
+    at = {t: p3[t].moves & np.isfinite(d[:, 0]) for t, d in people.items()}
+    share, n = refine.knows_people(
+        [(heading[t][at[t]], d[at[t], 0]) for t, d in people.items()]
+    )
+    good = share >= _KNOWS_PEOPLE
+    if people:
+        log.info(
+            "the detector's direction is right on %.0f %% of %d boxes of people who "
+            "walk: it %s those who stand",
+            100 * share,
+            n,
+            "is taken for" if good else "says nothing about",
+        )
+    out = dict(p3)
+    for t, d in people.items():
+        p, moves = p3[t], p3[t].moves
+        s = np.array([f.reference_timestamp_ns for f in line[t]], np.int64)
+        s = (s - s[0]) * 1e-9
+        if not good and moves.any():
+            near = np.abs(s[:, None] - s[moves]).min(1) < window_s / 2
+            out[t] = replace(p, directed=[bool(x) for x in near])
+        elif good and np.isfinite(d).any():
+            facing = refine.facing_while_standing(
+                s, heading[t] if moves.any() else None, moves, d, window_s
+            )
+            out[t] = replace(
+                p,
+                boxes=[replace(b, heading=float(h)) for b, h in zip(p.boxes, facing)],
+                directed=[True] * len(p.boxes),
+            )
+    return out
+
+
+def with_front(frames: list[TrackFrame], cls: Optional[str], p3: Phase3) -> Phase3:
+    """p3 with the front its detector boxes agree on, for a vehicle or
+    two-wheeler whose motion gave none: the boxes turned by pi or left, and
+    directed. Nothing else changes, and nothing at all where they don't agree.
+
+    Nor does a vehicle's motion give one where it covers less way along its axis
+    than its own length: its centres drift that far with the faces seen. Over a
+    longer way motion stays first, as a few detector boxes can all be wrong."""
+    kind = CLASS_GROUP.get(cls)
+    if kind not in ("vehicle", "two_wheeler"):
+        return p3
+    if any(p3.directed):
+        path = np.array([(b.cx, b.cy, b.heading) for b in p3.boxes])
+        way = abs(refine.way_along(path[:, :2], path[:, 2]))
+        if kind != "vehicle" or way >= p3.boxes[0].l:
+            return p3
+    vote = refine.front_vote(p3.boxes, _detected(frames))
+    if abs(vote) < _CLEAR_FRONT:
+        return p3
+    boxes = p3.boxes
+    if vote < 0:
+        boxes = [
+            replace(b, heading=b.heading + (-math.pi if b.heading > 0 else math.pi))
+            for b in boxes
+        ]
+    return replace(p3, boxes=boxes, directed=[True] * len(boxes))
 
 
 def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
@@ -997,6 +1103,8 @@ def load_bag(
         )
         for tid, fs in line.items()
     }
+    # Only which way people face: nothing before depends on it.
+    p3 = with_facing(line, summary_of, p3, cfg.moving.smooth_window_s)
 
     return Bag(
         cfg,
@@ -1098,6 +1206,8 @@ def run(
         if tid in fits:
             p, outcome = apply_slf(cfg, fs, summary_of[tid], p, fits[tid])
             n_slf += outcome.accepted
+        # Last: everything before takes a front from motion alone.
+        p = with_front(fs, summary_of[tid].cls, p)
         n_aggregate += p.source == AGGREGATE
         n_linked += len({f.chunk_id for f in b.rows_of[tid]}) > 1
         refined = rows(fs, summary_of[tid], p, outcome)
