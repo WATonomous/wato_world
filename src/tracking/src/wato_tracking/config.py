@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -208,19 +208,32 @@ class GapsConfig(BaseModel):
     min_points: int = Field(default=5, ge=0)
 
 
-class ExistenceConfig(BaseModel):
-    """Vehicle tracks are judged on all of their evidence, for and against,
-    in place of `confirmation`'s count (existence.py). The witnesses' rates
-    are measured on the recording itself."""
+class FalseVehiclesConfig(BaseModel):
+    """A vehicle track the 3D detector never saw, though it was within its
+    range at confirmation.min_confident_vehicle instants or more, goes
+    (false_vehicles.py)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
-    # Fewer vehicle tracks than this (kept or not) can't tell the rates:
-    # `confirmation` decides.
-    min_tracks: int = Field(default=200, ge=2)
-    # Processes reading sweeps; null: half the cores.
-    workers: Optional[int] = Field(default=None, ge=1)
+    enabled: bool = True
+    # A track was seen too when a detector box of these classes holds the same
+    # returns: trailers and construction vehicles join no track, as the
+    # taxonomy has no such class. The rest is proposal_generation's:
+    # fusion_detector.min_score and ego_suppression_radius_m,
+    # fusion.min_shared_points and min_shared_fraction.
+    detector_classes: list[str] = Field(
+        default_factory=lambda: [
+            "car",
+            "truck",
+            "bus",
+            "trailer",
+            "construction_vehicle",
+        ]
+    )
+    min_score: float = Field(default=0.08, ge=0.0, le=1.0)
+    ego_suppression_radius_m: float = Field(default=2.5, ge=0.0)
+    min_shared_points: int = Field(default=5, ge=1)
+    min_shared_fraction: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
 class StitchConfig(BaseModel):
@@ -251,7 +264,7 @@ class ComponentConfig(BaseModel):
     filter: FilterConfig = Field(default_factory=FilterConfig)
     confirmation: ConfirmationConfig = Field(default_factory=ConfirmationConfig)
     gaps: GapsConfig = Field(default_factory=GapsConfig)
-    existence: ExistenceConfig = Field(default_factory=ExistenceConfig)
+    false_vehicles: FalseVehiclesConfig = Field(default_factory=FalseVehiclesConfig)
     stitch: StitchConfig = Field(default_factory=StitchConfig)
 
 

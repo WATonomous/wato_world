@@ -106,7 +106,7 @@ existing track missed (`gaps`, on by default). The rules are in
 `src/tracking/README.md` ("Left-over detector boxes", "Filling gaps"). tracking
 ranks independent boxes first and never counts detector + lift as two sources.
 Both are scored on the annotator's July 7 chunk 0005 labels
-(`docs/tracking_measurements.md`, "Half a thing", "Whole-track existence"); the
+(`docs/tracking_measurements.md`, "Half a thing", "Filling gaps"); the
 eight-view detector's whole added recall and false positives are not: that needs
 a frozen-input on/off comparison against those labels.
 

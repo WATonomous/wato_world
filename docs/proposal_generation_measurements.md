@@ -643,8 +643,8 @@ Tried and dropped:
 
 - Do a parked box's returns stay in the mask as the car drives past
   (parallax)? The tracks are too short to separate hedge from car.
-- The same evidence as a witness in the existence model
-  (`docs/tracking_measurements.md`, "Whole-track existence"): 17 hedge boxes
+- The same evidence as a witness in a model of whether a track exists
+  (`docs/tracking_measurements.md`, "False vehicles"): 17 hedge boxes
   left, but recall −2.5 points [−5.7, −0.3], two real labelled cars gone.
 
 ## Two halves of a car, one detector box (2026-12-24)
