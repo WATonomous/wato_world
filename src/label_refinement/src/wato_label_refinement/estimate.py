@@ -21,8 +21,9 @@ whose error scale (Noise) they share:
   seen           a source's side face against the box's, for a face the sensor
                  is in front of
   end, side      the same for faces it isn't, across the length and the width.
-                 Returns there stop short by more the fewer there are
-                 (Noise.reach)
+                 Returns stop short of a far end by what the laser can't see of
+                 it (far_ends), and of a far side by more the fewer there are
+                 (Noise.far_side): there the laser looks over the roof
   top            the detector's top face, less how far it sits too high
                  (Noise.detector_top)
   bottom         the detector's bottom face, less how far it sits too high
@@ -142,8 +143,11 @@ class Noise:
 
     sigma: dict[str, float]
     memory_s: dict[str, float]
-    # "end" and "side": (a, b), n returns' extent there is off by exp(a) n^b.
-    reach: dict[str, tuple[float, float]]
+    # (floor m, slope): how far off the returns' far end is, hypot(floor,
+    # slope * gap), where two beams next to each other are `gap` apart (far_ends).
+    far_end: tuple[float, float]
+    # (a, b): n returns' extent across the width is off by exp(a) n^b there.
+    far_side: tuple[float, float]
     # The returns' scale on a seen face; sigma["seen"] is the detector's.
     returns_seen: float
     # (a, b): the detector's top is a + b * range (m) above the roof, and its
@@ -151,13 +155,14 @@ class Noise:
     detector_top: tuple[float, float]
     detector_bottom: tuple[float, float]
 
-    def returns_scale(self, group: str, n: np.ndarray) -> np.ndarray:
-        """n returns' scale on a face; an unseen one's never under the
-        detector's."""
-        if group == "seen":
-            return np.full(np.shape(n), self.returns_seen)
-        a, b = self.reach[group]
-        return np.maximum(np.exp(a) * np.maximum(n, 1.0) ** b, self.sigma[group])
+    def returns_end(self, gap: np.ndarray) -> np.ndarray:
+        """The returns' scale on a far end."""
+        return np.hypot(self.far_end[0], self.far_end[1] * gap)
+
+    def returns_side(self, n: np.ndarray) -> np.ndarray:
+        """n returns' scale on a far side, never under the detector's."""
+        a, b = self.far_side
+        return np.maximum(np.exp(a) * np.maximum(n, 1.0) ** b, self.sigma["side"])
 
 
 @dataclass(frozen=True)
@@ -252,14 +257,15 @@ class Track:
     # (M, 3) x, y and time less t (s) of the returns' hull per frame.
     hulls: list[Optional[np.ndarray]]
     n_returns: np.ndarray  # (N,) how many returns the hull is of
+    step_rad: np.ndarray  # (N,) between a ring's neighbouring beams
     ground_z: np.ndarray  # (N,) ground height, where measured under the box
     size_mean: np.ndarray  # (3,) the class's l, w, h
     slips: bool  # its velocity may cross its heading (a person's)
     outlines: Outlines = field(default_factory=Outlines.none)
     roof: Roof = field(default_factory=Roof.none)
     still: bool = False  # parked: every frame has the one pose, but its bottom
-    # (N, 2) the way out of the end something nearer hides from the scanner, zero
-    # where none is (hidden.py).
+    # (N, 2, 2) the ways out of the ends something nearer hides from the scanner,
+    # zero where one isn't (hidden.py).
     hidden: Optional[np.ndarray] = None
 
     @property
@@ -273,7 +279,9 @@ class View:
     """What a whole solve takes as given, so its objective doesn't jump."""
 
     seen: np.ndarray  # (N, 4) facing()
-    bound: np.ndarray  # (N, 4) hidden_ends()
+    bound: np.ndarray  # (N, 4) the returns say only how far it reaches at least
+    gap: np.ndarray  # (N, 4) far_ends()
+    beyond: np.ndarray  # (N, 4) far_ends()
     driven_m: np.ndarray  # (N - 1,) from each frame to the next
     front: float  # 1 where the state's heading points forwards, -1 backwards
 
@@ -437,25 +445,67 @@ def facing(trk: Track, xyh: np.ndarray, size: np.ndarray) -> np.ndarray:
     )
 
 
-def hidden_ends(trk: Track, heading: np.ndarray, seen: np.ndarray) -> np.ndarray:
-    """(N, 4) bool, the FACES in front of the sensor that something nearer hides
-    (Track.hidden): the box reaches at least as far as the returns there, and
-    nothing says how much further. seen: facing()."""
-    out = np.zeros_like(seen)
+def hidden_ends(trk: Track, heading: np.ndarray) -> np.ndarray:
+    """(N, 4) bool, the FACES that something nearer hides (Track.hidden): the box
+    reaches at least as far as the returns there, and nothing says how much
+    further."""
+    out = np.zeros((len(heading), 4), bool)
     if trk.hidden is not None:
-        way = trk.hidden[:, 0] * np.cos(heading) + trk.hidden[:, 1] * np.sin(heading)
-        out[:, :2] = seen[:, :2] & (np.outer(way, [1, -1]) > 0)
+        axis = np.column_stack([np.cos(heading), np.sin(heading)])
+        way = np.einsum("nek,nk->ne", trk.hidden, axis)
+        out[:, 0], out[:, 1] = (way > 0).any(1), (way < 0).any(1)
     return out
+
+
+def far_ends(
+    trk: Track, xyh: np.ndarray, size: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """((N, 4) m between two neighbouring beams where the side the sensor is in
+    front of meets each end, (N, 4) m that end lies beyond the last return on
+    it, in the middle), of the ends among the FACES the sensor isn't in front of;
+    zero elsewhere.
+
+    At angle a to the side, beams a step apart meet it step * range / sin(a)
+    apart: the last one lands anywhere within that of where the side turns out
+    of sight. It turns before the end, for the corner is round: by
+    ROUNDED_M * (1 - sin(a)), and the end is bowed. With no side in sight the
+    gap is infinite: every return is on the other end."""
+    c, s = np.cos(xyh[:, 2]), np.sin(xyh[:, 2])
+    gx, gy = trk.ego[:, 0] - xyh[:, 0], trk.ego[:, 1] - xyh[:, 1]
+    along, across = c * gx + s * gy, np.abs(c * gy - s * gx)
+    off = np.maximum(across - size[1] / 2, 0)
+    gap, beyond = np.zeros((len(xyh), 4)), np.zeros((len(xyh), 4))
+    for f in (0, 1):
+        away = size[0] / 2 - FACES[f][0] * along
+        far = away >= 0
+        gap[far & (off == 0), f] = np.inf
+        m = far & (off > 0)
+        r = np.hypot(off[m], away[m])
+        gap[m, f] = trk.step_rad[m] * r**2 / off[m]
+        beyond[far, f] = ROUNDED_M + BOWED_M / 2 + gap[far, f] / 2
+        beyond[m, f] -= ROUNDED_M * off[m] / r
+    return gap, beyond
+
+
+def only_bounds(
+    trk: Track, xyh: np.ndarray, size: np.ndarray, gap: np.ndarray
+) -> np.ndarray:
+    """(N, 4) bool, the FACES that reach at least as far as the returns, which
+    say no more: a hidden end, and a far one that hardly a beam lands near."""
+    return hidden_ends(trk, xyh[:, 2]) | (gap >= size[0] / 2)
 
 
 def view(trk: Track, xyh: np.ndarray, size: np.ndarray) -> View:
     # A state's heading is known modulo pi. The detector's boxes know their
     # front: over a track it is one side, whichever way the car drives.
     ahead = np.nansum(np.cos(trk.det[:, 3] - xyh[:, 2]))
-    seen = facing(trk, xyh, size)
+    gap, beyond = far_ends(trk, xyh, size)
+    bound = only_bounds(trk, xyh, size, gap)
     return View(
-        seen,
-        hidden_ends(trk, xyh[:, 2], seen),
+        facing(trk, xyh, size),
+        bound,
+        np.where(bound, 0.0, gap),
+        np.where(bound, 0.0, beyond),
         np.hypot(*np.diff(xyh[:, :2], axis=0).T),
         -1.0 if ahead < 0 else 1.0,
     )
@@ -486,14 +536,15 @@ def residuals(
             d = (-c[k], -sn[k], o) if along else (sn[k], -c[k], -o)
             hidden = "end" if along else "side"
             per = np.ones(len(k))
-            if source == _RETURNS:
-                per = noise.sigma[hidden] / noise.returns_scale(
-                    hidden, trk.n_returns[k]
-                )
             kinds = [("seen", seen[k, f]), (hidden, ~seen[k, f])]
             if source == _RETURNS:  # a bound asks nothing of a box that reaches it
+                per = noise.sigma[hidden] / (
+                    noise.returns_end(view.gap[k, f])
+                    if along
+                    else noise.returns_side(trk.n_returns[k])
+                )
                 bound = view.bound[k, f]
-                kinds = [("seen", seen[k, f] & ~bound), kinds[1], ("seen", bound)]
+                kinds = [(g, m & ~bound) for g, m in kinds] + [("seen", bound)]
             for q, (g, m) in enumerate(kinds):
                 by = (
                     per[m]
@@ -558,7 +609,7 @@ def residuals(
             )
             for f, (sign, along) in enumerate(FACES):
                 far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
-        faces(_RETURNS, h, *np.moveaxis(far, 2, 0), np.zeros((h.size, 4)))
+        faces(_RETURNS, h, *np.moveaxis(far, 2, 0), view.beyond[h])
     k = np.flatnonzero(np.isfinite(trk.ground_z))
     bottom(_GROUND, k, trk.ground_z[k])
 

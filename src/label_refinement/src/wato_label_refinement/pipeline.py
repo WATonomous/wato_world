@@ -103,11 +103,12 @@ class Returns:
     hull: np.ndarray
     n: int
     t: float  # their mean time, s less the frame's stamp
-    hidden: Optional[np.ndarray] = None  # hidden.hidden_end()
+    step_rad: float  # between a ring's neighbouring beams
+    hidden: np.ndarray  # hidden.hidden_ends()
 
     @classmethod
     def of(
-        cls, xyz: np.ndarray, t: np.ndarray, hidden: Optional[np.ndarray] = None
+        cls, xyz: np.ndarray, t: np.ndarray, step_rad: float, hidden: np.ndarray
     ) -> "Returns":
         xyt = np.column_stack([xyz[:, :2], t])
         mean = float(t.mean())
@@ -118,7 +119,7 @@ class Returns:
                 xyt = xyt[ConvexHull(unit).vertices]
             except QhullError:  # in one plane
                 pass
-        return cls(xyt, len(xyz), mean, hidden)
+        return cls(xyt, len(xyz), mean, step_rad, hidden)
 
 
 def _box(f: Union[TrackFrame, DetectorBox]) -> Box3D:
@@ -290,30 +291,26 @@ def gather(
                 # The fused box may be fit to the returns, and end where they do.
                 whose = _box(f.detector or f)
                 its = points_in_box(xyz, whose, _COUNT_MARGIN_M)
-                behind = hidden.hidden_end(
-                    whose,
-                    [
-                        hidden.beams_to_end(
-                            xyz[first : first + up.size],
-                            w.origin,
-                            its[first : first + up.size],
-                            whose,
-                            times.sensor(s),
-                        )
-                        for s, w, up, first, _ in whole
-                    ],
-                )
+                ends = [
+                    hidden.beams_to_end(
+                        xyz[first : first + up.size],
+                        w.origin,
+                        its[first : first + up.size],
+                        whose,
+                        times.sensor(s),
+                    )
+                    for s, w, up, first, _ in whole
+                ]
                 on &= claimed <= own[f.track_id]
                 if f.track_id in parked:
                     on &= ~moving
-                if on.any():
-                    out.returns[_key(f)] = Returns.of(
-                        xyz[on], np.concatenate(fired)[on], behind
-                    )
                 out.beams[_key(f)] = []
                 for s, w, up, first, t in whole:
                     hit = np.zeros(w.n_points, bool)
                     hit[up] = on[first : first + up.size]
+                    ends += hidden.beams_past_side(
+                        w.xyz, w.origin, hit, whose, times.sensor(s)
+                    )
                     out.beams[_key(f)].append(
                         roof.near(
                             w.xyz,
@@ -324,6 +321,13 @@ def gather(
                             measured[f.track_id],
                             times.sensor(s),
                         )
+                    )
+                if on.any():
+                    out.returns[_key(f)] = Returns.of(
+                        xyz[on],
+                        np.concatenate(fired)[on],
+                        float(np.radians(times.sensor(sid).azimuth_res_deg)),
+                        hidden.hidden_ends(whose, ends),
                     )
         for f in pooling:
             mine = own[f.track_id]
@@ -425,7 +429,8 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
     over = []
     n_returns = np.zeros(n)
     hulls: list[Optional[np.ndarray]] = [None] * n
-    behind = np.zeros((n, 2))
+    step_rad = np.zeros(n)
+    behind = np.zeros((n, 2, 2))
     for i, f in enumerate(frames):
         d = f.detector
         if trusted[i] and d is not None:
@@ -442,8 +447,7 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
         if trusted[i] and r is not None and r.n >= 3:
             hulls[i] = r.hull - [*origin[:2], 0.0]
             n_returns[i], lag[i] = r.n, r.t
-            if r.hidden is not None:
-                behind[i] = r.hidden
+            step_rad[i], behind[i] = r.step_rad, r.hidden
         ground, box = b.grounds[f.chunk_id], p3.boxes[i]
         if trusted[i]:
             for part in b.seen.beams.get(_key(f), ()):
@@ -470,6 +474,7 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
         det=det,
         hulls=hulls,
         n_returns=n_returns,
+        step_rad=step_rad,
         ground_z=ground_z,
         size_mean=np.array(CLASS_MEAN_SIZE_M[cls]),
         slips=cls == "pedestrian",

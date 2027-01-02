@@ -1,4 +1,4 @@
-"""Which end of a vehicle something nearer hides from the scanner.
+"""Which ends of a vehicle something nearer hides from the scanner.
 
 The returns' outermost point is where a vehicle ends only if the laser could
 reach that end. A parked car behind another shows its far half: its returns
@@ -9,11 +9,14 @@ Asked of the frame's observed box, whose end may be a little off: a beam counts
 as stopped only when it is nearer than every return of the vehicle. Only the
 lower half of the end is asked, where its bumper sticks out furthest and no
 bonnet lets a beam past.
+
+The end away from the scanner shows as the last return along the side it is
+beside. What hides it starts there: the beams next to that return stop nearer.
 """
 
 from __future__ import annotations
 
-from typing import Iterable, Optional
+from typing import Iterable
 
 import numpy as np
 
@@ -55,16 +58,52 @@ def beams_to_end(
     return end, int((m & nearer).sum()), int(m.sum())
 
 
-def hidden_end(
-    box: Box3D, seen: Iterable[tuple[float, int, int]]
-) -> Optional[np.ndarray]:
-    """(2,) the way out of the box's hidden end, from beams_to_end of each of
-    the frame's sweeps, or None: hidden where at least half of the beams that
-    went to an end stopped before it."""
-    seen = list(seen)
+def beams_past_side(
+    xyz: np.ndarray,
+    origin: np.ndarray,
+    on: np.ndarray,
+    box: Box3D,
+    scanner: SensorModel,
+) -> list[tuple[float, int, int]]:
+    """beams_to_end's answer for each end the scanner isn't in front of, along
+    the side it is in front of: of a sweep's returns xyz (N, 3), ground and all,
+    those next to the vehicle's last one that way, at its heights. Empty where
+    it is in front of no side."""
+    c, s = np.cos(box.heading), np.sin(box.heading)
+    to = origin[:2] - [box.cx, box.cy]
+    along, across = to @ [c, s], to @ [-s, c]
+    if abs(across) <= box.w / 2 or not on.any():
+        return []
+    ray = xyz - origin
+    range_m = np.maximum(np.hypot(ray[:, 0], ray[:, 1]), 1e-6)
+    # From the box's middle, growing towards the end its heading points to.
+    turn = np.arctan2(ray[:, :2] @ [to[1], -to[0]], -(ray[:, :2] @ to))
+    turn *= np.sign(across)
+    step = np.radians(scanner.azimuth_res_deg)
+    out = []
     for end in (1.0, -1.0):
+        if end * along > box.l / 2:
+            continue
+        last = (end * turn[on]).max()
+        r = range_m[on & (end * turn >= last - step)].min()
+        over = origin[2] + ray[:, 2] / range_m * r - (box.cz - box.h / 2)
+        # A spin is never quite even: the next beam is about one step on.
+        m = ~on & (end * turn > last) & (end * turn <= last + 1.5 * step)
+        m &= (over > _KERB_M) & (over < box.h)
+        nearer = range_m < r - scanner.range_sigma_m
+        out.append((end, int((m & nearer).sum()), int(m.sum())))
+    return out
+
+
+def hidden_ends(box: Box3D, seen: Iterable[tuple[float, int, int]]) -> np.ndarray:
+    """(2, 2) the ways out of the box's front and rear, each zero unless hidden,
+    from beams_to_end and beams_past_side of the frame's sweeps: hidden where at
+    least half of the beams that went to an end stopped before it."""
+    seen = list(seen)
+    out = np.zeros((2, 2))
+    for row, end in enumerate((1.0, -1.0)):
         stopped = sum(n for e, n, _ in seen if e == end)
         every = sum(n for e, _, n in seen if e == end)
         if stopped and 2 * stopped >= every:
-            return end * np.array([np.cos(box.heading), np.sin(box.heading)])
-    return None
+            out[row] = end * np.cos(box.heading), end * np.sin(box.heading)
+    return out

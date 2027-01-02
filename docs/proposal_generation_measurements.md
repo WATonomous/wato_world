@@ -688,3 +688,29 @@ corrected angles, it joins 27 boxes of 11 instances; each instance was looked at
 the images and is one vehicle. The detector's scores there go down to 0.24, so the test
 is on the points, not the score. No join on nuScenes scene 1100. No test of a
 pickup with a trailer: none was recorded.
+
+## Chain radius of a lifted vehicle (2027-01-01)
+
+`largest_group` keeps every claimed return chained within 2.0 m, far more than
+the gap between two beams on a vehicle, so a wall just behind one can stay in its
+box (`0001-18`, `docs/label_refinement_measurements.md`, "The far end by
+geometry"). Would a smaller radius help? What 2.0 m keeps was cut into parts at
+0.5 m, and a part judged where the row has a detector box: wrong when its middle
+lies over 0.5 m outside that box, right when inside. Cut means not in the largest
+part any more. July 7 (664 wrong, 134,152 right parts) and November 24 (2,232 and
+41,426), every owned frame:
+
+| radius | wrong parts cut, July / November | right parts lost, July / November |
+|---|---|---|
+| 0.5 m | 99 / 98 % | 67 / 43 % |
+| 0.75 m | 90 / 82 % | 28 / 17 % |
+| 1.0 m | 83 / 64 % | 13 / 7 % |
+| 1.5 m | 60 / 33 % | 3 / 2 % |
+| 2, 4, 8 gaps between beams, at most 2 m | 42, 10, 3 / 77, 58, 33 % | 7, 3, 0 / 33, 18, 11 % |
+
+The marks were half of the wrong parts for at most a tenth of the right ones, and
+five finished vehicles repaired or a quarter fewer impossible sizes among the cars
+without any detector box. No rule does the first on both recordings. None does the
+second either: of those cars' boxes 93 % (July) and 94 % (November) have a size no
+car has, nearly all too small, and a smaller radius only adds to them. So it stays
+at 2.0 m.

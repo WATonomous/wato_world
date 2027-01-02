@@ -4,6 +4,7 @@ simulated cars whose errors are known."""
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -21,7 +22,8 @@ NOISE = estimate.Noise(
         sink=estimate.SINK, size=0.29,
     ),
     memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
-    reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
+    far_end=(0.08, 0.8),
+    far_side=(-0.33, -0.31),
     returns_seen=0.08,
     detector_top=(0.0, 0.0),
     detector_bottom=(0.0, 0.0),
@@ -44,6 +46,17 @@ def _at_once(xy):
     """Returns the laser took the moment it passed the car."""
     xy = np.asarray(xy, float)
     return np.column_stack([xy, np.zeros(len(xy))])
+
+
+STEP = np.radians(0.4)
+
+
+def _short(at, ego, size=SIZE):
+    """How far the returns stop before the front and the rear of a car heading +x,
+    test_the_far_end_lies_where_geometry_says; nothing where no side shows."""
+    trk = SimpleNamespace(ego=np.array([ego], float), step_rad=np.array([STEP]))
+    beyond = estimate.far_ends(trk, np.array([[*at, 0.0]]), np.asarray(size))[1]
+    return np.where(np.isfinite(beyond), beyond, 0.0)[0, :2]
 
 
 def _car(
@@ -78,7 +91,8 @@ def _car(
         for i in range(n):
             x, y = truth[i, :2]
             hl, hw = size[0] / 2, size[1] / 2
-            side = [[x - hl, y - hw], [x + hl, y - hw], [x, y - hw + 0.3]]
+            front, rear = np.array([hl, -hl]) + [-1, 1] * _short((x, y), ego, size)
+            side = [[x + rear, y - hw], [x + front, y - hw], [x, y - hw + 0.3]]
             # In front of or behind the ego the far corner of that end shows.
             if abs(x - ego[0]) > hl:
                 side.append([x - np.sign(x - ego[0]) * hl, y + hw])
@@ -92,6 +106,7 @@ def _car(
         det=det,
         hulls=hulls,
         n_returns=np.full(n, float(n_returns)),
+        step_rad=np.full(n, STEP),
         ground_z=ground,
         size_mean=MEAN,
         slips=False,
@@ -311,6 +326,117 @@ def test_a_car_followed_from_behind_keeps_its_length():
     np.testing.assert_allclose(sol.size, SIZE, atol=0.1)
 
 
+def _last_returns(centre, heading, step, phase, size=SIZE):
+    """How far the last return of a laser at the origin lies before the front and
+    the rear of a car with round corners and bowed ends."""
+    r = estimate.ROUNDED_M
+    half = np.array([size[0] - estimate.BOWED_M, size[1]]) / 2 - r
+    bend = np.linspace(0, np.pi / 2, 400)
+    arc = np.column_stack([np.cos(bend), np.sin(bend)]) * r + half
+    outline = np.vstack(
+        [arc, (arc * [-1, 1])[::-1], arc * [-1, -1], (arc * [1, -1])[::-1], arc[:1]]
+    )
+    c, s = np.cos(heading), np.sin(heading)
+    a = np.asarray(centre) + outline @ np.array([[c, s], [-s, c]])
+    b = np.roll(a, -1, axis=0)
+    way = phase * step + np.arange(-np.pi, np.pi, step)
+    way = np.column_stack([np.cos(way), np.sin(way)])
+    on = []
+    for u in way:
+        p, q = a @ [-u[1], u[0]], b @ [-u[1], u[0]]
+        m = (p <= 0) != (q <= 0)
+        if m.any():
+            f = (p / (p - q + 1e-300))[m, None]
+            hit = a[m] + f * (b[m] - a[m])
+            far = hit @ u
+            if (far > 0).any():
+                on.append(hit[far > 0][np.argmin(far[far > 0])])
+    along = (np.array(on) - centre) @ [c, s]
+    return np.array([size[0] / 2 - along.max(), size[0] / 2 + along.min()])
+
+
+@pytest.mark.parametrize(
+    "centre, heading, far",
+    [
+        ((20.0, 6.0), 0.0, [0]),  # its rear and a side
+        ((20.0, 6.0), np.pi, [1]),  # the same, its heading the other way
+        ((1.0, 8.0), 0.0, [0, 1]),  # beside it, between its ends
+        ((12.0, -9.0), 0.4, [0]),
+    ],
+)
+def test_the_far_end_lies_where_geometry_says(centre, heading, far):
+    short = np.array(
+        [_last_returns(centre, heading, STEP, p) for p in np.arange(0, 1, 0.05)]
+    )
+    trk, _ = _car(t=[0.0])
+    trk = replace(trk, ego=np.zeros((1, 2)), step_rad=np.array([STEP]))
+    gap, beyond = estimate.far_ends(trk, np.array([[*centre, heading]]), SIZE)
+    assert np.flatnonzero(gap[0]).tolist() == far
+    for f in far:
+        # The last beam lands on the round corner, not on a straight side: up to a
+        # decimetre further back.
+        assert short[:, f].mean() == pytest.approx(beyond[0, f], abs=0.12)
+        assert np.ptp(short[:, f]) < 2 * gap[0, f] + 0.02
+    assert (beyond[0, [f for f in range(4) if f not in far]] == 0).all()
+
+
+@pytest.mark.parametrize("n_returns", [30, 4000])
+def test_a_car_seen_from_its_end_is_as_long_as_the_detector_has_it(n_returns):
+    """However many returns its rear gives, none says where its front is."""
+    trk, truth = _car(speed=9.0, det_sigma=0.05)
+    y = np.linspace(-0.95, 0.95, 30)
+    rear = np.column_stack([np.full(30, -SIZE[0] / 2), y])
+    trk = replace(
+        trk,
+        ego=truth[:, :2] - [20.0, 0.0],
+        hulls=[_at_once(rear + x[:2]) for x in truth],
+        n_returns=np.full(40, float(n_returns)),
+    )
+    sol = _solve(trk, truth, size=(1.0, 1.9, 1.6))
+    assert sol.size[0] == pytest.approx(SIZE[0], abs=0.15)
+    assert estimate.view(trk, truth, SIZE).bound[:, 0].all()
+
+
+def test_beams_further_apart_say_less_about_the_far_end():
+    rng = np.random.default_rng(0)
+    gap = rng.uniform(0.02, 2.0, 20000)
+    d = rng.standard_t(estimate.NU, len(gap)) * np.hypot(0.2, 0.6 * gap)
+    np.testing.assert_allclose(noise._widening(d, gap), [0.2, 0.6], rtol=0.05)
+
+
+def _lasting(rng, tau, new, n=400, dt=0.05):
+    """(times, errors) of a unit error that lasts tau s, `new` of it new in every
+    frame."""
+    keep = np.exp(-dt / tau)
+    e = np.empty(n)
+    e[0] = rng.normal()
+    for i in range(1, n):
+        e[i] = keep * e[i - 1] + np.sqrt(1 - keep**2) * rng.normal()
+    return np.arange(n) * dt, np.sqrt(1 - new) * e + np.sqrt(new) * rng.normal(size=n)
+
+
+def test_what_is_new_in_every_frame_hides_no_lasting_error_at_a_far_end():
+    rng = np.random.default_rng(0)
+    series = [_lasting(rng, 1.0, 0.25) for _ in range(150)]
+    assert noise._memory(series) < 0.25
+    assert noise._lasting_memory(series) == pytest.approx(1.0, rel=0.25)
+    clean = [_lasting(rng, 1.0, 0.0) for _ in range(150)]
+    assert noise._lasting_memory(clean) == pytest.approx(noise._memory(clean), rel=0.1)
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [
+        np.ones(200),  # falls by nothing
+        np.tile([1.0, -1.0], 100),  # one apart they disagree
+        np.array([1.0, 0.9]),  # no three frames
+    ],
+)
+def test_a_lasting_error_that_cant_be_told_is_the_lag_one_measures(errors):
+    series = [(np.arange(len(errors)) * 0.05, errors)]
+    assert noise._lasting_memory(series) == noise._memory(series)
+
+
 def test_frames_nothing_measured_are_carried_by_the_path():
     trk, truth = _car()
     trk.det[10:20] = np.nan
@@ -350,7 +476,8 @@ def test_an_error_that_stays_counts_once_not_once_per_frame():
         n = estimate.Noise(
             NOISE.sigma,
             {g: memory_s for g in estimate.MEASURED},
-            NOISE.reach,
+            NOISE.far_end,
+            NOISE.far_side,
             NOISE.returns_seen,
             NOISE.detector_top,
             NOISE.detector_bottom,
@@ -387,7 +514,8 @@ def test_too_few_frames_keep_the_starting_noise():
     got, sols, unseen = noise.scales([(trk, truth, SIZE)], rounds=1)
     assert {"seen", "end", "side", "bottom", "width", "bearing", "acc"} <= set(unseen)
     assert got.sigma["seen"] == noise.START.sigma["seen"]
-    assert got.reach == noise.START.reach
+    assert got.far_end == noise.START.far_end
+    assert got.far_side == noise.START.far_side
     assert len(sols) == 1
 
 
@@ -408,9 +536,10 @@ def _swept(speed=14.0, sweep=0.05, n=60):
         if i in (n * 11 // 12 - 1, n * 11 // 12, n * 11 // 12 + 1):
             lag = np.array([0.0, -sweep, -sweep, 0.0])
         x = -12 + speed * (stamps[i] + lag)
-        hulls.append(
-            np.column_stack([corners + np.column_stack([x, np.full(4, 6.0)]), lag])
-        )
+        at = corners + np.column_stack([x, np.full(4, 6.0)])
+        front, rear = _short((x.mean(), 6.0), (0.0, 0.0))
+        at[:, 0] += np.where(corners[:, 0] > 0, -front, rear) * (corners[:, 0] != 0)
+        hulls.append(np.column_stack([at, lag]))
         passed.append(lag.mean())
     passed = np.array(passed)
     t = estimate.frame_times(stamps + passed, stamps)
@@ -586,7 +715,8 @@ def _seen_short(cut, ahead):
     behind it, else in front."""
     trk, truth = _car(speed=9.0, det_sigma=0.03)
     way = 1.0 if ahead else -1.0
-    across, along = np.linspace(-0.95, 0.95, 20), np.linspace(cut - 2.25, 2.25, 20)
+    far = 2.25 - _short((0, 0), (-way * 15.0, -3.0))[0 if ahead else 1]
+    across, along = np.linspace(-0.95, 0.95, 20), np.linspace(cut - 2.25, far, 20)
     near = np.column_stack([np.full(20, way * (cut - 2.25)), across])
     side = np.column_stack([way * along, np.full(20, -0.95)])
     hulls = [_at_once(np.vstack([near, side]) + [x, 6]) for x in truth[:, 0]]
@@ -596,7 +726,7 @@ def _seen_short(cut, ahead):
         hulls=hulls,
         n_returns=np.full(40, 100.0),
     )
-    return trk, truth, np.tile([-way, 0.0], (40, 1))
+    return trk, truth, np.tile([[-way, 0.0], [0.0, 0.0]], (40, 1, 1))
 
 
 @pytest.mark.parametrize("ahead", [True, False])

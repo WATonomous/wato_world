@@ -108,6 +108,11 @@ once, everything that measured it.
   over its roof (`roof.py`); the outlines of its masks (`outlines.py`,
   `estimate.outlines`). Only confident frames' boxes and returns measure; the path
   carries the box through the others, and across gaps of any length.
+- **The far end** (`estimate.far_ends`), the one the scanner isn't in front of,
+  lies further than the last return on the side that leads to it, by what the round
+  corner and the distance between two beams there make it. With no side in sight,
+  or a gap of half the length, the returns say only how far the vehicle reaches at
+  least.
 - **What something nearer hides** is a bound, not an end: the vehicle reaches at
   least that far (`outlines.covered`, `hidden.py`). The noise isn't measured on
   either.

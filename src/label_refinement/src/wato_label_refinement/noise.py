@@ -39,10 +39,14 @@ difference from the ground first.
 The top has a reference of its own, the laser beams that pass over a vehicle
 (roof.py): the detector's is measured against the estimate's, below.
 
-On a face the sensor isn't in front of, the returns stop short by an amount
-that falls as there are more of them: the difference's scale is fit as a power
-of their number, the detector is given its share of what is left at the most
-returns, and the returns the whole difference.
+On a far side the returns stop short by an amount that falls as there are more
+of them: the difference's scale is fit as a power of their number, the detector
+is given its share of what is left at the most returns, and the returns the
+whole difference. At a far end they stop short by what geometry says
+(estimate.far_ends) and are off by more the further apart the beams land there,
+but the detector isn't: its error is its share of all the differences, and the
+returns' what that leaves where the beams land close together, and all that the
+gap adds.
 
 **Motion and size: expectation-maximization** with the measurement scales held
 (Shumway & Stoffer 1982): a track's acceleration, turn and climb, its
@@ -71,7 +75,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 import yaml
-from scipy.optimize import nnls
+from scipy.optimize import minimize, nnls
 
 from wato_common.provenance import environment
 from wato_common.sweep_times import SweepTimes
@@ -95,7 +99,8 @@ START = Noise(
         width=0.14, bearing=0.10, acc=0.39, turn=0.034, climb=0.074, size=0.097,
     ),
     memory_s=dict(seen=0.19, end=0.54, side=0.22, top=0.81, bottom=0.43, yaw=0.63, width=0.52, bearing=0.58),
-    reach=dict(end=(2.1, -0.49), side=(-0.59, -0.27)),
+    far_end=(0.1, 0.8),
+    far_side=(-0.59, -0.27),
     returns_seen=0.11,
     detector_top=(0.10, 0.005),
     detector_bottom=(0.03, 0.0015),
@@ -141,6 +146,32 @@ def _memory(series: list[tuple[np.ndarray, np.ndarray]]) -> float:
     return float(-np.median(dt) / np.log(np.clip(rho, 1e-3, 1 - 1e-6)))
 
 
+def _lasting_memory(series: list[tuple[np.ndarray, np.ndarray]]) -> float:
+    """_memory of the part of the error that lasts: by how much the correlation
+    falls from one frame apart to two. What is new in every frame is in both, so
+    it drops out of their ratio; _memory takes it for forgetting. Where the ratio
+    can't be told, _memory.
+
+    For a far end alone: its rows say nothing but the vehicle's length, one number
+    a track. The others also smooth the path from frame to frame, where what is
+    new in every frame counts."""
+    steps = np.concatenate([np.diff(t) for t, _ in series])
+    near = 1.5 * np.median(steps)
+    threes = [
+        np.column_stack([e[:-2], e[1:-1], e[2:]])[
+            np.maximum(np.diff(t)[:-1], np.diff(t)[1:]) <= near
+        ]
+        for t, e in series
+        if len(t) > 2
+    ]
+    x = np.concatenate([np.zeros((0, 3)), *threes])
+    one = float(x[:, 0] @ x[:, 1] + x[:, 1] @ x[:, 2]) / 2
+    two = float(x[:, 0] @ x[:, 2])
+    if len(x) < _MIN_COUNT or not 0 < two < one:
+        return _memory(series)
+    return float(-np.median(steps[steps <= near]) / np.log(two / one))
+
+
 def _velocity(trk: Track, xyh: np.ndarray) -> np.ndarray:
     if len(trk.t) < 2:
         return np.zeros((len(trk.t), 2))
@@ -148,13 +179,15 @@ def _velocity(trk: Track, xyh: np.ndarray) -> np.ndarray:
 
 
 def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
-    """{group: [(times, differences, returns), ...]} of the detector's faces less the
+    """{group: [(times, differences, with), ...]} of the detector's faces less the
     returns' along the track, each face its own series; the bottom's are less
-    the ground's, with the range in place of the returns.
+    the ground's. with: what they may grow with, the gap between two beams on a
+    far end, the range for the bottom, else the number of returns.
     xyh, size: any reasonable box per frame, to tell seen faces from unseen, and
     how fast the object goes."""
     seen = estimate.facing(trk, xyh, size)
-    hidden = estimate.hidden_ends(trk, xyh[:, 2], seen)
+    gap, beyond = estimate.far_ends(trk, xyh, size)
+    bound = estimate.only_bounds(trk, xyh, size, gap)
     velocity = _velocity(trk, xyh)
     side: dict[tuple[str, int], list[tuple[float, float, float]]] = {}
     for i, hull in enumerate(trk.hulls):
@@ -169,11 +202,12 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
         flip = -1.0 if np.cos(trk.det[i, 3] - xyh[i, 2]) < 0 else 1.0
         for f, (sign, along) in enumerate(estimate.FACES):
             reach = float(np.max(flip * sign * (u if along else v)))
-            d = trk.det[i, 4 if along else 5] / 2 - reach
-            if hidden[i, f]:  # where the returns stop is not where it ends
+            if bound[i, f]:  # where the returns stop is not where it ends
                 continue
+            d = trk.det[i, 4 if along else 5] / 2 - reach - beyond[i, f]
             g = "seen" if seen[i, f] else "end" if along else "side"
-            side.setdefault((g, f), []).append((trk.t[i], d, trk.n_returns[i]))
+            x = gap[i, f] if g == "end" else trk.n_returns[i]
+            side.setdefault((g, f), []).append((trk.t[i], d, x))
     out: dict[str, list] = {g: [] for g in (*BY_DIFFERENCE, *UNSEEN)}
     for (g, _), rows in side.items():
         out[g].append(tuple(np.array(rows).T))
@@ -207,8 +241,7 @@ class Widths:
 
 def widths(trk: Track, xyh: np.ndarray, size: np.ndarray) -> Widths:
     o = trk.outlines
-    near = estimate.facing(trk, xyh, size)
-    hidden = estimate.hidden_ends(trk, xyh[:, 2], near).any(1)
+    hidden = estimate.hidden_ends(trk, xyh[:, 2]).any(1)
     keep = np.array(
         [
             trk.hulls[k] is not None and bool(np.isfinite(trk.det[k, 0]))
@@ -344,6 +377,18 @@ def _power(d: np.ndarray, n: np.ndarray) -> tuple[float, float]:
     return float(a), min(float(b), 0.0)
 
 
+def _widening(d: np.ndarray, gap: np.ndarray) -> tuple[float, float]:
+    """(a, b): the differences' scale as hypot(a, b * gap), the likeliest under
+    Student's t."""
+
+    def surprise(x):
+        s2 = np.exp(2 * x[0]) + np.exp(2 * x[1]) * gap**2
+        return float((np.log(s2) + (NU + 1) * np.log1p(d**2 / (NU * s2))).sum())
+
+    a, b = np.exp(minimize(surprise, np.log([0.2, 0.5]), method="Nelder-Mead").x)
+    return float(a), float(b)
+
+
 def _compared(tracks) -> list[Widths]:
     """The tracks' images all three sources are in, or [] where the recording
     has too few."""
@@ -429,21 +474,28 @@ def scales(
             memory[g] = _memory(_clip(series, scale))
     else:
         unseen += OUTLINE
-    reach = dict(START.reach)
+    far_end, far_side = START.far_end, START.far_side
     for g in UNSEEN:
         series = [x for d in found for x in d[g]]
         if sum(len(x[1]) for x in series) < 10 * _MIN_COUNT:
             unseen.append(g)
             continue
-        n = np.concatenate([x[2] for x in series])
-        a, b = _power(np.concatenate([x[1] for x in series]), n)
-        full = float(np.exp(a) * np.percentile(n, 95) ** b)
+        d, x = (np.concatenate([s[k] for s in series]) for k in (1, 2))
         part = share.detector[g] if share else 0.5
-        sigma[g], reach[g] = full * float(np.sqrt(part)), (a, b)
-        memory[g] = _memory(
-            _clip([(t, d / (np.exp(a) * m**b)) for t, d, m in series], 1.0)
-        )
-    given = dict(reach=reach, returns_seen=returns_seen)
+        if g == "end":
+            least, slope = _widening(d, x)
+            # Neither source is ever perfect.
+            own = min(part * _t_scale(d) ** 2, 0.98 * least**2)
+            far_end = float(np.sqrt(least**2 - own)), slope
+            sigma[g] = float(np.sqrt(own))
+            scaled = [(t, d / np.hypot(least, slope * m)) for t, d, m in series]
+        else:
+            a, b = far_side = _power(d, x)
+            sigma[g] = float(np.exp(a) * np.percentile(x, 95) ** b * np.sqrt(part))
+            scaled = [(t, d / (np.exp(a) * m**b)) for t, d, m in series]
+        lasts = _lasting_memory if g == "end" else _memory
+        memory[g] = lasts(_clip(scaled, 1.0))
+    given = dict(far_end=far_end, far_side=far_side, returns_seen=returns_seen)
     noise = Noise(
         sigma,
         memory,
@@ -536,7 +588,8 @@ def load(path: Optional[str]) -> Noise:
         return Noise(
             sigma={**{g: float(v["sigma"][g]) for g in measured}, **estimate.GIVEN},
             memory_s={g: float(v["memory_s"][g]) for g in MEASURED},
-            reach={g: _pair(v["reach"][g]) for g in UNSEEN},
+            far_end=_pair(v["far_end"]),
+            far_side=_pair(v["far_side"]),
             returns_seen=float(v["returns_seen"]),
             detector_top=_pair(v["detector_top"]),
             detector_bottom=_pair(v["detector_bottom"]),
