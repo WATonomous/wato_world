@@ -9,7 +9,7 @@ import pytest
 
 from wato_common.artifact_store import refined_labels_path
 from wato_common.artifacts import ArtifactFormatError, refined_labels as rl
-from wato_common.io.parquet_io import write_table
+from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import REFINED_TRACK_SCHEMA, RefinedTrackRow
 
 BAG = "b"
@@ -71,6 +71,17 @@ def _bag():
             h=1.8,
             residual_silhouette=0.4,
             residual_lidar_fit=0.03,
+            within_detector_range=False,
+        ),
+        _box(
+            5,
+            track_id="0000-2",
+            cls="pedestrian",
+            size_source="slf",
+            w=0.7,
+            l=0.7,
+            h=1.8,
+            within_detector_range=True,
         ),
     ]
 
@@ -83,6 +94,18 @@ def test_round_trip():
     assert rl.read(BAG) == boxes
     rl.write(BAG, [])
     assert rl.read(BAG) == []
+
+
+def test_a_file_from_before_the_detectors_range_reads_as_unknown():
+    rl.write(BAG, _bag())
+    uri = refined_labels_path(BAG)
+    column = "within_detector_range"
+    old = REFINED_TRACK_SCHEMA.remove(REFINED_TRACK_SCHEMA.get_field_index(column))
+    rows = [{k: v for k, v in r.items() if k != column} for r in read_rows(uri)]
+    write_table(rows, old, uri)
+    assert rl.read(BAG) == [
+        dataclasses.replace(b, within_detector_range=None) for b in _bag()
+    ]
 
 
 def test_record_tracks_the_row_schema():

@@ -179,3 +179,18 @@ def test_frames_path_is_beside_detections():
         detections_3d_frames_path(BAG, CHUNK).rsplit("/", 1)[0]
         == (detections_3d_path(BAG, CHUNK).rsplit("/", 1)[0])
     )
+
+
+def test_within_range_is_judged_in_the_models_own_frame():
+    """The model's frame is turned 90° and 1.84 m above the world's ground."""
+    ran, skipped = _frames()
+
+    def at(x, y, z):
+        return ran.within_range(*(_pose() @ [x, y, z, 1.0])[:3])
+
+    assert at(0, 0, 0) and at(53.9, -53.9, 2.9) and at(-53.9, 53.9, -4.9)
+    assert not at(54.1, 0, 0) and not at(0, -54.1, 0)
+    assert not at(0, 0, 3.1) and not at(0, 0, -5.1)  # height counts
+    assert ran.within_range(10.0, -2.5, 1.84 + 2.9)  # the same, as a world point
+    assert type(at(0, 0, 0)) is bool
+    assert skipped.within_range(0.0, 0.0, 0.0) is None  # unknown, not outside

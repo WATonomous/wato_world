@@ -165,7 +165,8 @@ returns and images it came from:
   coloured by class), `/wato_world/tracks` (tracking's boxes as proposed,
   coloured per track id, so a fragmented object changes colour) and
   `/wato_world/refined_labels` (label_refinement's boxes, coloured by class,
-  with an arrow where the heading has a front) and
+  with an arrow where the heading has a front; faint and marked `far` outside
+  the 3D detector's range) and
   `/wato_world/gt_boxes/<source>` (imported ground truth, e.g. the
   annotator's after `export-labels`: coloured by class, ignore regions grey,
   an arrow at the front; each box at the frame with its timestamp, so only

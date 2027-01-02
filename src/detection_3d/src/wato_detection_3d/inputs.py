@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image
 
 from wato_common.artifacts.calibration import Calibration
+from wato_common.artifacts import detections_3d
 from wato_common.artifacts.frame_index import CameraFrame
 from wato_common.artifacts.lidar_sweeps import WorldSweep
 from wato_common.geometry import close_to_sensor
@@ -31,8 +32,8 @@ IMAGE_HEIGHT = 900
 RESIZE = 0.48
 NET_WIDTH = 704
 NET_HEIGHT = 256
-POINT_RANGE_MIN = np.array([-54.0, -54.0, -5.0])
-POINT_RANGE_MAX = np.array([54.0, 54.0, 3.0])
+POINT_RANGE_MIN = np.array(detections_3d.RANGE_MIN)
+POINT_RANGE_MAX = np.array(detections_3d.RANGE_MAX)
 MAX_POINTS = 300_000
 
 

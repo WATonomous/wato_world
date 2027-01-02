@@ -12,6 +12,10 @@ Invariants, checked on write and on read: a (track_id, chunk_id, sweep_id)
 appears once, and a track has at most one owned row per instant; every row of
 a track has the same size (w, l, h), all positive; motion_state is one of
 tracks.MOTION_STATES and size_source one of SIZE_SOURCES.
+
+Train only on rows with within_detector_range true (schemas.RefinedTrackRow).
+A file from before that column reads with None, unknown: the annotator still
+opens it, and none of its rows is for training.
 """
 
 from __future__ import annotations
@@ -58,6 +62,7 @@ class RefinedBox:
     residual_silhouette: Optional[float] = None
     residual_lidar_fit: Optional[float] = None
     residual_smoothness: Optional[float] = None
+    within_detector_range: Optional[bool] = None
 
 
 def _problem(boxes: list[RefinedBox]) -> Optional[str]:
@@ -97,8 +102,9 @@ def write(bag_id: str, boxes: list[RefinedBox]) -> None:
 def read(bag_id: str) -> list[RefinedBox]:
     """Every refined box of the bag, in file order."""
     uri = refined_labels_path(bag_id)
+    old = {"within_detector_range": None}
     out = [
-        RefinedBox(**{f.name: row[f.name] for f in fields(RefinedBox)})
+        RefinedBox(**{f.name: (old | row)[f.name] for f in fields(RefinedBox)})
         for row in read_rows(uri)
     ]
     problem = _problem(out)

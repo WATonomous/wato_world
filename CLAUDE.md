@@ -365,6 +365,13 @@ doesn't load; the trim-bag end-to-end test skips).
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front
   of a car; its row keeps the track's path.
+- **Train only on refined rows with `within_detector_range` true.** Beyond the
+  range of BEVFusion's input (`detections_3d.RANGE_MIN` / `RANGE_MAX`, the only
+  place it is defined) nothing checks a box but the camera and a few returns.
+  label_refinement marks every row by its box's centre in that frame's model
+  frame, height included; None where detection_3d didn't run or the file is
+  older than the column. Farther boxes
+  stay in the output, and `eval_refined.py` scores them apart.
 - **Appearance is per masklet per image, compared by closest pair.**
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through

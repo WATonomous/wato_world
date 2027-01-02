@@ -32,6 +32,7 @@ from wato_common.artifact_store import (
     tracks_path,
 )
 from wato_common.artifacts import (
+    detections_3d,
     ground,
     lidar_sweeps,
     lifted_candidates,
@@ -1153,4 +1154,70 @@ def test_a_record_that_cannot_be_saved_fails_the_run():
         run(PHASE3, bag_id=BAG)
     os.rmdir(blocked)
     with pytest.raises(OutdatedOutputsError, match="left no manifest"):
+        run(PHASE3, bag_id=BAG)
+
+
+def _detector_frames(chunk, model_xyz):
+    """detection_3d's frames of a chunk: sweep_id -> where the model's frame
+    stood in the world (None: it skipped that frame)."""
+
+    def frame(sid, at):
+        pose = np.eye(4)
+        pose[:3, 3] = at if at is not None else 0.0
+        return detections_3d.DetectorFrame(
+            sweep_id=sid,
+            frame_id=sid,
+            reference_timestamp_ns=_t(sid),
+            status=detections_3d.OK if at is not None else detections_3d.NO_POINTS,
+            input_sweep_ids=(sid,) if at is not None else (),
+            world_T_model=pose if at is not None else None,
+        )
+
+    detections_3d.write(BAG, chunk, [frame(*i) for i in model_xyz.items()], [])
+
+
+def test_each_box_says_whether_the_detector_could_see_it():
+    """The parked car stands at (10, 5). Judged per frame, by the centre."""
+    _stage()
+    _detector_frames(
+        CHUNK,
+        {0: (0, 0, 0), 1: (-43, 5, 0), 2: (-45, 5, 0), 3: (0, 0, 9), 4: None},
+    )
+    run(PHASE3, bag_id=BAG)
+    within = {
+        b.sweep_id: b.within_detector_range
+        for b in refined_labels.read(BAG)
+        if b.track_id == "0000-0"
+    }
+    assert [within[k] for k in range(5)] == [True, True, False, False, None]
+    assert within[5] is None  # detection_3d has no such frame
+
+
+def test_without_detector_output_no_box_is_called_within():
+    _stage()
+    run(PHASE3, bag_id=BAG)
+    assert {b.within_detector_range for b in refined_labels.read(BAG)} == {None}
+
+
+def test_each_chunks_row_of_an_instant_is_judged_in_its_own_frame():
+    _stage_two_chunks()
+    _detector_frames("0000", {5: (0, 0, 0)})
+    _detector_frames("0001", {0: (200, 0, 0)})
+    run(PHASE3, bag_id=BAG)
+    at = {
+        b.chunk_id: b.within_detector_range
+        for b in refined_labels.read(BAG)
+        if b.track_id == "0000-0" and b.reference_timestamp_ns == _t(5)
+    }
+    assert at == {"0000": True, "0001": False}
+
+
+def test_labels_are_not_reused_after_a_detector_rerun():
+    _stage()
+    run(PHASE3, bag_id=BAG)
+    made = {made_from.OUTPUTS: made_from.Recipe({})}
+    path = f"{chunk_root(BAG, CHUNK)}/manifest_detection_3d.json"
+    record = made_from.record("detection_3d", BAG, CHUNK, made)
+    manifest.save(local_path(path), record)
+    with pytest.raises(OutdatedOutputsError, match="detection_3d"):
         run(PHASE3, bag_id=BAG)

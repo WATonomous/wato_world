@@ -47,6 +47,7 @@ from wato_common import made_from
 from wato_common import manifest as common_manifest
 from wato_common.artifact_store import (
     chunk_root,
+    detections_3d_frames_path,
     frame_index_path,
     poses_path,
     refined_labels_path,
@@ -55,6 +56,7 @@ from wato_common.artifact_store import (
 )
 from wato_common.artifacts import ground as ground_artifact
 from wato_common.artifacts import (
+    detections_3d,
     lifted_candidates,
     lifted_labels,
     refined_labels,
@@ -738,6 +740,22 @@ def rows(
     ]
 
 
+def mark_range(bag_id: str, boxes: list[RefinedBox]) -> list[RefinedBox]:
+    """The boxes, each told whether its centre lay within the 3D detector's
+    range in its own chunk's frame (None where the detector didn't run)."""
+    frames = {
+        cid: {f.sweep_id: f for f in detections_3d.read(bag_id, cid)[0]}
+        for cid in sorted({b.chunk_id for b in boxes})
+        if detections_3d.exists(bag_id, cid)
+    }
+    out = []
+    for b in boxes:
+        f = frames.get(b.chunk_id, {}).get(b.sweep_id)
+        within = f.within_range(b.cx, b.cy, b.cz) if f is not None else None
+        out.append(replace(b, within_detector_range=within))
+    return out
+
+
 def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recipe:
     """What one chunk brings to the bag's refined labels."""
     inputs = {
@@ -746,6 +764,7 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
             "lidar_preprocessing", bag_id, chunk_id
         ),
         "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+        "detection_3d": made_from.run_of("detection_3d", bag_id, chunk_id),
     }
     if cfg.parked.aggregate_classes or cfg.estimate.enabled:
         inputs["semantic_lifting"] = made_from.run_of(
@@ -803,6 +822,11 @@ def _write_chunk_manifest(
             ),
             **view_inputs,
             **lifted_inputs,
+            **(
+                {"detections_3d_frames": detections_3d_frames_path(bag_id, chunk_id)}
+                if detections_3d.exists(bag_id, chunk_id)
+                else {}
+            ),
         },
         outputs={"refined_labels": refined_labels_path(bag_id)},
         config_path=config_path,
@@ -1027,6 +1051,7 @@ def run(
             )
     for cid in made:
         made_from.begin(_COMPONENT, bag_id, cid)
+    out = mark_range(bag_id, out)
     refined_labels.write(bag_id, out)
     for cid in made:
         _write_chunk_manifest(
@@ -1038,11 +1063,14 @@ def run(
             with_lifted=bool(parked or estimated),
         )
     log.info(
-        "label_refinement complete for bag %s: %d tracks (%d across chunks, %d "
+        "label_refinement complete for bag %s: %d boxes outside the 3D detector's "
+        "range, %d where it didn't run; %d tracks (%d across chunks, %d "
         "parked from their accumulated points, %d SLF fits of which %d kept, "
         "%.0f s), %d boxes; %d of %d track frames gave no geometry (not "
         "confident, or too big for their class)",
         bag_id,
+        sum(b.within_detector_range is False for b in out),
+        sum(b.within_detector_range is None for b in out),
         len(line),
         n_linked,
         n_aggregate,
