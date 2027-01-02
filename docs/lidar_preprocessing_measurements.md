@@ -356,6 +356,9 @@ neighbours' returns): 100 hypotheses verified 27 alone, 26 pooled at 2 whole
 and at 5 sampled; at 1 and 2 frames sampling changed one verdict against
 pooling whole. On May 30 (8 frames of chunks 0002 and 0005, 136 hypotheses)
 sampling changes no verdict and takes 0.1–0.2 s a frame against 0.7–1.0 s.
+Times and pair lists are of the kernel of that day; the one since 2027-01-01
+stores no pairs (`docs/proposal_generation_measurements.md`, "Clustering without
+the pair list").
 
 **VLS-128 ground** (2026-11-25). The profile had the VLP-32C rig's
 Patchwork++ values, which are the car's `params.yaml` with a hardcoded
