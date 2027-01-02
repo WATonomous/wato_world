@@ -42,7 +42,7 @@ flowchart TD
     end
 
     subgraph tracking["tracking  ·  CPU"]
-        TR["3D Kalman filter over fused boxes\nlinked across chunks\n(optional DINOv2 ReID)"]
+        TR["3D Kalman filter over fused boxes\nlinked across chunks"]
     end
 
     subgraph label_ref["label_refinement  ·  GPU"]
@@ -140,7 +140,7 @@ watod down all
 | `lidar_preprocessing` | Motion comp, static/dynamic split, ground grid, UniLiPs IWU, recall-oriented motion proposals | CPU | no |
 | `detection_3d` | BEVFusion, the car's camera + LiDAR detector, on every frame | CUDA | yes |
 | `proposal_generation` | Boxes from Step F clusters, lifted instances and BEVFusion, fused per object | CPU | no |
-| `tracking` | 3D Kalman over fused boxes, linked across chunks (optional DINOv2 appearance ReID, off by default) | CPU | no |
+| `tracking` | 3D Kalman over fused boxes, linked across chunks | CPU | no |
 | `label_refinement` | One box per parked vehicle, one size and smoothed path per moving track (optional SLF shapes, off by default) | CUDA | yes |
 
 Each component's Python package lives at `src/<component>/src/wato_<component>/`

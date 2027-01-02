@@ -1,8 +1,8 @@
 """Re-linking a chunk's tracks after the forward pass (Offline-Poly's STWO).
 
 A forward tracker splits one object into several tracks wherever no box fit
-its prediction for a while: a gap, a face change the gates refused, a turn
-the constant-velocity prediction missed. Offline, every track's whole life is
+its prediction for a while: a gap, or a turn the constant-velocity prediction
+missed. Offline, every track's whole life is
 known, so two tracks that never exist at once can be tested as one object.
 
 Offline-Poly (Li et al., arXiv 2602.13772 §IV-C, "STWO"), frame by frame:
@@ -13,11 +13,13 @@ Offline-Poly (Li et al., arXiv 2602.13772 §IV-C, "STWO"), frame by frame:
    "Predictions exceeding 1 second are discarded" (horizon_s).
 2. The cost of two tracks at t is 1 − IoU of their states there (Eq. 3);
    pairs whose lives overlap in time, and pairs without a state at t, are
-   invalid.
+   invalid. Here the tracker's own rule takes its place: a pair is valid
+   where the two states lie within half a thing of each other, and both are
+   still known to half a thing (`places.pair_cost`, `tracker.Ends`), and
+   1 − GIoU only ranks the valid ones.
 3. The valid pairs are matched one to one by the blossom algorithm (a
    general-graph matching: a track can be the earlier or the later of a
-   pair), keeping matches with cost below θ_blo (max_cost, "around 0.9",
-   §V-E). Each match is fused into one track, and the procedure is "applied
+   pair). Each match is fused into one track, and the procedure is "applied
    iteratively".
 
 The paper leaves open how frames combine and when iteration stops. Here each
@@ -28,19 +30,12 @@ model: forward with the Kalman filter's velocity at the observation, backward
 with that of the same filter run over the track in reverse (the forward
 filter knows nothing of the velocity at a track's first box).
 
-Two cues the paper doesn't use, as gates rather than costs: tracks whose
-classes (score-weighted votes) are both known and differ are never fused
-(class_consistent, as Offline-Poly's multi-tracker module and Poly-MOT keep
-categories apart); and two tracks that share a lifted instance (SAM2 followed
-one object through both) may be fused whatever their IoU, when their states
-at t are within the association's distance gate (shared_instance), as the
-per-frame association lets a shared instance open its shape gates. A pair
-admitted that way costs 0. With `member_cost` (appearance.py), two tracks
-whose masklets look alike are admitted the same way, at the smaller of their
-IoU cost and BoT-SORT's appearance cost: GIAOTracker's GlobalLink
-(arXiv 2202.11983 §3.2) links tracklets under an appearance, a time and a
-space threshold, here θ_emb, the horizon and the distance gate. Only observed
-frames are output, as before: a fused track's gaps are not filled in.
+Two cues the paper doesn't use: tracks whose classes (score-weighted votes) are
+both known and differ are never fused (class_consistent, as Offline-Poly's
+multi-tracker module and Poly-MOT keep categories apart); and among the valid
+pairs, two tracks that share a lifted instance (SAM2 followed one object through
+both) come first (shared_instance). Only observed frames are output: a fused
+track's gaps are not filled in.
 """
 
 from __future__ import annotations
@@ -48,28 +43,20 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Sequence
+from typing import Optional
 
 import networkx as nx
 import numpy as np
 
 from wato_common.schemas import Box3D
-from wato_common.tracking import (
-    BoxKalmanFilter,
-    giou_3d,
-    iou_3d,
-    iou_bev,
-    wrap_heading_half_pi,
-)
-from wato_tracking.config import RelinkConfig
+from wato_common.tracking import wrap_heading_half_pi
+from wato_tracking.config import NoiseConfig, RelinkConfig
 from wato_tracking.detections import DetFrame
+from wato_tracking.places import Place, pair_cost
 from wato_tracking.summary import track_class
-from wato_tracking.tracker import Observation
+from wato_tracking.tracker import Ends, Observation
 
 log = logging.getLogger(__name__)
-
-_SIMILARITY = {"iou_bev": iou_bev, "iou_3d": iou_3d, "giou_3d": giou_3d}
-MemberCost = Callable[[Sequence[str], Sequence[str]], Optional[float]]
 
 
 @dataclass
@@ -83,9 +70,9 @@ class _Tracklet:
     boxes: list[Box3D]
     v_fwd: list[np.ndarray]
     v_bwd: list[np.ndarray]
+    ends: Ends
     cls: Optional[str] = None
     keys: frozenset = field(default_factory=frozenset)
-    masklets: tuple[str, ...] = ()  # of every observation, first seen first
 
     @property
     def first(self) -> float:
@@ -108,6 +95,29 @@ class _Tracklet:
         if fwd is not None and bwd is not None:
             return _mean(fwd, bwd)
         return fwd if fwd is not None else bwd
+
+
+def _place(trk: _Tracklet, t: float, box: Box3D) -> Place:
+    """The track's box at t, as the rule compares it."""
+    if t <= trk.first:
+        end = trk.ends.first
+    elif t >= trk.last:
+        end = trk.ends.last
+    else:
+        p = trk.obs[int(np.searchsorted(trk.t, t))].place
+        return Place(box, p.size, p.whole, p.velocity, trk.cls)
+    return Place(box, end.size, end.whole, end.velocity[:2], trk.cls)
+
+
+def _cost(
+    a: _Tracklet, b: _Tracklet, sa: Box3D, sb: Box3D, t: float
+) -> Optional[float]:
+    """places.pair_cost of the two tracks at t; None too where either's
+    place there is no longer known to half a thing."""
+    for trk in (a, b):
+        if not trk.ends.sure(trk.first - t, t - trk.last):
+            return None
+    return pair_cost(_place(a, t, sa), _place(b, t, sb))
 
 
 def _moved(box: Box3D, v: np.ndarray, dt: float) -> Box3D:
@@ -139,30 +149,21 @@ def _mean(a: Box3D, b: Box3D) -> Box3D:
     )
 
 
-def _backward_velocities(t: np.ndarray, measured: list[Box3D]) -> list[np.ndarray]:
-    """Per observation, the real-time velocity of the tracker's Kalman filter
-    run over the track from its last box to its first."""
-    kf = BoxKalmanFilter(measured[-1])
-    out = [np.zeros(3)] * len(measured)
-    for k in range(len(measured) - 2, -1, -1):
-        kf.predict(t[k + 1] - t[k])
-        kf.update(measured[k])
-        out[k] = -kf.velocity
-    return out
-
-
-def _tracklet(order: int, obs: list[Observation], t0_ns: int) -> _Tracklet:
-    t = np.array([(o.frame.t_ns - t0_ns) * 1e-9 for o in obs])
+def _tracklet(
+    order: int, obs: list[Observation], t0_ns: int, noise: NoiseConfig
+) -> _Tracklet:
+    ends = Ends.of(obs, noise)
+    v = [np.asarray(o.velocity, dtype=float) for o in obs]
     return _Tracklet(
         order=order,
         obs=list(obs),
-        t=t,
-        boxes=[o.filtered for o in obs],
-        v_fwd=[np.asarray(o.velocity, dtype=float) for o in obs],
-        v_bwd=_backward_velocities(t, [o.det.box for o in obs]),
+        t=np.array([(o.frame.t_ns - t0_ns) * 1e-9 for o in obs]),
+        boxes=[ends.first.box] + [o.filtered for o in obs[1:]],
+        v_fwd=v,
+        v_bwd=[-np.asarray(ends.first.velocity)] + v[1:],
+        ends=ends,
         cls=track_class(obs),
         keys=frozenset(o.det.key for o in obs if o.det.key is not None),
-        masklets=tuple(dict.fromkeys(m for o in obs for m in o.det.masklets)),
     )
 
 
@@ -176,22 +177,17 @@ def _fuse(a: _Tracklet, b: _Tracklet) -> _Tracklet:
         boxes=first.boxes + second.boxes,
         v_fwd=first.v_fwd + second.v_fwd,
         v_bwd=first.v_bwd + second.v_bwd,
+        ends=Ends(first.ends.first, second.ends.last),
         cls=track_class(obs),
         keys=a.keys | b.keys,
-        masklets=tuple(dict.fromkeys(first.masklets + second.masklets)),
     )
 
 
 def _sweep(
-    tracklets: list[_Tracklet],
-    times: np.ndarray,
-    cfg: RelinkConfig,
-    max_centre_dist_m: float,
-    member_cost: Optional[MemberCost],
+    tracklets: list[_Tracklet], times: np.ndarray, cfg: RelinkConfig
 ) -> tuple[list[_Tracklet], int]:
     """One pass over the frames; returns the tracklets and the fusions made."""
     h = cfg.horizon_s
-    similarity = _SIMILARITY[cfg.metric]
     # Candidate pairs: the earlier ends before the later starts, and both can
     # have a state at one frame (a gap of at most two horizons).
     by_first = sorted(range(len(tracklets)), key=lambda i: tracklets[i].first)
@@ -221,19 +217,13 @@ def _sweep(
             sa, sb = A.state(t, h), B.state(t, h)
             if sa is None or sb is None:
                 continue
-            cost = 1.0 - similarity(sa, sb)
-            near = (
-                math.dist((sa.cx, sa.cy, sa.cz), (sb.cx, sb.cy, sb.cz))
-                <= max_centre_dist_m
-            )
-            if cfg.shared_instance and A.keys & B.keys and near:
+            cost = _cost(A, B, sa, sb, t)
+            if cost is None:
+                continue
+            if cfg.shared_instance and A.keys & B.keys:
                 cost = 0.0
-            elif member_cost and near and A.masklets and B.masklets:
-                alike = member_cost(A.masklets, B.masklets)
-                if alike is not None:
-                    cost = min(cost, alike)
-            if cost < cfg.max_cost:
-                g.add_edge(a, b, weight=cfg.max_cost - cost)
+            # The rule decides who may be one thing; this only ranks them.
+            g.add_edge(a, b, weight=2.0 - cost)
         for a, b in nx.max_weight_matching(g):
             fused.update((a, b))
             out.append(_fuse(tracklets[a], tracklets[b]))
@@ -245,21 +235,18 @@ def relink(
     tracks: list[list[Observation]],
     frames: list[DetFrame],
     cfg: RelinkConfig,
-    max_centre_dist_m: float,
-    member_cost: Optional[MemberCost] = None,
+    noise: NoiseConfig,
 ) -> list[list[Observation]]:
     """The chunk's tracks with every STWO match fused, ordered by their
-    earliest original track (config `relink`). member_cost:
-    appearance.Appearance.member_cost, or None for geometry and instance ids
-    alone."""
+    earliest original track (config `relink`)."""
     if len(tracks) < 2 or not frames:
         return tracks
     t0 = frames[0].t_ns
     times = np.array([(f.t_ns - t0) * 1e-9 for f in frames])
-    tracklets = [_tracklet(i, obs, t0) for i, obs in enumerate(tracks)]
+    tracklets = [_tracklet(i, obs, t0, noise) for i, obs in enumerate(tracks)]
     total = sweeps = 0
     while True:
-        tracklets, n = _sweep(tracklets, times, cfg, max_centre_dist_m, member_cost)
+        tracklets, n = _sweep(tracklets, times, cfg)
         sweeps += 1
         total += n
         if n == 0:

@@ -99,15 +99,16 @@ lifting never see them. A matched detection adds provenance, and its own box,
 directed heading, velocity and score beside the object's (`det_*` columns);
 the object's box, class, score and support stay as they were.
 An unmatched one adds an object only at score ≥ 0.6 with ≥ 5 non-ground
-points. Below that, a box can only fill a frame an existing track missed
-(tracking's `gaps`, on by default); it never starts a track. The rules are in
+points. The others go to tracking: from score 0.3 up a box may continue or start
+a track, and 10 such instants prove one; below that it can only fill a frame an
+existing track missed (`gaps`, on by default). The rules are in
 `src/proposal_generation/README.md` (`fusion_detector`) and
-`src/tracking/README.md` ("Detections", "Filling gaps"). tracking ranks
-independent boxes first and never counts detector + lift as two sources. Gap
-filling is scored on the annotator's July 7 chunk 0005 labels
-(`docs/tracking_measurements.md`, "Whole-track existence"); the eight-view
-detector's whole added recall and false positives are not: that needs a
-frozen-input on/off comparison against those labels.
+`src/tracking/README.md` ("Left-over detector boxes", "Filling gaps"). tracking
+ranks independent boxes first and never counts detector + lift as two sources.
+Both are scored on the annotator's July 7 chunk 0005 labels
+(`docs/tracking_measurements.md`, "Half a thing", "Whole-track existence"); the
+eight-view detector's whole added recall and false positives are not: that needs
+a frozen-input on/off comparison against those labels.
 
 ## Regenerating saved labels
 

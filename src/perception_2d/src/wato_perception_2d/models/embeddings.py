@@ -1,4 +1,4 @@
-"""DINOv2 appearance descriptors of masklets, for `tracking`'s ReID.
+"""DINOv2 appearance descriptors of masklets.
 
 One descriptor per (masklet, embedded image), by Foreground Feature Averaging
 (Kotar et al., "Are These the Same Apple?", NeurIPS 2023; the code path is
@@ -10,7 +10,7 @@ and the square resize keeps the ends of a wide or tall object that a centre
 crop cuts off. Every embedded image keeps its own descriptor: a consumer
 compares two objects by their closest pair (DeepSORT's gallery), which
 separates nearby same-class objects better than one mean per masklet
-(docs/tracking_measurements.md).
+(docs/perception_2d_measurements.md).
 
 embed_chunk reads the chunk's masks back from disk, so it runs after the
 tracker (or alone, on a chunk tracked earlier) with only DINOv2 on the GPU.
@@ -36,7 +36,7 @@ from wato_perception_2d.model_registry import torch_hub_repo
 POOLING = "ffa"
 # The square the crop is resized to. FFA and NIDS-Net use 336; 224 separated
 # identities as well on the nuScenes GT scenes at 2.25x fewer tokens
-# (docs/tracking_measurements.md).
+# (docs/perception_2d_measurements.md).
 INPUT_SIZE = 224
 _PATCH = 14  # DINOv2 ViT-*/14
 _IMAGENET_MEAN = (0.485, 0.456, 0.406)

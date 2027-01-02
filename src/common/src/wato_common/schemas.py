@@ -924,7 +924,8 @@ class TrackRow(DetectorColumns):
     one owned row per instant. The box is the proposal's, as measured;
     label_refinement refines it. cls is the track's class (TrackSummaryRow),
     on every row. confident: LiDAR evidence backs this frame's box (a lidar_mos member, a LiDAR-verified
-    lifted member, or a detector-only box scored to start a track); a lift
+    lifted member, a detector-only box scored to start a track, or a detector
+    box no fused row holds scored association.min_left_over_score); a lift
     without it may be boxed on whatever its mask's frustum hit first, so
     label_refinement takes a track's geometry from its confident frames. The
     detector box that joined the proposal comes with it (DetectorColumns).
@@ -938,8 +939,7 @@ class TrackRow(DetectorColumns):
     chunk_id: str
     sweep_id: int  # the frame's reference sweep (ProposalRow.sweep_id)
     reference_timestamp_ns: int
-    # The fused ProposalRow, or the fusion_detector one that filled a frame the
-    # track missed.
+    # The fused ProposalRow, or a fusion_detector one that no fused row holds.
     proposal_id: str
     cx: float
     cy: float
@@ -1002,8 +1002,8 @@ class TrackSummaryRow(BaseModel):
     # Frames whose box was strong: two sources agreed, or a confident lift.
     n_strong: int
     # Frames with LiDAR evidence the object exists (tracking's confirmation):
-    # a lidar_mos member, a LiDAR-verified lifted member, or a detector-only
-    # box scored to start a track.
+    # a lidar_mos member, a LiDAR-verified lifted member, a detector-only box
+    # scored to start a track, or one no fused row holds (TrackRow.confident).
     n_confident: int
     frac_two_source: float  # frames whose fused box merged lidar_mos + lifted
     frac_lidar_mos: float  # frames with a gated Step F cluster (motion evidence)
