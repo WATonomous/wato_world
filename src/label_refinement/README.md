@@ -114,6 +114,15 @@ once, everything that measured it.
 - **Path.** Constant velocity with a white-noise acceleration, the rear axle along
   the heading, one size with a weak pull to the class's mean. It starts from the
   steps above, which also give the front.
+- **Missed frames** (`gaps.py`, `fill.py`, `estimate.fill_gaps`). A vehicle hidden
+  for a moment has no row in `tracks.parquet` there. It gets a box in every frame it
+  misses between its first and its last, where the motion model puts it between
+  the finished boxes around, which don't move. Written only where two standard
+  deviations of its centre lie within half its width, and not where another
+  vehicle's finished box covers half of it. `filled_points` counts the returns in
+  it. The standard deviation comes out too small for cars that brake, pull away or turn
+  while hidden ([measurements](../../docs/label_refinement_measurements.md),
+  "Missed frames").
 - **Parked.** One place, heading and size for every frame and no motion. It starts
   from the middle of the detector's boxes: a box fit to the pooled returns can be
   a quarter turn off. Its bottom is each frame's own, since poses that sink while it
@@ -297,7 +306,9 @@ sweeps.
 Writes bag-level `refined_labels.parquet` through
 `wato_common.artifacts.refined_labels`: one `RefinedTrackRow` per
 tracks.parquet row, with `owned` carried from it; the two rows of an instant
-both chunks saw get the same box. `size_source` is `aggregate` (parked, from
+both chunks saw get the same box. A frame an estimated vehicle missed adds a row,
+in the chunk that owns the instant, with `filled_points` set (null in every
+other row, and in files from before frames were filled). `size_source` is `aggregate` (parked, from
 its points), `percentile`, `estimate` or `slf`.
 
 Configuration: `config/label_refinement.yaml` and `.wato.yaml` (the canonical

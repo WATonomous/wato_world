@@ -1038,6 +1038,57 @@ Two limits of what these numbers say:
   calls one moving whose detector boxes travelled over 1 m as well
   (`whole_box_travel`); the tables were not made again on those tracks.
 
+### Missed frames (2027-01-02)
+
+A vehicle hidden for a moment has no row there, and had no label. Now the estimate's
+motion model places it between its finished neighbours (`gaps.py`).
+
+**The rule.** Written only if two standard deviations of the centre lie within half
+the vehicle's width, sd ≤ w / 4. Two vehicles can't stand within half a width of each
+other, the border tracking goes by too.
+
+**Measured on July 7** (VLP-32C) with the tracking, hidden ends, noise file, fronts and
+range mark as they are now, on proposals made before them. Hidden boxes are frames
+that have a box, hidden for the test in stretches as long as the real gaps.
+
+| mark | result |
+|---|---|
+| no own box moves | met on two clips (13,834 rows) |
+| a filled box faces as its neighbours do | met: none backwards, at most 0.5° further from one than the two are apart (2,500 boxes) |
+| every filled row carries the range mark | met |
+| two standard deviations hold 90 % of the hidden boxes | **missed** between 0.1 and 0.3 m: 78.6 %, 98 boxes of 11 vehicles (47 to 100 % when vehicles are redrawn). Under 0.1 m 95.0 % of 3,708 |
+| precision on the labelled clip falls by 2 points at most | **missed**: 79.4 → 71.9 %. Found rises from 93.9 to 98.8 % of 6,021 |
+
+- **What costs the precision.** 867 of the labelled clip's 1,439 filled boxes lie on no
+  label. 471 are of 23 vehicles that never have one, 396 are of labelled cars before
+  their first or after their last label. None is off a car while it is labelled.
+  Among boxes within the 3D detector's range alone it falls from 80.5 to 73.9 %.
+- **Most of the 23 are real.** One person judged them from camera pictures, two
+  moments each: 22 are real vehicles (420 filled boxes), one can't be told (51). The
+  filled frame was drawn at random and can show the vehicle hidden. This says that a
+  vehicle stands there, not that the box fits it: one box is clearly too tall, and
+  where cars stand side by side it could belong to the neighbour. With the 22 left
+  out of both versions, their own boxes as well, precision falls from 90.8 to 85.4 %,
+  still over the mark. One of the 22, with a single filled box, is a labelled truck
+  that goes on under a second track.
+- **Of 40 of the 396, 29 are on the vehicle and 2 clearly off it.** For 9 it can't be
+  told: the vehicle is hidden, or it isn't clear which one is meant. They don't count
+  as right. Drawn at random, at most 3 a vehicle, and judged by one person from camera
+  pictures, a label of the same vehicle and the returns from above. The 396 are of 26
+  vehicles, at the median 0.6 s from the label and at most 3.1 s. The marks on
+  precision stay missed: they go by the labels.
+- **The rule left out nothing here.** Of 3,806 hidden boxes 0.08 % are off by over half
+  a width.
+
+**An earlier trial**, before those changes, had 6,300 filled boxes on July 7 and 1,209
+on November 24 (VLS-128). On November 24 the rule left out 115, in 10 tracks: of hidden
+boxes it keeps, 0.19 % are off by over half a width, of those it drops 19 %. Two
+standard deviations held 88 % of them between 0.1 and 0.3 m there, 71 % on July 7:
+mostly cars that brake, pull away or turn while hidden, as the model gives every car
+the same ordinary acceleration. By eye, 2 of 30 filled November boxes stood on no
+vehicle without the rule, none of 30 on a new sheet with it. November 24 was not
+measured again.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

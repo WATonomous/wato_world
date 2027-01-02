@@ -147,6 +147,9 @@ class EstimateConfig(BaseModel):
     # whether the detector or the returns is wrong where the two disagree;
     # off, each is given half.
     outlines: bool = True
+    # A box in the frames a track misses between its first and last (gaps.py),
+    # where the estimate knows its centre to half the vehicle's width.
+    fill_gaps: bool = True
     # Processes; null: half the cores. The result doesn't depend on it.
     workers: Optional[int] = Field(default=None, ge=1)
 

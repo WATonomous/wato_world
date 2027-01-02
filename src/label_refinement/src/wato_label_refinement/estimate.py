@@ -261,6 +261,10 @@ class Track:
     # (N, 2) the way out of the end something nearer hides from the scanner, zero
     # where none is (hidden.py).
     hidden: Optional[np.ndarray] = None
+    # (N - 1,) into how many steps empty frames (fill.py) cut the way this step
+    # is a part of; None: every frame measures.
+    parts: Optional[np.ndarray] = None
+    first_dt: float = 0.0  # t's zero, s after the first frame's stamp
 
     @property
     def range_m(self) -> np.ndarray:
@@ -659,7 +663,11 @@ def residuals(
             # bridge, of variance (way * turn)^2 dt / 12.
             wander = view.driven_m / dt * noise.sigma["turn"]
             slip = noise.sigma["slip"]
-            by = slip / np.sqrt(slip**2 + wander**2 * dt / 12) / dt
+            # It lasts from one measured frame to the next. Steps are independent,
+            # so as much on each of n steps in between would leave the whole way
+            # only 1 / sqrt(n) of it: empty frames would pull on the others.
+            lasts = 1.0 if trk.parts is None else trk.parts
+            by = slip / np.sqrt(slip**2 * lasts + wander**2 * dt / 12) / dt
             mid = (Y[1:, _PSI] + Y[:-1, _PSI]) / 2
             half = (Y[1:, _PSI] - Y[:-1, _PSI]) / 2
             cm, sm = np.cos(mid), np.sin(mid)
