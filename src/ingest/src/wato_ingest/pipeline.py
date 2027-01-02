@@ -64,6 +64,7 @@ def _check_existing_sensors(
         "found_camera_images": {c.image for c in cfg.topics.cameras.values()},
         "found_lidars": set(cfg.topics.lidars.values()),
         "found_pose": {cfg.topics.pose},
+        "found_pose_lean": {cfg.topics.pose_lean} - {None},
     }
     for row in read_rows(chunks_index_path(bag_id)):
         cid = row["chunk_id"]
@@ -79,7 +80,7 @@ def _check_existing_sensors(
         ):
             raise ValueError(
                 f"bag {bag_id} chunk {cid}: existing sensor selection differs "
-                "from the requested cameras/LiDARs/pose. Use a new --bag-id, or "
+                "from the requested cameras/LiDARs/pose topics. Use a new --bag-id, or "
                 "rerun the pipeline with --force ingest to regenerate downstream artifacts."
             )
 
@@ -152,13 +153,24 @@ def _check_labels_frame(bag_id: str, cfg: IngestConfig) -> None:
         if not os.path.exists(path):
             continue
         with open(path, encoding="utf-8") as fh:
-            found = json.load(fh).get("topic_check", {}).get("found_pose", [])
+            recorded = json.load(fh).get("topic_check", {})
+        found = recorded.get("found_pose", [])
         if found and found != [cfg.topics.pose]:
             raise ValueError(
                 f"bag {bag_id} has labels drawn on poses from {found[0]}, and "
                 f"topics.pose is {cfg.topics.pose}: re-ingesting would misplace "
                 "them. Ingest into a new --bag-id, then convert the labels with "
                 "src/ingest/scripts/convert_labels.py."
+            )
+        lean = [cfg.topics.pose_lean] if cfg.topics.pose_lean else []
+        if found and recorded.get("found_pose_lean", []) != lean:
+            raise ValueError(
+                f"bag {bag_id} has labels, and topics.pose_lean is "
+                f"{cfg.topics.pose_lean} where its poses were made with "
+                f"{(recorded.get('found_pose_lean') or [None])[0]}: re-ingesting "
+                "would tilt the world under them. Ingest into a new --bag-id, "
+                "then import again labels that came from another dataset, and "
+                "convert drawn ones with src/ingest/scripts/convert_labels.py."
             )
 
 
@@ -326,6 +338,7 @@ def run_bag(
                     "found_camera_infos": topic_check.found_camera_info_topics,
                     "found_lidars": topic_check.found_lidar_topics,
                     "found_pose": topic_check.found_pose_topics,
+                    "found_pose_lean": topic_check.found_pose_lean_topics,
                     "found_tf_static": topic_check.found_tf_static_topics,
                 },
                 "pose_check": {
@@ -334,6 +347,8 @@ def run_bag(
                     "corrections": None
                     if pose_result.corrections is None
                     else [asdict(s) for s in pose_result.corrections],
+                    # None: the poses are the topic's own, lean included.
+                    "lean": pose_result.lean and asdict(pose_result.lean),
                 },
                 "frame_index_summary": {
                     "rows": frame_index_result.rows_written,

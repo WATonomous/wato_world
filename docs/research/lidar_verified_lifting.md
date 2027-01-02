@@ -479,7 +479,8 @@ HDBSCAN, motion judged after clustering) was not followed: CPD's
 - Cost: the pooled bank is 2–10 s a frame on WATO (~1.4 GB a worker): the
   bag took 6 h on 6 workers, against minutes alone; nuScenes ~75 min a
   scene (~5 GB). (SciPy's bank; the Numba bank since 2026-11-22 gives the
-  same labels at 0.5–1.4 s a WATO frame on 32 threads.) On in the WATO profile; the nuScenes profile stays off
+  same labels at 0.5–1.4 s a WATO frame on 32 threads, and since 2027-01-01
+  at 0.2–0.4 s on one.) On in the WATO profile; the nuScenes profile stays off
   (the GT scenes split 0061 better, 1100 flat, at that cost).
 
 Scripts and per-variant artifact roots:

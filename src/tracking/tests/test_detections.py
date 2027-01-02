@@ -1,14 +1,17 @@
-"""Duplicate suppression (CenterPoint's circle NMS) over one frame's boxes."""
+"""One frame's boxes: what backs each, and two on one object."""
 
 from __future__ import annotations
 
 import pytest
 from dataclasses import replace
-from pydantic import ValidationError
 
 from wato_common.artifacts.proposals import Proposal
 from wato_tracking.config import DuplicatesConfig, StrongConfig
-from wato_tracking.detections import Detection, frames, suppress_duplicates
+from wato_tracking.detections import (
+    Detection,
+    frames,
+    suppress_duplicates,
+)
 
 
 def _det(cx, cy=0.0, cls="car", strong=False, points=40, pid="p") -> Detection:
@@ -43,7 +46,7 @@ def test_a_weak_box_beside_a_strong_one_of_its_class_is_dropped():
     dets = [
         _det(0.9, pid="weak"),
         _det(0.0, strong=True, pid="strong"),
-        _det(2.5, pid="neighbour"),  # 2.5 m: beyond the car radius of 2 m
+        _det(2.5, pid="neighbour"),  # 2.5 m: outside the 4.4 m box
     ]
     assert _ids(suppress_duplicates(dets, cfg)) == ["strong", "neighbour"]
 
@@ -54,37 +57,42 @@ def test_equal_strength_keeps_the_box_with_more_points():
     assert _ids(suppress_duplicates(dets, cfg)) == ["many"]
 
 
-def test_other_groups_and_classless_boxes_are_never_suppressed():
+def test_other_classes_and_classless_boxes_are_never_suppressed():
     cfg = DuplicatesConfig()
     dets = [
         _det(0.0, strong=True, pid="car"),
-        _det(0.3, cls="pedestrian", pid="ped"),  # no pedestrian group shipped
-        _det(0.5, cls="truck", pid="truck"),  # its own group
+        _det(0.3, cls="pedestrian", pid="ped"),  # not a listed class
+        _det(0.5, cls="truck", pid="truck"),  # another class
         _det(0.4, cls=None, pid="mos"),
     ]
     assert _ids(suppress_duplicates(dets, cfg)) == ["car", "ped", "truck", "mos"]
 
 
-def test_groups_share_one_radius_across_their_classes():
-    cfg = DuplicatesConfig(
-        groups=[{"classes": ["motorcycle", "bicycle"], "min_radius": 0.85}]
-    )
+def test_the_boxes_say_what_is_one_object():
+    def truck(cx, cy=0.0, pid="p", **kw):
+        d = _det(cx, cy, cls="truck", pid=pid, **kw)
+        return replace(d, proposal=replace(d.proposal, l=9.0, w=2.5))
+
     dets = [
-        _det(0.0, cls="motorcycle", strong=True, pid="moto"),
-        _det(0.9, cls="bicycle", pid="bike"),  # 0.81 m² ≤ 0.85
-        _det(1.0, cls="bicycle", pid="far"),  # 1.0 m² > 0.85
+        truck(0.0, strong=True, pid="truck"),
+        truck(0.0, 3.3, pid="next lane"),
+        truck(4.2, pid="its cab"),
     ]
-    assert _ids(suppress_duplicates(dets, cfg)) == ["moto", "far"]
+    assert _ids(suppress_duplicates(dets, DuplicatesConfig())) == ["truck", "next lane"]
 
 
-def test_a_class_in_two_groups_is_rejected():
-    with pytest.raises(ValidationError):
-        DuplicatesConfig(
-            groups=[
-                {"classes": ["car"], "min_radius": 4.0},
-                {"classes": ["car", "truck"], "min_radius": 12.0},
-            ]
-        )
+def test_either_box_may_hold_the_others_centre_and_follows_its_heading():
+    small = _det(0.0, 3.0, cls="truck", pid="small")
+    along_y = _det(0.0, cls="truck", strong=True, pid="long")
+    along_y = replace(
+        along_y, proposal=replace(along_y.proposal, l=9.0, heading=1.5708)
+    )
+    cfg = DuplicatesConfig()
+    assert _ids(suppress_duplicates([along_y, small], cfg)) == ["long"]
+    # The stronger one is the small one: the long box's centre isn't in it.
+    first = replace(small, strong=True)
+    weaker = replace(along_y, strong=False)
+    assert _ids(suppress_duplicates([first, weaker], cfg)) == ["small"]
 
 
 def test_frames_applies_suppression_only_when_enabled():
@@ -207,20 +215,21 @@ def test_detector_only_box_cannot_suppress_independent_geometry():
 
 def test_detector_only_box_cannot_take_a_track_from_independent_evidence():
     from wato_tracking import tracker
-    from wato_tracking.config import AssociationConfig
+    from wato_tracking.config import AssociationConfig, NoiseConfig
     from wato_tracking.detections import DetFrame
 
     initial = _det(0.0, pid="initial")
     primary = _det(0.8, pid="primary")
     supplemental = replace(_det(0.1, strong=True, pid="detector"), detector_score=0.99)
-    tracks = tracker.run(
+    (track,) = tracker.run(
         [
             DetFrame(0, 0, (initial,)),
             DetFrame(1, 100_000_000, (primary, supplemental)),
         ],
         AssociationConfig(),
+        NoiseConfig(),
     )
-    assert [o.det.proposal.proposal_id for o in tracks[0]] == ["initial", "primary"]
+    assert [o.det.proposal.proposal_id for o in track] == ["initial", "primary"]
 
 
 def _detect(*members):
@@ -266,31 +275,3 @@ def _detect(*members):
 def test_confident_means_lidar_evidence_the_object_exists(members, confident):
     d = _detect(*members)
     assert d.confident is confident
-
-
-def test_a_box_of_another_class_starts_its_own_track():
-    """association.class_consistent: a pedestrian beside a parked truck
-    never continues the truck's track (AB3DMOT / SimpleTrack per class)."""
-    from wato_tracking import tracker
-    from wato_tracking.config import AssociationConfig
-    from wato_tracking.detections import DetFrame
-
-    truck = _det(0.0, cls="truck", pid="truck")
-    person = _det(0.3, cls="pedestrian", pid="person")
-    lidar = _det(0.1, cls=None, pid="classless")
-    run = [
-        DetFrame(0, 0, (truck,)),
-        DetFrame(1, 100_000_000, (person,)),
-        DetFrame(2, 200_000_000, (lidar,)),
-    ]
-    ids = [
-        [o.det.proposal.proposal_id for o in t]
-        for t in tracker.run(run, AssociationConfig(class_consistent=True))
-    ]
-    # The class-less box may continue either; it is nearer the truck's.
-    assert ids == [["truck", "classless"], ["person"]]
-    # Off by default: class doesn't bar a match.
-    mixed = tracker.run(run, AssociationConfig())
-    assert [[o.det.proposal.proposal_id for o in t] for t in mixed] == [
-        ["truck", "person", "classless"]
-    ]

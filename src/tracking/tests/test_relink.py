@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from wato_common.artifacts.proposals import Proposal
 from wato_common.schemas import Box3D
-from wato_tracking.config import RelinkConfig
+from wato_tracking.config import NoiseConfig, RelinkConfig
 from wato_tracking.detections import DetFrame, Detection
+from wato_tracking.places import place
 from wato_tracking.relink import relink
 from wato_tracking.tracker import Observation
 
@@ -39,7 +40,7 @@ def _obs(k, cx, cy=0.0, cls="car", key=None, l=4.4, w=1.8, v=V) -> Observation: 
     )
     det = Detection(p, strong=True, key=key, two_source=False, has_lidar_mos=False)
     box = Box3D(cx=cx, cy=cy, cz=0.8, w=w, l=l, h=1.6, heading=0.0)
-    return Observation(FRAMES[k], det, box, (v, 0.0, 0.0))
+    return Observation(FRAMES[k], det, box, (v, 0.0, 0.0), place(det))
 
 
 def _car(ks, **kw) -> list[Observation]:
@@ -47,7 +48,7 @@ def _car(ks, **kw) -> list[Observation]:
 
 
 def _relink(tracks, **kw):
-    return relink(tracks, FRAMES, RelinkConfig(**kw), max_centre_dist_m=2.0)
+    return relink(tracks, FRAMES, RelinkConfig(**kw), NoiseConfig())
 
 
 def _sizes(tracks):
@@ -87,7 +88,7 @@ def test_known_different_classes_are_kept_apart_unless_told_otherwise():
 
 
 def test_a_neighbouring_car_does_not_fuse():
-    # The second car drives 3 m to the side: the boxes never overlap.
+    # The second car drives 3 m to the side.
     tracks = [
         _car(range(0, 10)),
         [_obs(k, V * 0.05 * k, cy=3.0) for k in range(16, 26)],
@@ -95,17 +96,19 @@ def test_a_neighbouring_car_does_not_fuse():
     assert _sizes(_relink(tracks)) == [10, 10]
 
 
-def test_a_shared_instance_fuses_a_one_sided_box_with_no_overlap():
-    # After the gap only a 0.2 m-wide side face, 1 m off the predicted centre,
-    # is seen: IoU 0, but SAM2 followed the car through both pieces.
+def test_a_shared_instance_comes_first_but_reaches_no_further():
     a = _car(range(0, 10), key="i1")
-    b = [_obs(k, V * 0.05 * k, cy=1.0, l=4.4, w=0.2, key="i1") for k in range(16, 26)]
-    assert _sizes(_relink([a, b], shared_instance=False)) == [10, 10]
-    assert _sizes(_relink([a, b])) == [20]
-    other = [
-        _obs(o.frame.sweep_id, o.det.proposal.cx, cy=1.0, w=0.2, key="i2") for o in b
-    ]
-    assert _sizes(_relink([a, other])) == [10, 10]
+    straight = _car(range(14, 24), key="i2")
+
+    def beside(y):
+        return [_obs(k, V * 0.05 * k, cy=y, key="i1") for k in range(14, 24)]
+
+    out = _relink([a, straight, beside(0.6)])
+    assert {o.det.proposal.cy for o in max(out, key=len)} == {0.0, 0.6}
+    out = _relink([a, straight, beside(0.6)], shared_instance=False)
+    assert {o.det.proposal.cy for o in max(out, key=len)} == {0.0}
+    # Half a car's width off it is another car, whatever SAM2 says.
+    assert _sizes(_relink([a, beside(1.1)])) == [10, 10]
 
 
 def test_one_to_one_the_better_overlap_wins():

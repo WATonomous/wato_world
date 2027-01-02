@@ -1,0 +1,28 @@
+# How far off each measurement is with a vlp32c: written by
+# `./watod run label_refinement measure-noise`. Measure again instead
+# of editing.
+# Checked on the VLS-128 as well, whose own recordings can't give every value
+# (docs/label_refinement_measurements.md, "One file for both scanners").
+scanner: vlp32c
+measured:
+  date: '2026-12-31'
+  commit: bc78839d251f147ea13d71882599c21224fbbb74
+  tracks: 265
+  recordings:
+  - bag: sensors_2026_07_07_23_01_24_2_with_eidos_mcap_v2
+    clips: ['0000', '0001', '0002', '0003', '0004', '0006', '0007', 0008, 0009, '0010']
+    left_out: ['0005']
+values:
+  sigma: {seen: 0.042794208994062985, end: 0.2292872587682888, side: 0.03367558546975272,
+    top: 0.08185020693920414, bottom: 0.06946760190832396, yaw: 0.024647741415108948, width: 0.01548811207184653,
+    bearing: 0.0623877340306163, acc: 0.4301505217935261, turn: 0.02661513210176922, climb: 0.10059798221177198,
+    size: 0.1093811078573594}
+  memory_s: {seen: 0.15866710346123827, end: 0.6705466150197339, side: 0.2511524716320505,
+    top: 0.43702923536927907, bottom: 0.46326499887396505, yaw: 0.21827010380501294, width: 0.28800473743390775,
+    bearing: 0.3911305257352445}
+  reach:
+    end: [1.5085617275671837, -0.3273175069570431]
+    side: [0.005349090763395296, -0.37228980933131106]
+  returns_seen: 0.09394136861089081
+  detector_top: [0.07511276211420476, 0.0053245291672610485]
+  detector_bottom: [-0.005607014681356618, 0.0023750068549763244]

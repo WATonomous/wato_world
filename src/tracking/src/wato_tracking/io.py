@@ -28,13 +28,14 @@ from wato_common.io.parquet_io import read_rows, write_table
 from wato_tracking.detections import FUSION_DETECTOR
 
 # Every track that reached its summary, with the evidence its verdict rests
-# on: kept, short_weak (the short-and-weak filter) or unconfirmed (too few
-# confirming instants, or more likely no object: existence.py). Component-local
+# on: kept, short_weak (the short-and-weak filter), unconfirmed (too few
+# confirming instants) or unseen_vehicle (false_vehicles.py). Component-local
 # diagnostics, like proposal_generation's proposal_refinement.parquet; no other
 # component reads it.
 KEPT = "kept"
 SHORT_WEAK = "short_weak"
 UNCONFIRMED = "unconfirmed"
+UNSEEN_VEHICLE = "unseen_vehicle"
 
 CONFIRMATION_SCHEMA = pa.schema(
     [
@@ -47,6 +48,9 @@ CONFIRMATION_SCHEMA = pa.schema(
         # the largest box side it must exceed (wato_common.tracking.motion).
         pa.field("net_displacement_m", pa.float64()),
         pa.field("max_side_m", pa.float64()),
+        # And how far the detector's boxes on it travelled; null under
+        # motion.min_frames of them.
+        pa.field("detector_travel_m", pa.float64()),
         pa.field("first_timestamp_ns", pa.int64()),
         pa.field("last_timestamp_ns", pa.int64()),
         pa.field("n_strong", pa.int64()),
@@ -61,10 +65,12 @@ CONFIRMATION_SCHEMA = pa.schema(
         # Verified lifts whose mask shows something else (mask_agrees).
         pa.field("n_mask_disagrees", pa.int64()),
         pa.field("n_detector_only", pa.int64()),
+        # Instants with a detector box scored confirmation.min_detector_score.
+        pa.field("n_detector_frames", pa.int64()),
         # Confirming instants it needs; null with confirmation off.
         pa.field("n_required", pa.int64()),
-        # existence.py's log-odds that it is an object; null when not asked.
-        pa.field("existence_log_odds", pa.float64()),
+        # An unseen vehicle's instants within the detector's range; else null.
+        pa.field("n_unseen_in_range", pa.int64()),
         pa.field("decision", pa.string()),
     ]
 )

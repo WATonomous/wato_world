@@ -39,6 +39,8 @@ class TopicValidationResult:
     wrong_type: list[str] = field(default_factory=list)
     # topics.pose_corrected, when the bag has it.
     found_pose_corrected: Optional[str] = None
+    # topics.pose_lean, when configured.
+    found_pose_lean_topics: list[str] = field(default_factory=list)
     # What to do about a missing topic, where there is something to say.
     hints: list[str] = field(default_factory=list)
 
@@ -73,7 +75,7 @@ def validate(
     Required:
       - every camera's `image` topic
       - every lidar topic
-      - the pose topic
+      - the pose topic, and `pose_lean` when configured
       - when `calibration_from_bag`: every camera's `info` topic and the
         `tf_static` topic (they drive calibration.json).  With an authored
         calibration file neither is read, so neither is required.
@@ -88,7 +90,8 @@ def validate(
         found = []
         for t in topics:
             if t not in bag_topics:
-                missing.append(t)
+                if t not in missing:  # one topic can have two roles
+                    missing.append(t)
                 continue
             found.append(t)
             got = bag_topics[t]
@@ -100,6 +103,8 @@ def validate(
     found_image = _check([c.image for c in cameras.values()], IMAGE_TYPES)
     found_lidars = _check(list(cfg.topics.lidars.values()), LIDAR_TYPES)
     found_poses = _check([cfg.topics.pose], POSE_TYPES)
+    lean = cfg.topics.pose_lean
+    found_lean = _check([lean] if lean else [], TF_TYPES)
     corrected = cfg.topics.pose_corrected
     hints: list[str] = []
     if corrected not in bag_topics:
@@ -140,5 +145,6 @@ def validate(
         found_tf_static_topics=found_tf,
         wrong_type=wrong_type,
         found_pose_corrected=corrected,
+        found_pose_lean_topics=found_lean,
         hints=hints,
     )

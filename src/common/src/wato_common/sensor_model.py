@@ -152,6 +152,12 @@ class SensorModel:
         firing_cycle_us:     time for one full firing sequence of all
                              channels [µs]; with the spin rate it fixes the
                              azimuth step (see azimuth_res_deg).
+        beam_fired_us:       when each ring fires after its firing sequence
+                             starts [µs], by ring (0 = lowest); empty where no
+                             source was looked up.
+        beam_azimuth_deg:    how far each ring points aside of the scanner's
+                             heading [deg, counter-clockwise], by ring; goes
+                             with beam_fired_us.
 
     Inverse-sensor-model fields (picked, not measured — see module docstring):
         p_hit, p_miss, k_sigma, p_map_prior.
@@ -171,6 +177,8 @@ class SensorModel:
     sweep_duration_ms: float
     rotation_dir: Literal["cw", "ccw"]
     firing_cycle_us: float
+    beam_fired_us: tuple[float, ...] = ()
+    beam_azimuth_deg: tuple[float, ...] = ()
     p_hit: float = _P_HIT
     p_miss: float = _P_MISS
     k_sigma: float = 3.0
@@ -289,6 +297,39 @@ _VLP32C_AS_TRAINED = AsTrained((
 _VLS128_AS_TRAINED = AsTrained(())
 
 
+# When each ring fires within a firing sequence and how far aside it points, for
+# the scanners whose clouds are checked for it (lidar_preprocessing's Step A).
+# Velodyne numbers lasers in firing order and a cloud's rings by elevation, so
+# each table is the laser of every ring, lowest first. The VLP-32C's and VLS-128's
+# lasers, angles and firing times are the public driver's (ros-drivers/velodyne:
+# calibration/VeloView-VLP-32C.yaml and VLS128.yaml, buildTimings and
+# setupAzimuthCache in rawdata.cpp).
+# fmt: off
+_VLP32C_LASERS = (
+    0, 3, 4, 7, 8, 11, 12, 16, 15, 19, 20, 24, 23, 27, 28, 2, 31, 1, 6, 10, 5, 9, 14,
+    18, 13, 17, 22, 21, 26, 25, 30, 29,
+)
+_VLP32C_AZIMUTH_DEG = (
+    -1.4, 1.4, -1.4, 1.4, -1.4, 1.4, -4.2, -1.4, 1.4, 4.2, -4.2, -1.4, 1.4, 4.2, -4.2,
+    -1.4, 1.4, 4.2, -4.2, -1.4, 1.4, 4.2, -4.2, -1.4, 1.4, 4.2, -1.4, 1.4, -1.4, 1.4,
+    -1.4, 1.4,
+)
+_VLS128_LASERS = (
+    36, 69, 54, 87, 0, 97, 18, 115, 44, 77, 62, 95, 8, 105, 26, 123, 100, 21, 118, 39,
+    64, 49, 82, 3, 108, 29, 126, 47, 72, 57, 90, 11, 52, 85, 6, 103, 16, 113, 34, 67,
+    60, 93, 14, 111, 24, 121, 42, 75, 116, 37, 70, 55, 80, 1, 98, 19, 124, 45, 78, 63,
+    88, 9, 106, 27, 4, 101, 22, 119, 32, 65, 50, 83, 12, 109, 30, 127, 40, 73, 58, 91,
+    68, 53, 86, 7, 96, 17, 114, 35, 76, 61, 94, 15, 104, 25, 122, 43, 20, 117, 38, 71,
+    48, 81, 2, 99, 28, 125, 46, 79, 56, 89, 10, 107, 84, 5, 102, 23, 112, 33, 66, 51,
+    92, 13, 110, 31, 120, 41, 74, 59,
+)
+# fmt: on
+# The HDL-32E's are its manual's: the even lasers are the lower sixteen rings and
+# none points aside. nuScenes' clouds of the car standing agree to 0.003 deg (the
+# driver's buildTimings fires them in pairs, which those clouds contradict).
+_HDL32E_LASERS = (*range(0, 32, 2), *range(1, 32, 2))
+
+
 # One entry per physical scanner. Mixed rigs map lidar_id → profile in YAML.
 _PROFILES: dict[str, SensorModel] = {
     # WATO rig centre scanner until 2026-11-24 (then the VLS-128 below).
@@ -306,6 +347,9 @@ _PROFILES: dict[str, SensorModel] = {
         sweep_duration_ms=50.0,  # WATO runs the rig at ~20 Hz
         rotation_dir="cw",
         firing_cycle_us=55.296,  # VLP-32C manual: 32 channels in 55.296 µs
+        # Two lasers at a time, 2.304 µs apart.
+        beam_fired_us=tuple(la // 2 * 2.304 for la in _VLP32C_LASERS),
+        beam_azimuth_deg=_VLP32C_AZIMUTH_DEG,
         as_trained=_VLP32C_AS_TRAINED,
     ),
     # WATO rig centre scanner from 2026-11-24 (wato_monorepo velodyne_lidar_config.yaml
@@ -341,6 +385,10 @@ _PROFILES: dict[str, SensorModel] = {
         sweep_duration_ms=100.0,  # 600 rpm, the rate the sheet characterizes
         rotation_dir="cw",
         firing_cycle_us=55.296,
+        # Eight lasers at a time, 2.665 µs apart, with one pause after the 64th.
+        beam_fired_us=tuple((la // 8 + la // 64) * 2.665 for la in _VLS128_LASERS),
+        beam_azimuth_deg=(0.911, 2.732, 4.548, 6.354, -6.354, -4.548, -2.732, -0.911)
+        * 16,
         as_trained=_VLS128_AS_TRAINED,
     ),
     # WATO rig corner scanners. Datasheet: 16 channels, ±15°, ±3 cm, ~3 mrad,
@@ -370,6 +418,9 @@ _PROFILES: dict[str, SensorModel] = {
         sweep_duration_ms=50.0,
         rotation_dir="cw",
         firing_cycle_us=46.08,  # HDL-32E manual: 32 lasers in 46.08 µs
+        # One laser at a time, 1.152 µs apart.
+        beam_fired_us=tuple(la * 1.152 for la in _HDL32E_LASERS),
+        beam_azimuth_deg=(0.0,) * 32,
     ),
 }
 

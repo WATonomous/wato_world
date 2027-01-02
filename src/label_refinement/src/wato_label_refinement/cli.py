@@ -49,5 +49,29 @@ def run_cmd(bag_id: str, config_path: str, force: bool, accept_existing: bool) -
     )
 
 
+@main.command("measure-noise")
+@click.option("--bag", "bag_ids", required=True, multiple=True, help="a tracked bag.")
+@click.option("--config", "config_path", default=_DEFAULT_CONFIG)
+@click.option(
+    "--leave-out",
+    multiple=True,
+    metavar="BAG:CHUNK",
+    help="a chunk whose instants give nothing, to judge the values on.",
+)
+@click.option("--out", required=True, help="the file to write (estimate.noise).")
+def measure_noise_cmd(bag_ids, config_path, leave_out, out) -> None:
+    """Measure how far off a scanner's returns and the detector and masks beside
+    it are, from the tracks of recordings made with it."""
+    cfg = load_config(config_path)
+    if not cfg.estimate.enabled:
+        raise click.UsageError(f"{config_path} has estimate.enabled: false")
+    from wato_label_refinement.pipeline import measure_noise
+
+    split = [tuple(x.rpartition(":")[::2]) for x in leave_out]
+    if any(not bag for bag, _ in split):
+        raise click.UsageError("--leave-out takes BAG:CHUNK")
+    measure_noise(cfg, bag_ids, out, split)
+
+
 if __name__ == "__main__":
     main()
