@@ -1069,7 +1069,14 @@ that have a box, hidden for the test in stretches as long as the real gaps.
   vehicle stands there, not that the box fits it: one box is clearly too tall, and
   where cars stand side by side it could belong to the neighbour. With the 22 left
   out of both versions, their own boxes as well, precision falls from 90.8 to 85.4 %,
-  still over the mark. Nobody has judged the 396.
+  still over the mark. One of the 22, with a single filled box, is a labelled truck
+  that goes on under a second track.
+- **Of 40 of the 396, 29 are on the vehicle and 2 clearly off it.** For 9 it can't be
+  told: the vehicle is hidden, or it isn't clear which one is meant. They don't count
+  as right. Drawn at random, at most 3 a vehicle, and judged by one person from camera
+  pictures, a label of the same vehicle and the returns from above. The 396 are of 26
+  vehicles, at the median 0.6 s from the label and at most 3.1 s. The marks on
+  precision stay missed: they go by the labels.
 - **The rule left out nothing here.** Of 3,806 hidden boxes 0.08 % are off by over half
   a width.
 
