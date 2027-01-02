@@ -72,6 +72,8 @@ def _bag():
             residual_silhouette=0.4,
             residual_lidar_fit=0.03,
         ),
+        _box(6, filled_points=0),
+        _box(7, filled_points=12),
     ]
 
 
@@ -83,6 +85,20 @@ def test_round_trip():
     assert rl.read(BAG) == boxes
     rl.write(BAG, [])
     assert rl.read(BAG) == []
+
+
+def test_a_file_from_before_frames_were_filled_has_none():
+    rows = [
+        RefinedTrackRow(bag_id=BAG, **dataclasses.asdict(b)).model_dump()
+        for b in _bag()[:5]
+    ]
+    for r in rows:
+        del r["filled_points"]
+    old = REFINED_TRACK_SCHEMA.remove(
+        REFINED_TRACK_SCHEMA.get_field_index("filled_points")
+    )
+    write_table(rows, old, refined_labels_path(BAG))
+    assert rl.read(BAG) == _bag()[:5]
 
 
 def test_record_tracks_the_row_schema():

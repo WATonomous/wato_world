@@ -280,15 +280,21 @@ def _stage_chunk(
 
 def _write_tracks(frames):
     def summary(tid, state):
+        at = {f.reference_timestamp_ns for f in frames if f.track_id == tid}
+        sure = {
+            f.reference_timestamp_ns
+            for f in frames
+            if f.track_id == tid and f.confident
+        }
         return TrackSummary(
             track_id=tid,
-            n_frames=N,
-            first_timestamp_ns=_t(0),
-            last_timestamp_ns=_t(N - 1),
+            n_frames=len(at),
+            first_timestamp_ns=min(at),
+            last_timestamp_ns=max(at),
             motion_state=state,
             cls="car",
             n_strong=N,
-            n_confident=N,
+            n_confident=len(sure),
             frac_two_source=0.0,
             frac_lidar_mos=0.0,
             net_displacement_m=0.0,
@@ -296,6 +302,16 @@ def _write_tracks(frames):
             median_points=60.0,
         )
 
+    # The index of chunks: each from its first frame to its last.
+    spans = {}
+    for f in frames:
+        spans.setdefault(f.chunk_id, []).append(f.reference_timestamp_ns)
+    index = [
+        dict(chunk_id=c, t_start_ns=min(t), t_end_ns=max(t)) for c, t in spans.items()
+    ]
+    at = local_path(chunks_index_path(BAG))
+    os.makedirs(os.path.dirname(at), exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(index), at)
     tracks.write(
         BAG, frames, [summary("0000-0", "parked"), summary("0000-1", "moving")]
     )
@@ -1055,6 +1071,46 @@ def test_the_estimate_replaces_the_movers_boxes_only():
         assert b.cx == pytest.approx(-10.0 + k, abs=0.4)
         # The returns saw 0.3 m of its width; the detector all of it.
         assert b.w > before[(tid, k)].w + 0.5
+
+
+def test_the_frames_a_mover_misses_get_their_boxes():
+    frames = _mover_and_parked(_stage_chunk(CHUNK, range(N), lambda tid, k: True))
+    gone = {4, 5}
+    _write_tracks(
+        [f for f in frames if f.track_id == "0000-0" or f.sweep_id not in gone]
+    )
+    off = ESTIMATED.model_copy(deep=True)
+    off.estimate.fill_gaps = False
+    run(off, bag_id=BAG)
+    before = refined_labels.read(BAG)
+    assert not [b for b in before if b.filled_points is not None]
+    run(ESTIMATED, bag_id=BAG, force=True)
+    after = refined_labels.read(BAG)
+    # The track's own boxes stay as they are.
+    assert [b for b in after if b.filled_points is None] == before
+    filled = {b.sweep_id: b for b in after if b.filled_points is not None}
+    assert filled.keys() == gone
+    for k, b in filled.items():
+        assert b.track_id == "0000-1" and b.owned and b.heading_directed
+        assert b.reference_timestamp_ns == _t(k)
+        assert (b.cx, b.cy) == pytest.approx((-10.0 + k, -6.0), abs=0.4)
+        assert b.filled_points > 50  # all its returns but what the box leaves out
+
+
+def test_a_gap_across_two_chunks_is_filled_in_the_chunk_that_owns_it():
+    a = _stage_chunk("0000", range(6), lambda tid, k: k < 5)
+    b = _stage_chunk("0001", range(5, N), lambda tid, k: True)
+    gone = {_t(4), _t(5)}
+    _write_tracks(
+        [
+            f
+            for f in _mover_and_parked(a + b)
+            if f.track_id == "0000-0" or f.reference_timestamp_ns not in gone
+        ]
+    )
+    run(ESTIMATED, bag_id=BAG)
+    filled = [b for b in refined_labels.read(BAG) if b.filled_points is not None]
+    assert [(b.chunk_id, b.sweep_id) for b in filled] == [("0000", 4), ("0001", 0)]
 
 
 def test_a_parked_car_the_detector_saw_is_estimated_at_one_place():

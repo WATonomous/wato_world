@@ -34,6 +34,7 @@ label_refinement:
     noise: noise.wato.yaml       # how far off each measurement is (measure-noise)
     classes: [car, truck, bus]
     outlines: true               # measure the masks' outlines too: whose error a disagreement is
+    fill_gaps: true              # a box in the frames a track misses, where its place is known (gaps.py)
     workers: null                # processes; null: half the cores
 
   slf:                           # a box shape fit per track to its masks and points

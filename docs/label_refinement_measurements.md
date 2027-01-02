@@ -1038,6 +1038,48 @@ Two limits of what these numbers say:
   calls one moving whose detector boxes travelled over 1 m as well
   (`whole_box_travel`); the tables were not made again on those tracks.
 
+### Missed frames (2027-01-01)
+
+A vehicle hidden for a moment has no row there, and had no label. Now the estimate's
+motion model places it between its finished neighbours (`gaps.py`).
+
+Measured on a trial on the finished tracks of July 7 (VLP-32C) and November 24
+(VLS-128), before hidden ends, the noise file and the newer tracking rules were in
+`main`, and not again since: the counts will differ today.
+
+**The rule.** Written only if two standard deviations of the centre lie within half
+the vehicle's width, sd ≤ w / 4. Two vehicles can't stand within half a width of each
+other, the border tracking goes by too.
+
+| | boxes | left out | off by over half a width: kept | left out |
+|---|---|---|---|---|
+| July 7 | 6,300 | 0 | 0 % | |
+| November 24 | 1,209 | 115, in 10 tracks | 0.19 % | 19 % |
+
+The two right columns are of frames that do have a box, hidden for the test.
+
+By eye, on sheets of 30 filled November boxes: 2 stood on no vehicle without the rule,
+none on a new sheet with it.
+
+**Marks it misses**
+
+- **The standard deviation is too small in the middle of its range.** Two of them should
+  hold 90 % of the hidden boxes.
+
+  | sd | July 7 | November 24 |
+  |---|---|---|
+  | under 0.1 m | 95 % | 97 % |
+  | 0.1 to 0.3 m | **71 %** | **88 %** |
+  | over 0.3 m | none | 99 % |
+
+  The misses are few whole gaps, 10 of 62 on July 7, mostly cars that brake, pull away
+  or turn while hidden: the model gives every car the same ordinary acceleration. On
+  November 24 that explains only some of them.
+- **Precision on the labelled July clip falls from 78.3 to 70.9 %**; at most 2 points
+  were allowed. Found rises from 93.6 to 98.4 %. Of the filled boxes on no label, 472
+  are on vehicles nobody labelled and about 400 on labelled cars before their first or
+  after their last label. The rule changes nothing there.
+
 ## WATO
 
 All 11 chunks, `label_refinement.wato.yaml`, on tracks linked across chunks:

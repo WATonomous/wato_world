@@ -6,7 +6,9 @@ annotate.
 On disk, per bag:
 
   refined_labels.parquet
-      one RefinedTrackRow per tracks.parquet row (schemas.REFINED_TRACK_SCHEMA).
+      one RefinedTrackRow per tracks.parquet row, and one per frame filled
+      between them (filled_points; schemas.REFINED_TRACK_SCHEMA). A file from
+      before frames were filled has no such column, and no such row.
 
 Invariants, checked on write and on read: a (track_id, chunk_id, sweep_id)
 appears once, and a track has at most one owned row per instant; every row of
@@ -58,6 +60,7 @@ class RefinedBox:
     residual_silhouette: Optional[float] = None
     residual_lidar_fit: Optional[float] = None
     residual_smoothness: Optional[float] = None
+    filled_points: Optional[int] = None
 
 
 def _problem(boxes: list[RefinedBox]) -> Optional[str]:
@@ -97,8 +100,9 @@ def write(bag_id: str, boxes: list[RefinedBox]) -> None:
 def read(bag_id: str) -> list[RefinedBox]:
     """Every refined box of the bag, in file order."""
     uri = refined_labels_path(bag_id)
+    old = {"filled_points": None}  # a file older than the column
     out = [
-        RefinedBox(**{f.name: row[f.name] for f in fields(RefinedBox)})
+        RefinedBox(**{f.name: (old | row)[f.name] for f in fields(RefinedBox)})
         for row in read_rows(uri)
     ]
     problem = _problem(out)

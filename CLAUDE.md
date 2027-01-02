@@ -55,7 +55,9 @@ single place and heading with a bottom per frame, from the detector's boxes,
 the returns, the beams over its roof, the masks' outlines and the ground (an
 end something nearer hides only says how far it reaches at least), with noise
 measured once from how they disagree (`measure-noise`; `estimate.noise`
-names the file); then SLF's box shape and heading fit per
+names the file), and a box in the frames it misses in between where its place is
+known to half its width (`gaps.py`; rows with `filled_points` set, which
+`tracks.parquet` doesn't have); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");

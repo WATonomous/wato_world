@@ -20,12 +20,14 @@
    estimate.enabled, vehicle tracks without a parked box are then estimated
    whole from the detector's boxes, the returns, the laser beams that pass over
    it (roof.py), the outlines of its masks (outlines.py) and the ground
-   (estimate.py), with the noise read from a file (noise.py). Then SLF
+   (estimate.py), with the noise read from a file (noise.py), and get a box in
+   the frames they missed in between, where its place is known (gaps.py). Then SLF
    (slf.py) fits the track's size to its views and points; where the fit
    passes its gates, the evaluated sizes and positions are written directly.
 Then every tracks.parquet row gets its instant's refined box in
 refined_labels.parquet (wato_common.artifacts.refined_labels), bag-level, with
-owned carried from tracks.parquet.
+owned carried from tracks.parquet, beside the boxes of step 4's missed frames,
+which have no row there.
 """
 
 from __future__ import annotations
@@ -82,7 +84,16 @@ from wato_common.geometry.objects import CLASS_MEAN_SIZE_M
 from wato_common.schemas import Box3D
 from wato_common.sweep_times import SweepTimes
 from wato_common.tracking import bev_corners, points_in_box, wrap_heading_half_pi
-from wato_label_refinement import estimate, hidden, noise, outlines, refine, roof, views
+from wato_label_refinement import (
+    estimate,
+    gaps,
+    hidden,
+    noise,
+    outlines,
+    refine,
+    roof,
+    views,
+)
 from wato_label_refinement.config import ComponentConfig
 
 log = logging.getLogger(__name__)
@@ -494,6 +505,7 @@ def measurements(b: "Bag", tid: str) -> tuple[estimate.Track, np.ndarray]:
         ),
         still=still,
         hidden=behind,
+        first_dt=float(t[0]),
     )
     return trk, origin
 
@@ -571,13 +583,27 @@ def _settle(args) -> estimate.Solution:
     return estimate.settle(*args)
 
 
-def estimate_tracks(b: "Bag", values: estimate.Noise) -> dict[str, Phase3]:
-    """Each estimated track's boxes as estimate.py's one estimate from all of
-    its measurements."""
+def estimate_tracks(
+    b: "Bag", values: estimate.Noise
+) -> tuple[dict[str, Phase3], list[gaps.Filled]]:
+    """(each estimated track's boxes as estimate.py's one estimate from all of
+    its measurements, the boxes of the frames between them that it missed
+    (gaps.py; none with estimate.fill_gaps off))."""
     todo = problems(b)
     t0 = time.monotonic()
     with _pool(b.cfg.estimate.workers) as map_:
         sols = list(map_(_settle, [(*p, values) for _, _, p in todo]))
+        missed = []
+        if b.cfg.estimate.fill_gaps:
+            solved = {t: (o, p[0], sol) for (t, o, p), sol in zip(todo, sols)}
+            missed = gaps.fill(
+                b.bag_id,
+                b.cfg.frames.canonical_lidar,
+                {t: b.line[t] for t in solved},
+                solved,
+                values,
+                map_,
+            )
     log.info(
         "whole-track estimates: %d tracks, %d without convergence, %.0f s",
         len(sols),
@@ -616,7 +642,7 @@ def estimate_tracks(b: "Bag", values: estimate.Noise) -> dict[str, Phase3]:
             velocity=sol.state[:, 4:6].copy(),
             residual_smoothness=None,
         )
-    return out
+    return out, missed
 
 
 def trusted_frames(
@@ -1060,8 +1086,10 @@ def run(
 
         dev = slf.device(cfg.slf.device)
         log.info("SLF on %d tracks, on %s", len(b.selected), dev)
+    missed: list[gaps.Filled] = []
     if values is not None:
-        p3.update(estimate_tracks(b, values))
+        estimated, missed = estimate_tracks(b, values)
+        p3.update(estimated)
 
     # SLF, slf.batch_tracks tracks per fit.
     t0 = time.monotonic()
@@ -1093,6 +1121,7 @@ def run(
 
     out: list[RefinedBox] = []
     n_aggregate = n_linked = n_slf = 0
+    last: dict[str, RefinedBox] = {}
     for tid, fs in line.items():
         p, outcome = p3[tid], None
         if tid in fits:
@@ -1102,6 +1131,8 @@ def run(
         n_linked += len({f.chunk_id for f in b.rows_of[tid]}) > 1
         refined = rows(fs, summary_of[tid], p, outcome)
         at = {x.reference_timestamp_ns: x for x in refined}
+        if p.source == ESTIMATE:  # where SLF set the size, a filled frame's isn't it
+            last[tid] = refined[-1]
         # A shared instant's second row (the other chunk's) gets the same box.
         for f in b.rows_of[tid]:
             x = at[f.reference_timestamp_ns]
@@ -1110,6 +1141,8 @@ def run(
                 if (x.chunk_id, x.sweep_id) == (f.chunk_id, f.sweep_id)
                 else replace(x, chunk_id=f.chunk_id, sweep_id=f.sweep_id, owned=f.owned)
             )
+    added = gaps.boxes(missed, last, out)
+    out += added
     for cid in made:
         made_from.begin(_COMPONENT, bag_id, cid)
     refined_labels.write(bag_id, out)
@@ -1126,7 +1159,8 @@ def run(
     log.info(
         "label_refinement complete for bag %s: %d tracks (%d across chunks, %d "
         "parked from their accumulated points, %d SLF fits of which %d kept, "
-        "%.0f s), %d boxes; %d of %d track frames gave no geometry (not "
+        "%.0f s), %d boxes, %d of them in frames their track missed; %d of %d "
+        "track frames gave no geometry (not "
         "confident, or too big for their class)",
         bag_id,
         len(line),
@@ -1136,6 +1170,7 @@ def run(
         n_slf,
         time.monotonic() - t0,
         len(out),
+        len(added),
         sum(int((~ok).sum()) for ok in b.trusted.values()),
         sum(len(fs) for fs in line.values()),
     )

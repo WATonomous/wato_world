@@ -1038,7 +1038,9 @@ TRACK_SUMMARY_SCHEMA = pa.schema(
 
 class RefinedTrackRow(BaseModel):
     """One row per tracks.parquet row in refined_labels.parquet: the track's
-    box in that chunk's frame after refinement.
+    box in that chunk's frame after refinement; and one per frame an estimated
+    vehicle missed between its first and last where its place is known
+    (filled_points), in the chunk that owns the instant.
 
     Every row of a track shares one size (w, l, h). A parked track has one box
     on every frame; a moving one a pose per instant (an instant's rows from
@@ -1081,6 +1083,10 @@ class RefinedTrackRow(BaseModel):
     # RMS distance [m] between the anchored and the smoothed centres
     # (size_source "percentile").
     residual_smoothness: Optional[float] = None
+    # Null: tracks.parquet has this row. Else the track missed this frame, its
+    # box comes from the frames around it, and this many non-ground returns lie
+    # in it (0: the vehicle was hidden).
+    filled_points: Optional[int] = None
 
 
 REFINED_TRACK_SCHEMA = pa.schema(
@@ -1106,6 +1112,7 @@ REFINED_TRACK_SCHEMA = pa.schema(
         pa.field("residual_silhouette", pa.float64()),
         pa.field("residual_lidar_fit", pa.float64()),
         pa.field("residual_smoothness", pa.float64()),
+        pa.field("filled_points", pa.int64()),
     ]
 )
 
