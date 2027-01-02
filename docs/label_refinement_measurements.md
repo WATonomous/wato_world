@@ -1038,49 +1038,42 @@ Two limits of what these numbers say:
   calls one moving whose detector boxes travelled over 1 m as well
   (`whole_box_travel`); the tables were not made again on those tracks.
 
-### Missed frames (2027-01-01)
+### Missed frames (2027-01-02)
 
 A vehicle hidden for a moment has no row there, and had no label. Now the estimate's
 motion model places it between its finished neighbours (`gaps.py`).
-
-Measured on a trial on the finished tracks of July 7 (VLP-32C) and November 24
-(VLS-128), before hidden ends, the noise file and the newer tracking rules were in
-`main`, and not again since: the counts will differ today. On the code as it is now only
-two July clips were run, with and without it: none of their 13,896 boxes moves, and
-1,061 frames of 46 tracks are filled, 84 without a return.
 
 **The rule.** Written only if two standard deviations of the centre lie within half
 the vehicle's width, sd ≤ w / 4. Two vehicles can't stand within half a width of each
 other, the border tracking goes by too.
 
-| | boxes | left out | off by over half a width: kept | left out |
-|---|---|---|---|---|
-| July 7 | 6,300 | 0 | 0 % | |
-| November 24 | 1,209 | 115, in 10 tracks | 0.19 % | 19 % |
+**Measured on July 7** (VLP-32C) with the tracking, hidden ends, noise file, fronts and
+range mark as they are now, on proposals made before them. Hidden boxes are frames
+that have a box, hidden for the test in stretches as long as the real gaps.
 
-The two right columns are of frames that do have a box, hidden for the test.
+| mark | result |
+|---|---|
+| no own box moves | met on two clips (13,834 rows) |
+| a filled box faces as its neighbours do | met: none backwards, at most 0.5° further from one than the two are apart (2,500 boxes) |
+| every filled row carries the range mark | met |
+| two standard deviations hold 90 % of the hidden boxes | **missed** between 0.1 and 0.3 m: 78.6 %, 98 boxes of 11 vehicles (47 to 100 % when vehicles are redrawn). Under 0.1 m 95.0 % of 3,708 |
+| precision on the labelled clip falls by 2 points at most | **missed**: 79.4 → 71.9 %. Found rises from 93.9 to 98.8 % of 6,021 |
 
-By eye, on sheets of 30 filled November boxes: 2 stood on no vehicle without the rule,
-none on a new sheet with it.
+- **What costs the precision.** 867 of the labelled clip's 1,439 filled boxes lie on no
+  label. 471 are of 23 vehicles that never have one, 396 are of labelled cars before
+  their first or after their last label. None is off a car while it is labelled.
+  Among boxes within the 3D detector's range alone it falls from 80.5 to 73.9 %.
+- **The rule left out nothing here.** Of 3,806 hidden boxes 0.08 % are off by over half
+  a width.
 
-**Marks it misses**
-
-- **The standard deviation is too small in the middle of its range.** Two of them should
-  hold 90 % of the hidden boxes.
-
-  | sd | July 7 | November 24 |
-  |---|---|---|
-  | under 0.1 m | 95 % | 97 % |
-  | 0.1 to 0.3 m | **71 %** | **88 %** |
-  | over 0.3 m | none | 99 % |
-
-  The misses are few whole gaps, 10 of 62 on July 7, mostly cars that brake, pull away
-  or turn while hidden: the model gives every car the same ordinary acceleration. On
-  November 24 that explains only some of them.
-- **Precision on the labelled July clip falls from 78.3 to 70.9 %**; at most 2 points
-  were allowed. Found rises from 93.6 to 98.4 %. Of the filled boxes on no label, 472
-  are on vehicles nobody labelled and about 400 on labelled cars before their first or
-  after their last label. The rule changes nothing there.
+**An earlier trial**, before those changes, had 6,300 filled boxes on July 7 and 1,209
+on November 24 (VLS-128). On November 24 the rule left out 115, in 10 tracks: of hidden
+boxes it keeps, 0.19 % are off by over half a width, of those it drops 19 %. Two
+standard deviations held 88 % of them between 0.1 and 0.3 m there, 71 % on July 7:
+mostly cars that brake, pull away or turn while hidden, as the model gives every car
+the same ordinary acceleration. By eye, 2 of 30 filled November boxes stood on no
+vehicle without the rule, none of 30 on a new sheet with it. November 24 was not
+measured again.
 
 ## WATO
 
