@@ -309,24 +309,52 @@ The correction takes 22 ms a VLP-32C sweep and 180 ms a VLS-128 one, on one core
 
 How far the way driven over 2 s is off, on July 7 (VLP-32C), against a check that
 lays one sweep on the other by trying every place around. Half the pairs are within
-the first number, 90 % within the second; in brackets the range over resampled pairs.
-The mark was 2 and 6 cm. Beside it the path another program makes of the same drive.
+the first number, 90 % within the second; in brackets the range over resampled
+stretches of 5 s. The mark was 2 and 6 cm on 0003 and 0004, and both meet it. Beside
+it the path another program makes of the same drive. The path is the finished step's;
+the check's points have their directions corrected (the section above), as the
+pipeline's have.
 
 | chunk | recorded path | laser's path | other program |
 |---|---:|---:|---:|
-| 0003 | 13.7 / 25.4 cm | 2.03 [1.52, 2.67] / 5.88 [4.53, 6.32] cm | 1.83 / 5.67 cm |
-| 0004 | 7.5 / 25.7 cm | 1.29 [1.11, 1.82] / 3.12 [2.65, 4.16] cm | 1.03 / 3.54 cm |
-| 0005, all 64 pairs | | 1.60 / 140.4 cm | 1.58 / 140.9 cm |
-| 0005, the 49 with a match | | 1.38 / 7.59 cm | 1.13 / 6.56 cm |
+| 0003, 64 pairs | 14.4 / 25.9 cm | 1.26 [0.88, 1.48] / 4.48 [3.56, 6.57] cm | 1.46 [1.31, 1.75] / 5.07 [3.56, 6.23] cm |
+| 0004, 59 pairs | 8.7 / 25.4 cm | 1.21 [0.98, 1.93] / 3.17 [2.61, 3.59] cm | 1.14 [0.92, 1.82] / 3.52 [2.69, 4.60] cm |
+| 0005, all 64 pairs | 11.9 / 140.9 cm | 1.86 [1.13, 17.67] / 140.8 [2.65, 141.0] cm | 2.03 [0.82, 13.47] / 141.0 [4.20, 141.2] cm |
+| 0005, the 52 with a match | 7.0 / 24.3 cm | 1.50 [1.07, 3.69] / 5.73 [2.11, 17.67] cm | 1.26 [0.66, 4.15] / 6.91 [2.46, 13.47] cm |
 
-- **0003 misses the mark** by 0.03 cm in the half.
-- **0005** has 15 pairs, in its last seconds, where the check finds no match on any
-  path and returns the edge of its range: the car passes a smooth wall there. The
+The same paths checked on points without that correction:
+
+| chunk | recorded path | laser's path | other program |
+|---|---:|---:|---:|
+| 0003, 64 pairs | 13.7 / 25.4 cm | 1.97 [1.44, 2.81] / 5.31 [4.37, 8.18] cm | 1.83 [1.30, 2.80] / 5.67 [4.15, 6.78] cm |
+| 0004, 59 pairs | 7.5 / 25.7 cm | 1.34 [1.02, 1.73] / 2.91 [2.51, 3.73] cm | 1.03 [0.73, 1.55] / 3.54 [2.23, 3.84] cm |
+| 0005, all 64 pairs | 12.2 / 140.9 cm | 1.69 [1.30, 97.55] / 140.6 [2.27, 141.1] cm | 1.58 [0.82, 13.40] / 140.9 [3.94, 141.1] cm |
+| 0005, the 49 with a match | 6.9 / 23.6 cm | 1.33 [1.03, 2.22] / 6.78 [2.04, 15.52] cm | 1.13 [0.66, 3.84] / 6.56 [2.00, 13.23] cm |
+
+- **0003 on the two kinds of points differs by more than chance** in the half: 0.71 cm
+  [0.36, 1.50] less on the corrected ones, pair by pair. The path is made from
+  corrected points itself. Everything else on 0003 and 0004 is within the ranges.
+- **The 90 % of 0003** meets the mark, but its range reaches past 6 cm.
+- **0005** has 12 pairs (15 without the correction) where the check finds no match on
+  any path and returns the edge of its range: the car passes a smooth wall there. The
   rule for "has a match" was written after seeing them. Against the other program
-  these 15 are 3.8 / 9.6 cm off along the road, and the recorded path 28.2 / 42.2 cm.
+  these 12 are 2.2 / 8.9 cm off along the road, and the recorded path 27.9 / 44.4 cm.
 - **Nov 24 (VLS-128), four chunks**: against pairs 3 s apart measured independently,
   90 % are within 1.3 cm along, 1.0 sideways and 0.8 up. Standing places seen again
   lie under 5 cm apart in 89.4 / 90.2 / 88.5 / 90.4 %.
+
+**Single sweeps can be wrong.** On Nov 24's 0002 five sweeps of this path, about a
+second apart, stand 5 to 20 cm off a second path made from planes, and one of 0005
+over 3 cm; 0001 and 0006 have none. The car's speed along 0002 would have to jump
+from 5.7 to 8.0 m/s there, so this path is the wrong one. The pairs of such a sweep
+err together, so the graph can't outvote them: two of the five have no pair turned
+down, among them the worst. The cause isn't known. The
+recorded heading jumps by up to 0.9° within 10 ms at the same sweeps, but the same
+pairs on points straightened with a smooth path came out better in two cases and worse
+in three. Without the
+sweeps over 3 cm off (seven and one) the two paths are 0.2 to 0.4 cm apart over 2 s in
+the half, 0.3 to 1.2 cm in 90 % and 5 cm at worst, over four chunks; with them 20 cm at
+worst, and 70 cm over 10 s, as one of them is also turned by 0.34°.
 
 **How sure a pair says it is, was wrong.** Share of pairs 3 s apart, held back from the
 graph, within three times what they claim, along / sideways / up; the mark was 90 %:
@@ -348,19 +376,14 @@ dropped, and so was the output of an error per pose.
 3.83 / 25.93 cm, and the result hung on how many points had to face a direction for it
 to count as held.
 
-**The graph's derivatives.** All of the above was measured with derivatives that left
-out how a pair's error turns what it is applied to. That put a force on the path as a
-whole, and the loose tie to the recorded one gave way: the path lay 1.2 m (nuScenes
-0061), 1.4 m (July 7) and 0.5 m (1077) below the recorded one on average, and 1 cm on
-Nov 24. With the right ones it is within 0.2 cm in height on average. The way over
-2 s changes by 0.05 cm at most in 90 % of the sweeps.
-
-**The July 7 figures are from before the returns' directions were corrected** (the
-section above). On the VLP-32C that correction moves the 0003 path by 1.4 / 2.7 cm
-over 2 s, mostly to one side (1.1 cm in the middle), about as much as the table
-measures; with it off, the pairs are the same to the last digit. How near the path
-comes with the correction on hasn't been measured on that scanner. Nov 24 was
-measured with it, and on nuScenes it changes nothing.
+**The graph's derivatives.** The July 7 tables are from the finished step. The figures
+on how sure a pair is, on widening and on planes, and Nov 24's against pairs 3 s apart,
+were measured with derivatives that left out how a pair's error turns what it is
+applied to, and July's of them also before the directions were corrected. That put a
+force on the path as a whole, and the loose tie to the recorded one gave way: the path
+lay 1.2 m (nuScenes 0061), 1.4 m (July 7) and 0.5 m (1077) below the recorded one on
+average, and 1 cm on Nov 24. With the right ones it is within 0.2 cm in height on
+average. The way over 2 s changes by 0.05 cm at most in 90 % of the sweeps.
 
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 

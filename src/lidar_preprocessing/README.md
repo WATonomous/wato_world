@@ -294,8 +294,15 @@ each other and is never written out.
 
 **Known limit.** In the first 8 s of July 7's chunk 0003, and in two other places, a
 sweep laid on one 3 s (about 50 m) before it came out 0.6 to 1.8 m off and claimed
-1.5 cm. The graph has no pair longer than 2 s for this reason. How near the path
-comes: [docs/lidar_preprocessing_measurements.md](../../docs/lidar_preprocessing_measurements.md),
+1.5 cm. The graph has no pair longer than 2 s for this reason.
+
+**Known limit.** Single sweeps can be wrong by 5 to 20 cm when their pairs err
+together: five in Nov 24's chunk 0002. The counts don't give them all away: three of the
+five have a pair turned down, the worst has none.
+
+How near the path comes: over 2 s on July 7, within 1.3 cm in half the pairs and
+4.5 cm in 90 % on chunk 0003, 1.2 and 3.2 cm on 0004. More in
+[docs/lidar_preprocessing_measurements.md](../../docs/lidar_preprocessing_measurements.md),
 "The path the laser agrees on".
 
 **nuScenes keeps its recorded path** (`laser_path: false`). Its labels are written in
