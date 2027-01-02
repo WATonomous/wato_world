@@ -16,13 +16,16 @@ import json
 import math
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from wato_common.artifact_store import (
     chunk_root,
+    chunks_index_path,
     lidar_proc_dir,
     lidar_proc_index_path,
     lidar_sweep_path,
@@ -53,7 +56,7 @@ from wato_common.schemas import (
     ProcessedSweepMeta,
 )
 from wato_common.tracking import fit_bev_box, points_in_box
-from wato_label_refinement import refine
+from wato_label_refinement import noise, pipeline, refine
 from wato_label_refinement.config import (
     ComponentConfig,
     EstimateConfig,
@@ -67,6 +70,7 @@ BAG, CHUNK = "b", "0000"
 MS = 1_000_000
 N = 10
 PHASE3 = ComponentConfig(slf=SlfConfig(enabled=False))
+NOISE_FILE = str(Path(__file__).parents[1] / "config" / "noise.wato.yaml")
 
 
 @pytest.fixture(autouse=True)
@@ -847,23 +851,23 @@ def test_a_neighbours_returns_in_the_grown_boxes_stay_out_of_the_parked_pool():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, neighbour=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, region, *_ = gather(*args, parked_points="region")
-    _, own, *_ = gather(*args)
+    region = gather(*args, parked_points="region").pools["0000-0"][0]
+    own = gather(*args).pools["0000-0"][0]
     # Every frame's box grown by the margin reaches the neighbour, 0.2 m away
     # (chained to the car at the 0.5 m cluster radius); its lift doesn't.
-    assert (region["0000-0"][:, 1] > 6.0).any()
-    assert not (own["0000-0"][:, 1] > 6.0).any()
-    box = refine.refine_parked(own["0000-0"], None, ParkedConfig())
+    assert (region[:, 1] > 6.0).any()
+    assert not (own[:, 1] > 6.0).any()
+    box = refine.refine_parked(own, None, ParkedConfig())
     assert box.w == pytest.approx(1.8, abs=0.15)
-    assert refine.refine_parked(region["0000-0"], None, ParkedConfig()).w > 1.95
+    assert refine.refine_parked(region, None, ParkedConfig()).w > 1.95
 
 
 def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
     _write_tracks(_stage_chunk(CHUNK, range(N), lambda tid, k: True, masklets=True))
     frames, _ = tracks.read(BAG)
     args = (BAG, CHUNK, frames, {"0000-0"}, ParkedConfig().box_margin_m, None, 0.05)
-    _, before, _, seen, _ = gather(*args, measured={"0000-0"})
-    n = {k: r.n for k, r in seen.items()}
+    before = gather(*args, measured={"0000-0": "car"})
+    n = {k: r.n for k, r in before.returns.items()}
     # Of P's 60 returns a frame, the mover's mask takes the first 10 as well,
     # and the next 10 move.
     own = np.arange(60)
@@ -873,13 +877,16 @@ def test_what_moves_or_is_another_objects_is_no_part_of_a_parked_car():
         moves[10:20] = True
         lidar_sweeps.write_dynamic_mask(BAG, CHUNK, sid, moves)
     for points in ("lifted", "region"):
-        _, after, _, seen, _ = gather(
-            *args, parked_points=points, measured={"0000-0", "0000-1"}
+        after = gather(
+            *args, parked_points=points, measured={"0000-0": "car", "0000-1": "car"}
         )
-        assert len(after["0000-0"]) < 0.75 * len(before["0000-0"])
-        assert all(seen["0000-0", k].n == n["0000-0", k] - 20 for k in range(N))
+        assert len(after.pools["0000-0"][0]) < 0.75 * len(before.pools["0000-0"][0])
+        seen = {k: r.n for k, r in after.returns.items()}
+        assert all(
+            seen["0000-0", CHUNK, k] == n["0000-0", CHUNK, k] - 20 for k in range(N)
+        )
         # They are only as much the mover's: its own returns are untouched.
-        assert all(seen["0000-1", k].n == 60 for k in range(N))
+        assert all(seen["0000-1", CHUNK, k] == 60 for k in range(N))
 
 
 def test_untrusted_frames_add_no_points_to_the_parked_pool():
@@ -889,10 +896,8 @@ def test_untrusted_frames_add_no_points_to_the_parked_pool():
     frames, _ = tracks.read(BAG)
     parked = [f for f in frames if f.track_id == "0000-0"]
     cfg = ComponentConfig(slf=SlfConfig(enabled=False), size_gate=ClassSizeGate())
-    _, pool, *_ = gather(
-        BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05
-    )
-    _, one, *_ = gather(
+    pool = gather(BAG, CHUNK, frames, {"0000-0"}, cfg.parked.box_margin_m, None, 0.05)
+    one = gather(
         BAG,
         CHUNK,
         frames,
@@ -900,9 +905,9 @@ def test_untrusted_frames_add_no_points_to_the_parked_pool():
         cfg.parked.box_margin_m,
         None,
         0.05,
-        untrusted={("0000-0", f.sweep_id) for f in parked[1:]},
+        untrusted={("0000-0", CHUNK, f.sweep_id) for f in parked[1:]},
     )
-    assert 0 < len(one["0000-0"]) < len(pool["0000-0"])
+    assert 0 < len(one.pools["0000-0"][0]) < len(pool.pools["0000-0"][0])
     # trusted_frames: per frame against the track's class; all when none is.
     assert trusted_frames(cfg, parked, "car").all()
     huge = [replace(f, l=12.0) if i < 3 else f for i, f in enumerate(parked)]
@@ -994,7 +999,11 @@ def test_labels_made_with_other_settings_are_not_reused():
 
 
 ESTIMATED = PHASE3.model_copy(
-    update={"estimate": EstimateConfig(enabled=True, outlines=False, workers=1)}
+    update={
+        "estimate": EstimateConfig(
+            enabled=True, outlines=False, workers=1, noise=NOISE_FILE
+        )
+    }
 )
 
 
@@ -1048,7 +1057,7 @@ def test_the_estimate_replaces_the_movers_boxes_only():
         assert b.w > before[(tid, k)].w + 0.5
 
 
-def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
+def test_a_parked_car_the_detector_saw_is_estimated_at_one_place():
     frames = _stage_chunk(CHUNK, range(N), lambda tid, k: True)
     parked = DetectorBox(
         source="fusion_detector", id="p", cx=10.05, cy=4.95, cz=0.8, w=1.85, l=4.45,
@@ -1063,7 +1072,9 @@ def test_a_parked_car_the_detector_saw_is_estimated_as_one_pose():
     run(ESTIMATED, bag_id=BAG)
     boxes = [b for b in refined_labels.read(BAG) if b.track_id == "0000-0"]
     b = boxes[0]
-    assert len({(x.cx, x.cy, x.cz, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
+    assert len({(x.cx, x.cy, x.l, x.w, x.h, x.heading) for x in boxes}) == 1
+    # Its bottom is each frame's own; in a world that holds still it hardly moves.
+    assert np.ptp([x.cz - x.h / 2 for x in boxes]) < 0.05
     assert b.size_source == "estimate" and not b.heading_directed
     assert (b.cx, b.cy) == pytest.approx((10.0, 5.0), abs=0.15)
     assert (b.l, b.w) == pytest.approx((4.4, 1.8), abs=0.2)
@@ -1076,13 +1087,16 @@ def test_returns_are_timed_when_they_were_fired():
     for sid in range(N):
         xyz = np.concatenate([_parked_face(sid), _mover_face(sid)])
         _stage_raw(CHUNK, sid, _t(sid), xyz, np.repeat([-0.01, -0.04], 60))
-    _, _, _, seen, passed = gather(
-        BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1"}
+    g = gather(
+        BAG, CHUNK, frames, set(), 0.3, "lidar_top", 0.05, measured={"0000-1": "car"}
     )
-    assert len(seen) == N
-    for key, r in seen.items():
-        assert passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
+    assert len(g.returns) == N
+    for key, r in g.returns.items():
+        assert g.passed[key] == pytest.approx(-0.04) == pytest.approx(r.t)
         np.testing.assert_allclose(r.hull[:, 2], -0.04)
+    for key, (b,) in g.beams.items():
+        assert key[0] == "0000-1" and 0 < b.on.sum() <= g.returns[key].n
+        np.testing.assert_allclose(b.t[b.on], -0.04, rtol=1e-6)
 
 
 @pytest.mark.parametrize("lost", ["record", "raw sweep"])
@@ -1126,6 +1140,63 @@ def test_an_estimate_made_before_a_lifting_rerun_is_not_reused(points):
     rerun_lifting()
     with pytest.raises(OutdatedOutputsError, match="semantic_lifting"):
         run(cfg, bag_id=BAG)
+
+
+@pytest.mark.parametrize("path", [None, "/nowhere.yaml"])
+def test_a_run_without_measured_noise_stops_at_once(path, monkeypatch):
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    cfg.estimate.noise = path
+    monkeypatch.setattr(pipeline, "load_bag", None)  # nothing is read before
+    with pytest.raises(noise.NoiseValuesError, match="measure-noise"):
+        run(cfg, bag_id=BAG)
+    assert not refined_labels.exists(BAG)
+
+
+def test_labels_made_with_other_noise_values_are_not_reused(tmp_path):
+    _stage()
+    cfg = ESTIMATED.model_copy(deep=True)
+    mine = tmp_path / "mine.yaml"
+    mine.write_text(Path(NOISE_FILE).read_text())
+    run(cfg, bag_id=BAG)
+    cfg.estimate.noise = str(mine)
+    run(cfg, bag_id=BAG)  # the same values under another name
+    mine.write_text(mine.read_text().replace("returns_seen: 0.1", "returns_seen: 0.2"))
+    with pytest.raises(OutdatedOutputsError, match="noise values"):
+        run(cfg, bag_id=BAG)
+
+
+def test_measuring_leaves_out_every_instant_of_a_clip(tmp_path, monkeypatch):
+    _write_tracks(
+        _mover_and_parked(
+            _stage_chunk("0000", range(6), lambda tid, k: k < 5)
+            + _stage_chunk("0001", range(5, N), lambda tid, k: True)
+        )
+    )
+    spans = [("0000", _t(0), _t(5)), ("0001", _t(5), _t(9))]
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                dict(chunk_id=c, t_overlap_start_ns=a, t_overlap_end_ns=z)
+                for c, a, z in spans
+            ]
+        ),
+        local_path(chunks_index_path(BAG)),
+    )
+    frames, out = [], str(tmp_path / "noise.yaml")
+
+    def measure(found, map_):
+        frames.append([len(trk.t) for trk, _, _ in found])
+        return noise.START, []
+
+    monkeypatch.setattr(noise, "measure", measure)
+    pipeline.measure_noise(ESTIMATED, [BAG], out)
+    assert noise.load(out) == noise.START
+    # The instant both clips see goes too.
+    pipeline.measure_noise(ESTIMATED, [BAG], out, [(BAG, "0000")])
+    assert frames == [[N], [N - 6]]
+    with pytest.raises(ValueError, match="no chunk"):
+        pipeline.measure_noise(ESTIMATED, [BAG], out, [(BAG, "0077")])
 
 
 def test_the_estimate_needs_tracks_that_carry_detector_boxes():

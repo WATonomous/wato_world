@@ -101,28 +101,24 @@ class SweepClock:
         try:
             with open(path, encoding="utf-8") as fh:
                 made = json.load(fh)["made_from"]["outputs"]["settings"]
-            return cls._of(made)
+            per = "sensor_model.per_lidar."
+            return cls(
+                made["sensor_model.profile"],
+                {k[len(per) :]: v for k, v in made.items() if k.startswith(per)},
+                made["header_stamp_at"],
+                made["synthesize_per_point_times"],
+                made["point_time_unit"],
+                made["filter_nonfinite_points"],
+                made["remove_close_m"],
+                # Records older than the setting: its default, as made_from takes it.
+                made.get("points_at_stamp", False),
+            )
         except (FileNotFoundError, KeyError, TypeError) as exc:
             raise ArtifactFormatError(
                 path,
                 "doesn't say how the sweeps were timed "
                 f"({type(exc).__name__}: {exc}); re-run lidar_preprocessing",
             ) from exc
-
-    @classmethod
-    def _of(cls, settings: Mapping[str, Any]) -> "SweepClock":
-        per = "sensor_model.per_lidar."
-        return cls(
-            settings["sensor_model.profile"],
-            {k[len(per) :]: v for k, v in settings.items() if k.startswith(per)},
-            settings["header_stamp_at"],
-            settings["synthesize_per_point_times"],
-            settings["point_time_unit"],
-            settings["filter_nonfinite_points"],
-            settings["remove_close_m"],
-            # Records older than the setting: its default, as made_from takes it.
-            settings.get("points_at_stamp", False),
-        )
 
     def sensor(self, lidar_id: str) -> SensorModel:
         return get_sensor_model(self.per_lidar.get(lidar_id, self.profile))
@@ -196,6 +192,14 @@ class SweepTimes:
             SweepClock.recorded(bag_id, chunk_id),
             read_rows(lidar_sweeps_path(bag_id, chunk_id)),
         )
+
+    def sensor(self, sweep_id: int) -> SensorModel:
+        """The scanner that made the sweep."""
+        return self._clock.sensor(self._rows[sweep_id]["lidar_id"])
+
+    def scanners(self) -> set[str]:
+        """The names (SensorModel.name) of the scanners the sweeps are from."""
+        return {self._clock.sensor(r["lidar_id"]).name for r in self._rows.values()}
 
     def fired_ns(self, sweep_id: int, n_points: int) -> np.ndarray:
         """(n_points,) int64: the time of each return of the world sweep, which

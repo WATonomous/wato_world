@@ -23,8 +23,14 @@ whose error scale (Noise) they share:
   end, side      the same for faces it isn't, across the length and the width.
                  Returns there stop short by more the fewer there are
                  (Noise.reach)
-  top, bottom    a source's top / bottom face; the ground measured under the
-                 box is one more bottom
+  top            the detector's top face, less how far it sits too high
+                 (Noise.detector_top)
+  bottom         the detector's bottom face, less how far it sits too high
+                 (Noise.detector_bottom), and the ground measured under the box
+  roof           the laser beams that hit the vehicle and that passed over it
+                 (roof.py), against the box's top. Each is a likelihood, not a
+                 distance: a hit above the roof hardly happens, a pass below it
+                 does, through the windows
   yaw            the detector's heading, modulo pi
   width          how far the box is from filling the object's outline in an
                  image (outlines.py): from its left edge to its right, in
@@ -40,11 +46,16 @@ whose error scale (Noise) they share:
                  a turn, by its distance from the axle times the turn rate
                  (Granstrom, Baum & Reuter 2017). Not for a person
   turn, climb    random walks of the heading and the bottom
+  sink           the same of a parked vehicle's bottom: the world's own drift
   size           log size about the class mean
 
-A parked track is the same estimate with one pose for every frame (Track.still)
-and no motion to explain: each frame measures the one box from where the car
-passed it, and a visible side's drift is what a returns' error is, not a path.
+A parked track is the same estimate with one place, heading and size for every
+frame (Track.still) and no motion to explain: each frame measures the one box
+from where the car passed it, and a visible side's drift is what a returns'
+error is, not a path. Only its bottom is each frame's own (`sink`). The car
+stands still but the world doesn't: poses that sink 1 m while it is passed put
+its roof at every height in between, and beams that go over it late would cut
+off the top it showed early.
 
 A source's errors persist: a detector that puts a car 0.3 m too far back does
 so again 50 ms later, so N frames are not N looks. Each source's error on each
@@ -54,25 +65,32 @@ measurement differencing of Bryson & Henrikson (1968): a source's level counts
 about once per correlation time, its changes from frame to frame fully.
 A car's corners are round and a box's aren't: seen from a corner, a box as long
 and as wide as the car sticks out of its outline. Outlines are therefore
-compared with the box with its corners rounded by its class's Noise.corner_m.
+compared with the box with its corners rounded by ROUNDED_M and its ends BOWED_M
+in. The detector's boxes are too long and too wide by a constant
+(DETECTOR_EXCESS_M), taken off before anything is compared.
+
+The returns are not asked for the top: their highest one is as far below the
+roof as the beams are apart, which `roof` knows and a scale doesn't. Nor for
+the bottom: their lowest one is only above it.
 
 Innovations are Student's t with NU degrees of freedom: a box that jumps onto
 a hedge or the next car is an outlier, not a pull.
 
 Nothing here is a tuned weight: noise.py measures every scale and
-correlation time from how the measurements disagree along the recording's own
+correlation time once, from how the measurements disagree along recordings' own
 tracks.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
+from scipy.special import ndtr
 
 NU = 4.0  # Lange, Little & Taylor 1989's value for a robust t of unknown nu
 _X, _Y, _PSI, _Z, _VX, _VY = range(6)
@@ -80,8 +98,20 @@ _K = 6
 _DETECTOR, _RETURNS, _GROUND = range(3)
 
 MEASURED = ("seen", "end", "side", "top", "bottom", "yaw", "width", "bearing")
-MODEL = ("acc", "slip", "turn", "climb", "size")
-GROUPS = MEASURED + MODEL
+MODEL = ("acc", "slip", "turn", "climb", "sink", "size")
+# What a vehicle's outline lacks of its box (m): its corners are round, by this
+# radius, and it is this much longer than its outlines then make it, for bumpers
+# are bowed (docs/label_refinement_measurements.md, "Shape and noise come from
+# outside").
+ROUNDED_M = 0.655
+BOWED_M = 0.054
+# What the detector's boxes are too long and too wide by (m), taken off before
+# anything is compared. The same for every scanner, and not measured with the
+# noise: outlines of partly hidden cars are cut, and the detector's boxes then look
+# too long.
+DETECTOR_EXCESS_M = (0.1735, 0.1574)
+ROOF = "roof"
+GROUPS = (*MEASURED, *MODEL, ROOF)
 # From a car's middle back to its rear axle, of its length: the median of 1,258
 # vehicles of model years 2020-2022 in Transport Canada's Canadian Vehicle
 # Specifications (5 to 95 %: 0.263 to 0.320).
@@ -90,13 +120,24 @@ REAR_AXLE = 0.284
 # How fast the rear axle goes sideways (m/s): its tires' own slip. Tracks don't
 # show it; from 0.02 to 0.1 it moves their boxes by millimetres.
 SLIP = 0.05
+# How fast the world sinks or rises under a parked vehicle (m/s^0.5): the most
+# that standing things nearer than 20 m do on the July and November WATO clips
+# (docs/label_refinement_measurements.md, "A parked vehicle's bottom").
+SINK = 0.04
+# The scales no recording's tracks give, set here.
+GIVEN = dict(slip=SLIP, sink=SINK)
+# The chance that a beam comes back from the vehicle, below its roof and above
+# it. Below, windows let some through; above, a rail or an antenna stops a few.
+# From 0.7 to 0.97 the heights move by 1.4 cm, from 0.0005 to 0.01 by under a
+# millimetre (docs/label_refinement_measurements.md, "The roof from the beams").
+HIT_BELOW, HIT_ABOVE = 0.9, 0.002
 
 
 @dataclass(frozen=True)
 class Noise:
     """sigma: each group's scale, in its residual's unit (m, rad; acc in
-    m/s^1.5, turn in rad/s^0.5, climb in m/s^0.5, slip in m/s, given: SLIP;
-    size in log).
+    m/s^1.5, turn in rad/s^0.5, climb and sink in m/s^0.5, slip in m/s, size
+    in log; slip and sink are set, not measured: GIVEN).
     memory_s: the time constant a measured group's error decays with."""
 
     sigma: dict[str, float]
@@ -105,9 +146,10 @@ class Noise:
     reach: dict[str, tuple[float, float]]
     # The returns' scale on a seen face; sigma["seen"] is the detector's.
     returns_seen: float
-    # The corner radius the outlines of each class show; a class without one
-    # has too few outlines to tell, and they aren't used.
-    corner_m: dict[str, float]
+    # (a, b): the detector's top is a + b * range (m) above the roof, and its
+    # bottom above the ground.
+    detector_top: tuple[float, float]
+    detector_bottom: tuple[float, float]
 
     def returns_scale(self, group: str, n: np.ndarray) -> np.ndarray:
         """n returns' scale on a face; an unseen one's never under the
@@ -135,7 +177,7 @@ class Outlines:
             z.astype(int), z.astype(int), z, np.zeros((0, 3)), np.zeros((0, 2, 3))
         )
 
-    def past(self, xyz, velocity, psi, size, corner_m):
+    def past(self, xyz, velocity, psi, size, corner_m=ROUNDED_M):
         """How far a rounded box at each outline's frame sticks out past each
         edge, (V, 2), and what along and across it each edge's normal is, (V,
         2) each. xyz (V, 3) its bottom's middle, psi (V,) its heading."""
@@ -147,12 +189,47 @@ class Outlines:
         flat = np.hypot(nx, ny)
         h = (
             np.einsum("vek,vk->ve", self.normals, at)
-            + np.abs(a) * (size[0] / 2 - corner_m)
+            + np.abs(a) * ((size[0] - BOWED_M) / 2 - corner_m)
             + np.abs(b) * (size[1] / 2 - corner_m)
             + flat * corner_m
             + np.maximum(nz, 0) * size[2]
         )
         return h, a, b
+
+
+@dataclass(frozen=True)
+class Roof:
+    """The beams of a track that say how high it is (roof.py)."""
+
+    frame: np.ndarray  # (B,) int
+    z: np.ndarray  # (B,) the top of the beam's light at the vehicle's middle
+    hit: np.ndarray  # (B,) bool; else it passed
+    # (B,) the scale (m) the chance of a hit falls over at the roof: a spot half
+    # on the roof hits it half the time.
+    blur: np.ndarray
+
+    @classmethod
+    def none(cls) -> "Roof":
+        z = np.zeros(0)
+        return cls(z.astype(int), z, z.astype(bool), z)
+
+    def surprise(self, top: np.ndarray) -> np.ndarray:
+        """-2 log likelihood of each beam under roofs at `top`."""
+        return -2 * np.log(self._likelihood((top - self.z) / self.blur))
+
+    def _likelihood(self, u: np.ndarray) -> np.ndarray:
+        p = HIT_ABOVE + (HIT_BELOW - HIT_ABOVE) * ndtr(u)
+        return np.where(self.hit, p, 1 - p)
+
+    def slope(self, top: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(half the derivative of surprise, the part of half its curvature that
+        is never negative): a Newton step that always goes downhill, and not too
+        far where the beams already agree with the roof."""
+        u = (top - self.z) / self.blur
+        toward = np.where(self.hit, 1.0, -1.0)  # the way that makes it likelier
+        density = np.exp(-(u**2) / 2) / np.sqrt(2 * np.pi) / self.blur
+        g = (HIT_BELOW - HIT_ABOVE) * density / self._likelihood(u)
+        return -toward * g, g**2 + g * np.maximum(toward * u, 0) / self.blur
 
 
 @dataclass(frozen=True)
@@ -167,14 +244,17 @@ class Track:
     # (M, 3) x, y and time less t (s) of the returns' hull per frame.
     hulls: list[Optional[np.ndarray]]
     n_returns: np.ndarray  # (N,) how many returns the hull is of
-    top: np.ndarray  # (N,) the returns' highest z
-    own_z: np.ndarray  # (N,) the observed box's bottom
     ground_z: np.ndarray  # (N,) ground height, where measured under the box
     size_mean: np.ndarray  # (3,) the class's l, w, h
     slips: bool  # its velocity may cross its heading (a person's)
-    cls: str = ""
     outlines: Outlines = field(default_factory=Outlines.none)
-    still: bool = False  # parked: every frame has the one pose
+    roof: Roof = field(default_factory=Roof.none)
+    still: bool = False  # parked: every frame has the one pose, but its bottom
+
+    @property
+    def range_m(self) -> np.ndarray:
+        """(N,) from the sensor to the detector's box."""
+        return np.hypot(*(self.det[:, :2] - self.ego).T)
 
 
 @dataclass(frozen=True)
@@ -223,36 +303,46 @@ def detector_median(trk: Track) -> tuple[np.ndarray, np.ndarray]:
     return np.array([x, y, heading, z]), np.array(size)
 
 
+def _columns(n: int, still: bool) -> np.ndarray:
+    """(N, 6) which unknown each frame's state is; the three log sizes follow. A
+    still track's frames share one state, after the bottoms they each have."""
+    if not still:
+        return np.arange(n * _K).reshape(n, _K)
+    out = np.tile(np.arange(n, n + _K), (n, 1))
+    out[:, _Z] = np.arange(n)
+    return out
+
+
 class _Rows:
     """Residuals and their Jacobian, gathered group by group."""
 
     def __init__(self, n: int, still: bool) -> None:
-        self.n = 1 if still else n  # poses
-        self.still = still
+        self.at = _columns(n, still)
+        self.sizes = int(self.at.max()) + 1
         self.r: list[np.ndarray] = []
         self.group: list[np.ndarray] = []
         self.frame: list[np.ndarray] = []
         self.series: list[np.ndarray] = []
+        self.cost: list[np.ndarray] = []
         self._i: list[np.ndarray] = []
         self._j: list[np.ndarray] = []
         self._v: list[np.ndarray] = []
         self._m = 0
 
-    def add(self, group: str, frames, r, d: dict, series: int = -1) -> None:
+    def add(self, group: str, frames, r, d: dict, series=-1, cost=np.nan) -> None:
         """d: {column: derivative}; a column is (offset in frames, state
         index), or an int for a log size. series: which source's which face,
-        for a measurement (in frame order)."""
+        for a measurement (in frame order). cost: of a group whose residual is
+        only its likelihood's slope."""
         m = len(frames)
         if m == 0:
             return
         rows = np.arange(self._m, self._m + m)
         for c, v in d.items():
             col = (
-                np.full(m, _K * self.n + c)
+                np.full(m, self.sizes + c)
                 if isinstance(c, int)
-                else np.full(m, c[1])
-                if self.still
-                else _K * (frames + c[0]) + c[1]
+                else self.at[frames + c[0], c[1]]
             )
             self._i.append(rows)
             self._j.append(col)
@@ -261,6 +351,7 @@ class _Rows:
         self.group.append(np.full(m, GROUPS.index(group)))
         self.frame.append(frames)
         self.series.append(np.full(m, series))
+        self.cost.append(np.broadcast_to(np.asarray(cost, float), (m,)))
         self._m += m
 
     def done(self) -> "Residuals":
@@ -269,7 +360,7 @@ class _Rows:
                 np.concatenate(self._v),
                 (np.concatenate(self._i), np.concatenate(self._j)),
             ),
-            shape=(self._m, _K * self.n + 3),
+            shape=(self._m, self.sizes + 3),
         )
         return Residuals(
             np.concatenate(self.r),
@@ -277,16 +368,18 @@ class _Rows:
             np.concatenate(self.group),
             np.concatenate(self.frame),
             np.concatenate(self.series),
+            np.concatenate(self.cost),
         )
 
 
 @dataclass(frozen=True)
 class Residuals:
     r: np.ndarray  # (M,)
-    J: sparse.csr_matrix  # (M, 6N + 3); 6 + 3 of a still track
+    J: sparse.csr_matrix  # (M, 6N + 3); N + 6 + 3 of a still track
     group: np.ndarray  # (M,) index into GROUPS
     frame: np.ndarray  # (M,)
     series: np.ndarray  # (M,) -1 where the errors are independent
+    cost: np.ndarray  # (M,) what a roof's beam adds to the objective, else NaN
 
     def innovations(self, t: np.ndarray, noise: Noise) -> "Residuals":
         """Each measurement less what its source's last error predicts, at
@@ -304,10 +397,18 @@ class Residuals:
         a, b, rho = a[keep], b[keep], rho[keep]
         scale = np.ones(m)
         scale[b] = 1 / np.sqrt(1 - rho**2)
-        D = sparse.diags(scale).tolil()
-        D[b, a] = -rho * scale[b]
-        D = D.tocsr()
-        return Residuals(D @ self.r, D @ self.J, self.group, self.frame, self.series)
+        # Built from its entries, not row by row: a near truck's roof has a row
+        # for each of millions of beams.
+        row = np.arange(m)
+        D = sparse.csr_matrix(
+            (
+                np.concatenate([scale, -rho * scale[b]]),
+                (np.concatenate([row, b]), np.concatenate([row, a])),
+            ),
+            shape=(m, m),
+        )
+        D.sort_indices()
+        return replace(self, r=D @ self.r, J=D @ self.J)
 
 
 # A box's side faces: which way along which axis (True: its length's).
@@ -387,10 +488,6 @@ def residuals(
                     16 * source + 8 * q + f,
                 )
 
-    def top(source, k, z):
-        d = {(0, _Z): -1.0, 2: -s[2]}
-        out.add("top", k, z - Y[k, _Z] - s[2], d, 16 * source + 4)
-
     def bottom(source, k, z):
         out.add("bottom", k, z - Y[k, _Z], {(0, _Z): -1.0}, 16 * source + 5)
 
@@ -409,8 +506,11 @@ def residuals(
             np.stack([trk.det[d, 4]] * 2 + [trk.det[d, 5]] * 2, 1) / 2,
         )
         out.add("yaw", d, _half_turn(trk.det[d, 3] - Y[d, _PSI]), {(0, _PSI): -1.0}, 6)
-        top(_DETECTOR, d, trk.det[d, 2] + trk.det[d, 6])
-        bottom(_DETECTOR, d, trk.det[d, 2])
+        a, b = noise.detector_top
+        top = trk.det[d, 2] + trk.det[d, 6] - a - b * trk.range_m[d]
+        out.add("top", d, top - Y[d, _Z] - s[2], {(0, _Z): -1.0, 2: -s[2]}, 4)
+        a, b = noise.detector_bottom
+        bottom(_DETECTOR, d, trk.det[d, 2] - a - b * trk.range_m[d])
     h = np.array([i for i, hull in enumerate(trk.hulls) if hull is not None], int)
     if h.size:
         # The return furthest out on each face of the box at its time, and that.
@@ -428,23 +528,30 @@ def residuals(
             for f, (sign, along) in enumerate(FACES):
                 far[q, f] = uv[np.argmax(sign * uv[:, 0 if along else 1])]
         faces(_RETURNS, h, *np.moveaxis(far, 2, 0), np.zeros((h.size, 4)))
-    k = np.flatnonzero(np.isfinite(trk.top))
-    top(_RETURNS, k, trk.top[k])
-    for source, z in ((_RETURNS, trk.own_z), (_GROUND, trk.ground_z)):
-        k = np.flatnonzero(np.isfinite(z))
-        bottom(source, k, z[k])
+    k = np.flatnonzero(np.isfinite(trk.ground_z))
+    bottom(_GROUND, k, trk.ground_z[k])
 
-    corner = noise.corner_m.get(trk.cls)
+    k = trk.roof.frame
+    if len(k):
+        top = Y[k, _Z] + s[2]
+        g, curve = trk.roof.slope(top)
+        root = np.sqrt(np.maximum(curve, 1e-12))
+        # Rows whose normal equations are that slope and that curvature.
+        out.add(
+            ROOF,
+            k,
+            g / root,
+            {(0, _Z): root, 2: root * s[2]},
+            cost=trk.roof.surprise(top),
+        )
+
     o = trk.outlines
-    if corner is not None and len(o.frame):
+    if len(o.frame):
         k = o.frame
-        h, a, b = o.past(
-            Y[k][:, [_X, _Y, _Z]], Y[k][:, _VX : _VY + 1], Y[k, _PSI], s, corner
-        )
+        h, a, b = o.past(Y[k][:, [_X, _Y, _Z]], Y[k][:, _VX : _VY + 1], Y[k, _PSI], s)
         nx, ny, nz = np.moveaxis(o.normals, 2, 0)
-        turn = np.sign(a) * b * (s[0] / 2 - corner) - np.sign(b) * a * (
-            s[1] / 2 - corner
-        )
+        turn = np.sign(a) * b * ((s[0] - BOWED_M) / 2 - ROUNDED_M)
+        turn -= np.sign(b) * a * (s[1] / 2 - ROUNDED_M)
         slope = {
             (0, _X): nx,
             (0, _Y): ny,
@@ -467,10 +574,17 @@ def residuals(
                     64 + int(camera),
                 )
 
+    k = np.arange(n - 1)
+    dt = np.diff(trk.t)
+    root = np.sqrt(dt)
+
+    def walk(group, p):
+        step = (Y[1:, p] - Y[:-1, p]) / root
+        out.add(group, k, step, {(1, p): 1 / root, (0, p): -1 / root})
+
+    walk("sink" if trk.still else "climb", _Z)
     if n > 1 and not trk.still:
-        k = np.arange(n - 1)
-        dt = np.diff(trk.t)
-        root = np.sqrt(dt)
+        walk("turn", _PSI)
         # A white-noise acceleration's exact covariance over dt, whitened: the
         # velocity's change, and the position's given it.
         a = np.sqrt(12.0) / dt**1.5
@@ -489,9 +603,6 @@ def residuals(
                     (1, v): -a * dt / 2,
                 },
             )
-        for g, p in (("turn", _PSI), ("climb", _Z)):
-            step = (Y[1:, p] - Y[:-1, p]) / root
-            out.add(g, k, step, {(1, p): 1 / root, (0, p): -1 / root})
         if not trk.slips:
             # The axle's way from one frame to the next, across the mean of
             # their headings: nothing on a straight or an arc. A heading that
@@ -533,14 +644,20 @@ def residuals(
 _IS_MEASURED = np.array([g in MEASURED for g in GROUPS])
 
 
+def _scales(res: Residuals, noise: Noise) -> np.ndarray:
+    # A roof's residuals are in units of their own information.
+    return np.array([noise.sigma.get(g, 1.0) for g in GROUPS])[res.group]
+
+
 def _weights(res: Residuals, noise: Noise):
     """(IRLS weight per innovation, the objective): Student's t on what is
-    measured, Gaussian on the model."""
-    sigma = np.array([noise.sigma[g] for g in GROUPS])[res.group]
+    measured, Gaussian on the model, a roof's beams their own."""
+    sigma = _scales(res, noise)
     e2 = (res.r / sigma) ** 2
     t = _IS_MEASURED[res.group]
     w = np.where(t, (NU + 1) / (NU + e2), 1.0) / sigma**2
     cost = np.where(t, (NU + 1) * np.log1p(e2 / NU), e2)
+    cost = np.where(np.isnan(res.cost), cost, res.cost)
     return w, float(cost.sum())
 
 
@@ -554,6 +671,25 @@ def _factor(J: sparse.csr_matrix, w: np.ndarray, damp: float):
     )
 
 
+def roof_height(trk: Track, bottom: np.ndarray, size: float, noise: Noise) -> float:
+    """The height the beams make likeliest over bottoms (N,), to start from:
+    between two beams they are silent, and no slope leads out of there. The
+    class's sizes decide among heights they don't tell apart; size without a
+    beam."""
+    b = trk.roof
+    if not len(b.frame):
+        return size
+    over = replace(b, z=b.z - bottom[b.frame])
+    step = float(b.blur.min())
+    heights = np.arange(step, max(over.z.max(), trk.size_mean[2]) + 2 * step, step)
+    cost = [
+        over.surprise(h).sum()
+        + (np.log(h / trk.size_mean[2]) / noise.sigma["size"]) ** 2
+        for h in heights
+    ]
+    return float(heights[np.argmin(cost)])
+
+
 def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solution:
     """The track's estimate from a starting state (N, 4: x, y, heading,
     bottom) and l, w, h, by Levenberg-Marquardt on the reweighted residuals."""
@@ -562,10 +698,11 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     Y[:, :4] = start
     Y[:, _PSI] = np.unwrap(start[:, 2], period=np.pi)
     if trk.still:
-        Y[:] = Y[len(Y) // 2]
+        Y[:, :_Z] = Y[len(Y) // 2, :_Z]
     elif n > 1:
         Y[:, _VX] = np.gradient(start[:, 0], trk.t)
         Y[:, _VY] = np.gradient(start[:, 1], trk.t)
+    size = np.array([*size[:2], roof_height(trk, Y[:, _Z], size[2], noise)])
     ls = np.log(size)
     at = view(trk, start, size)
     res = residuals(trk, Y, ls, at, noise).innovations(trk.t, noise)
@@ -573,7 +710,7 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     damp, converged = 1e-3, False
     for _ in range(60):
         step = _factor(res.J, w, damp).solve(-(res.J.T @ (w * res.r)))
-        Y2 = Y + step[:-3].reshape(-1, _K)  # a still track's one step for all
+        Y2 = Y + step[_columns(n, trk.still)]
         ls2 = ls + np.clip(step[-3:], -0.5, 0.5)
         res2 = residuals(trk, Y2, ls2, at, noise).innovations(trk.t, noise)
         w2, cost2 = _weights(res2, noise)
@@ -591,6 +728,17 @@ def solve(trk: Track, start: np.ndarray, size: np.ndarray, noise: Noise) -> Solu
     return Solution(Y, np.exp(ls), at, converged)
 
 
+def settle(trk: Track, start, size, noise: Noise) -> Solution:
+    """solve(), again from where it ended until the faces it was told the
+    sensor sees are those of the box it found."""
+    sol = solve(trk, start, size, noise)
+    for _ in range(4):
+        if (facing(trk, sol.state, sol.size) == sol.view.seen).all():
+            break
+        sol = solve(trk, sol.state[:, :4], sol.size, noise)
+    return sol
+
+
 def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROUPS):
     """(raw residuals, innovations, each innovation's variance under the
     estimate's own uncertainty, its robust weight): what noise.py re-measures
@@ -605,7 +753,7 @@ def spread(trk: Track, sol: Solution, noise: Noise, groups: Sequence[str] = GROU
     for at in np.split(wanted, range(512, len(wanted), 512)):
         block = res.J[at].toarray().T
         var[at] = np.einsum("ij,ij->j", block, H.solve(block))
-    sigma = np.array([noise.sigma[g] for g in GROUPS])[res.group]
+    sigma = _scales(res, noise)
     robust = np.where(
         _IS_MEASURED[res.group], (NU + 1) / (NU + (res.r / sigma) ** 2), 1.0
     )

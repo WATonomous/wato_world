@@ -16,8 +16,10 @@ from wato_common.geometry import CameraModel
 from wato_label_refinement import estimate, noise, outlines
 from wato_label_refinement.views import Chunk
 
+from .test_estimate import NOISE
+
 SIZE = np.array([4.5, 1.9, 1.6])
-CORNER = 0.6
+CORNER = estimate.ROUNDED_M
 ORIGIN = np.array([0.0, 0.0, 1.5])
 
 
@@ -79,7 +81,8 @@ def test_a_box_touches_the_planes_of_the_columns_it_projects_to():
     o = estimate.Outlines(
         np.zeros(1, int), np.zeros(1, int), np.zeros(1), ORIGIN[None], n[None]
     )
-    h, _, _ = o.past(at[None], np.zeros((1, 2)), np.array([psi]), SIZE, 0.0)
+    long = SIZE + [estimate.BOWED_M, 0, 0]
+    h, _, _ = o.past(at[None], np.zeros((1, 2)), np.array([psi]), long, 0.0)
     np.testing.assert_allclose(h, 0, atol=1e-6)
 
 
@@ -132,12 +135,9 @@ def _car(seed=0, n=60, det_sigma=0.1, short=0.0, width_sigma=0.0, turning=True):
         det=det,
         hulls=hulls,
         n_returns=np.full(n, 100.0),
-        top=SIZE[2] + rng.normal(0, 0.03, n),
-        own_z=rng.normal(0, 0.03, n),
-        ground_z=np.full(n, np.nan),
+        ground_z=rng.normal(0, 0.03, n),
         size_mean=np.array([4.63, 1.97, 1.74]),
         slips=False,
-        cls="car",
         outlines=estimate.Outlines(
             np.arange(n),
             np.zeros(n, int),
@@ -157,7 +157,7 @@ def test_the_jacobian_covers_the_outlines():
     trk, truth = _car(n=6)
     trk = replace(trk, outlines=replace(trk.outlines, dt=np.full(6, 0.03)))
     trk.outlines.normals[:, :, 2] = [0.05, -0.04]
-    start = replace(noise.START, corner_m={"car": CORNER})
+    start = noise.START
     y = np.column_stack([truth + [0.3, 0.2, 0.1, 0.1], np.full((6, 2), 3.0)])
     ls = np.log(SIZE * 1.1)
     at = estimate.view(trk, y, np.exp(ls))
@@ -170,15 +170,6 @@ def test_the_jacobian_covers_the_outlines():
     d = np.random.default_rng(0).normal(size=v.size)
     got = (r(v + 1e-6 * d).r - r(v - 1e-6 * d).r) / 2e-6
     np.testing.assert_allclose(r(v).J.toarray() @ d, got, atol=1e-5)
-
-
-def test_the_corner_radius_is_found_through_a_detectors_bias():
-    found = []
-    for seed in range(6):
-        trk, truth = _car(seed, det_sigma=0.05)
-        trk.det[:, 4] += 0.3  # long, seen from any side
-        found.append(_widths(trk, truth))
-    assert noise.corner(found) == pytest.approx(CORNER, abs=0.1)
 
 
 @pytest.mark.parametrize("who", ["detector", "returns"])
@@ -195,31 +186,65 @@ def test_the_outlines_say_whose_error_a_disagreement_is(who):
         )
         # The returns, too, are of the car, whose corners are round.
         w = _widths(trk, truth)
-        found.append((replace(w, returns=w.returns - CORNER * w.rounding), CORNER))
+        found.append(replace(w, returns=w.returns - CORNER * w.rounding))
     share = noise.shares(found).detector
     for g in ("seen", "end", "side"):
         assert (share[g] > 0.8) if who == "detector" else (share[g] < 0.2)
+
+
+def _judged(rng, side_detector, side_returns):
+    """30 tracks of 20 images of each kind of face: both sources off by 0.3 m on
+    the seen faces and the ends, by these many metres on the sides."""
+    out = []
+    for _ in range(30):
+        detector, returns = rng.normal(0, 0.3, (2, 60))
+        detector[40:] = rng.normal(0, 1, 20) * side_detector
+        returns[40:] = rng.normal(0, 1, 20) * side_returns
+        out.append(
+            noise.Widths(
+                np.arange(60.0),
+                np.zeros(60, int),
+                detector,
+                returns,
+                rng.normal(0, 0.1, (60, 2)),
+                np.ones((60, 2)),
+                np.repeat(np.eye(3), 20, axis=0),
+            )
+        )
+    return out
+
+
+def test_a_source_without_error_is_measured():
+    found = _judged(np.random.default_rng(0), 0.0, 0.3)
+    assert noise.undecided(found) == []
+    assert noise.shares(found).detector["side"] == pytest.approx(0.02)
+
+
+def test_recordings_that_cannot_say_whose_error_it_is_give_no_values(monkeypatch):
+    """Both sources agree on the sides but not with the outlines, cut by what
+    stands in front: nothing there tells the two apart."""
+    rng = np.random.default_rng(0)
+    found = _judged(rng, 0.0, 0.0)
+    for w in found:
+        cut = rng.normal(0.3, 0.2, 20)
+        w.detector[40:] += cut + rng.normal(0, 0.02, 20)
+        w.returns[40:] += cut + rng.normal(0, 0.02, 20)
+    (unsure,) = noise.undecided(found)
+    assert unsure.startswith("side (")
+    monkeypatch.setattr(noise, "_compared", lambda tracks: found)
+    with pytest.raises(noise.TooFewTracksError, match="side"):
+        noise.measure([])
 
 
 def test_outlines_size_a_car_the_returns_and_the_detector_get_wrong():
     trk, truth = _car(short=0.8)
     trk.det[:, 4] += 0.1  # by as much as the returns, they would cancel
     # Boxes and returns this wrong need a drive whose noise says they can be.
-    start = estimate.Noise(
-        sigma=dict(
-            seen=0.08, end=0.33, side=0.08, top=0.19, bottom=0.10, yaw=0.05,
-            width=0.2, bearing=0.2, acc=1.1, slip=estimate.SLIP, turn=0.075, climb=0.10, size=0.29,
-        ),
-        memory_s=dict(seen=0.2, end=0.5, side=0.2, top=0.8, bottom=0.4, yaw=1.6, width=0.5, bearing=1.0),
-        reach=dict(end=(1.9, -0.45), side=(-0.33, -0.31)),
-        returns_seen=0.08,
-        corner_m={"car": CORNER},
-    )  # fmt: skip
     size = np.array([3.7, 1.5, 1.5])
     blind = estimate.solve(
-        replace(trk, outlines=estimate.Outlines.none()), truth, size, start
+        replace(trk, outlines=estimate.Outlines.none()), truth, size, NOISE
     )
-    sighted = estimate.solve(trk, truth, size, start)
+    sighted = estimate.solve(trk, truth, size, NOISE)
     assert abs(sighted.size[0] - SIZE[0]) < 0.6 * abs(blind.size[0] - SIZE[0])
 
 
@@ -229,9 +254,11 @@ def test_without_outlines_a_disagreement_is_split_evenly():
         trk, truth = _car(seed)
         trk = replace(trk, outlines=estimate.Outlines.none())
         tracks.append((trk, truth, SIZE))
-    got, _ = noise.measure(tracks, rounds=1)
+    got, _, unseen = noise.scales(tracks, rounds=1)
     assert got.sigma["seen"] == pytest.approx(got.returns_seen)
-    assert got.corner_m == {}
+    assert {"width", "bearing"} <= set(unseen)
+    with pytest.raises(noise.TooFewTracksError, match="width, bearing"):
+        noise.measure(tracks)
 
 
 def test_find_reads_a_tracks_outlines_from_its_masks(tmp_path, monkeypatch):
