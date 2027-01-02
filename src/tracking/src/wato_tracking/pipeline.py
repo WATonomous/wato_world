@@ -54,6 +54,7 @@ from wato_tracking import (
     gaps,
     io,
     relink,
+    riders,
     stitch,
     summary,
     tracker,
@@ -296,6 +297,11 @@ def link_and_summarize(
         n_linked += len(chain) > 1
         summaries.append(s)
         frames += [dataclasses.replace(f, cls=s.cls) for f in rows]
+    if cfg.riders.enabled:
+        kept = {s.track_id: s for s in summaries}
+        frames, summaries = _join_riders(
+            cfg, frames, kept, {t: whole[t][1:3] for t in kept}, obs_of, windows
+        )
     states = {
         st: sum(s.motion_state == st for s in summaries) for st in tracks.MOTION_STATES
     }
@@ -310,6 +316,50 @@ def link_and_summarize(
         n_unowned,
     )
     return frames, summaries, judged
+
+
+def _join_riders(
+    cfg: ComponentConfig,
+    frames: list[TrackFrame],
+    kept: dict[str, TrackSummary],
+    whole: dict[str, tuple[list[stitch.ChunkTrack], list[Observation]]],
+    obs_of: dict[str, tuple[str, list[Observation]]],
+    windows: dict[str, tuple[float, float]],
+) -> tuple[list[TrackFrame], list[TrackSummary]]:
+    """The kept tracks with each rider and their two-wheeler as one (riders.py),
+    under the id of the one seen first. Every other track is as it was."""
+    found = riders.find(
+        {t: line for t, (_, line) in whole.items()},
+        {t: s.cls for t, s in kept.items()},
+        cfg.motion.endpoint_frames,
+    )
+    if not found:
+        return frames, list(kept.values())
+    gone = {t for group in found for t in group}
+    frames = [f for f in frames if f.track_id not in gone]
+    summaries = [s for t, s in kept.items() if t not in gone]
+    for group in found:
+        tid = min(group, key=lambda t: kept[t].first_timestamp_ns)
+        obs_at = riders.join(
+            [
+                (
+                    kept[t].cls,
+                    {
+                        (cid, o.det.proposal.sweep_id): o
+                        for cid, obs in (obs_of[m.track_id] for m in whole[t][0])
+                        for o in obs
+                    },
+                )
+                for t in group
+            ]
+        )
+        rows = [_frame(tid, cid, o, windows[cid]) for (cid, _), o in obs_at.items()]
+        line = [obs_at[(f.chunk_id, f.sweep_id)] for f in tracks.per_instant(rows)]
+        s = summary.summarize(tid, line, cfg.motion)
+        summaries.append(s)
+        frames += [dataclasses.replace(f, cls=s.cls) for f in rows]
+        log.info("rider %s (%s): tracks %s", tid, s.cls, ", ".join(group))
+    return frames, summaries
 
 
 def _judgement(

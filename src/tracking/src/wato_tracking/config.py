@@ -223,6 +223,14 @@ class ExistenceConfig(BaseModel):
     workers: Optional[int] = Field(default=None, ge=1)
 
 
+class RidersConfig(BaseModel):
+    """A person and the two-wheeler they ride become one track (riders.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+
+
 class StitchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -253,6 +261,7 @@ class ComponentConfig(BaseModel):
     gaps: GapsConfig = Field(default_factory=GapsConfig)
     existence: ExistenceConfig = Field(default_factory=ExistenceConfig)
     stitch: StitchConfig = Field(default_factory=StitchConfig)
+    riders: RidersConfig = Field(default_factory=RidersConfig)
 
 
 def load_config(path: str) -> ComponentConfig:
