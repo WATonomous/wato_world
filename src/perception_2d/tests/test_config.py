@@ -34,7 +34,7 @@ def test_wato_config_is_the_default_plus_the_ego_mask_and_sam3():
 
 
 def test_descriptors_are_opt_in():
-    # Only tracking's appearance reads them, and it is off by default.
+    # No stage reads them.
     for cfg in (
         ComponentConfig(),
         load_config(str(CONFIG_DIR / "perception_2d.yaml")),

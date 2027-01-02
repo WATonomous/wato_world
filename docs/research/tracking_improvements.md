@@ -1,10 +1,12 @@
 # Tracking improvements: fragmentation, duplicates and re-linking
 
-> Status: items 0–4 of "What this means for wato_world tracking" are built:
-> the references' fragmentation scores, CenterPoint's circle NMS on vehicles,
-> SimpleTrack's GIoU cost, Offline-Poly's STWO re-link and never-terminating
-> tracks. "Starting point" describes the tracker before them. The current one
-> is in `src/tracking/README.md`; its measurements are in
+> Status: a survey as of 2026-11-09, kept for its sources. "Starting point" and
+> "What this means for wato_world tracking" describe the tracker of that time.
+> Of what it proposes, the fragmentation scores, a duplicate check on vehicles,
+> GIoU as the ranking cost and Offline-Poly's STWO re-link are in use; gates on
+> overlap or distance, never-terminating tracks and appearance are not: a box
+> continues a track by half a thing. The current tracker is in
+> `src/tracking/README.md`; its measurements are in
 > `docs/tracking_measurements.md`.
 
 Research checked 2026-11-09. Scope: what published 3D trackers, especially

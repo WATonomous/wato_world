@@ -108,7 +108,7 @@ TORCH_HUB_MODELS: dict[str, TorchHubModel] = {
         repo="facebookresearch/dinov2",
         entrypoint="dinov2_vitl14",
         ref="7764ea0f912e53c92e82eb78a2a1631e92725fc8",
-        note="embeddings.py — DINOv2 ViT-L/14 ReID features",
+        note="embeddings.py — DINOv2 ViT-L/14 masklet descriptors",
     ),
 }
 

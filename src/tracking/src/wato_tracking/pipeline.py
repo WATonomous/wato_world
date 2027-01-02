@@ -1,21 +1,19 @@
 """tracking pipeline orchestrator.
 
 1. Per chunk: its fused proposals as per-frame detections (detections.py),
-   tracks over them (tracker.py), and the tracks that never exist at once
-   fused where they are one object (relink.py), the frames they missed filled
-   with the detector's low-scored boxes (gaps.py), named "<chunk_id>-<n>". With
-   `appearance` on, both also read perception_2d's masklet descriptors
-   (appearance.py), under one threshold calibrated over the bag.
+   tracks over them and the detector's boxes none of them holds (tracker.py),
+   the tracks that never exist at once fused where they are one object
+   (relink.py), the frames they missed filled with the detector's low-scored
+   boxes (gaps.py), named "<chunk_id>-<n>".
 2. Each chunk's tracks linked to the next chunk's across the span they share
    (stitch.py). A chain of linked tracks is one track of the bag, named after
    its first.
 3. Per track, over one observation per instant (the owning chunk's where both
    saw it): class, parked / moving / unknown, kept or dropped (summary.py):
    short and weak, or, with `confirmation`, too few confirming instants
-   (MS3D++'s retroactive labelling), or, for vehicles with `existence`, more
-   likely no object than one on all of its evidence (existence.py). A track
-   with no owned frame is dropped too: the chunks that label its instants
-   didn't see it.
+   (MS3D++'s retroactive labelling), or a vehicle the detector never saw though
+   it could have (false_vehicles.py). A track with no owned frame is dropped
+   too: the chunks that label its instants didn't see it.
 4. Every kept track's frames from every chunk, `owned` set on those in their
    chunk's own half of each shared span (wato_common.chunk_spans).
 Then track_confirmation.parquet (every judged track's evidence and verdict,
@@ -28,10 +26,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import multiprocessing
-import os
-from concurrent.futures import ProcessPoolExecutor
-from functools import partial
+from collections import Counter
 from typing import Optional
 
 from wato_common import chunk_spans
@@ -41,19 +36,16 @@ from wato_common.artifact_store import (
     chunk_root,
     chunks_index_path,
     local_path,
-    masklet_embeddings_path,
     proposals_path,
     track_confirmation_path,
     track_summaries_path,
     tracks_path,
 )
 from wato_common.artifacts import ArtifactFormatError, proposals, tracks
-from wato_common.artifacts.lidar_sweeps import ProcessedSweeps
 from wato_common.artifacts.tracks import TrackFrame, TrackSummary
 from wato_tracking import (
-    appearance,
     detections,
-    existence,
+    false_vehicles,
     gaps,
     io,
     relink,
@@ -61,58 +53,37 @@ from wato_tracking import (
     summary,
     tracker,
 )
-from wato_tracking.appearance import Calibration, MemberCost
 from wato_tracking.config import ComponentConfig
 from wato_tracking.tracker import Observation
 
 log = logging.getLogger(__name__)
 
 _COMPONENT = "tracking"
-
-
-def bag_appearance(
-    cfg: ComponentConfig, bag_id: str, chunk_ids: list[str]
-) -> tuple[dict[str, MemberCost], Optional[Calibration]]:
-    """Each chunk's appearance cost (config `appearance`), and the calibration
-    behind its threshold; ({}, None) with appearance off."""
-    if not cfg.appearance.enabled:
-        return {}, None
-    return appearance.for_bag(
-        bag_id,
-        chunk_ids,
-        cfg.appearance.budget,
-        cfg.appearance.max_cosine_distance,
-    )
+# Whose outputs false_vehicles reads beside the proposals.
+_JUDGED_ON = ("lidar_preprocessing", "detection_3d")
 
 
 def track_chunk(
-    cfg: ComponentConfig,
-    bag_id: str,
-    chunk_id: str,
-    member_cost: Optional[MemberCost] = None,
+    cfg: ComponentConfig, bag_id: str, chunk_id: str
 ) -> list[list[Observation]]:
-    """The chunk's tracks, each its observations in time order. member_cost:
-    the chunk's entry of bag_appearance, None without appearance."""
+    """The chunk's tracks, each its observations in time order."""
     rows = io.load_proposals(bag_id, chunk_id)
     if cfg.confirmation.enabled:
         _require_verdicts(bag_id, chunk_id, rows)
-    det_frames = detections.frames(rows, cfg.strong, cfg.duplicates)
-    out = tracker.run(
-        det_frames,
-        cfg.association,
-        member_cost if cfg.appearance.association else None,
+    min_score = cfg.association.min_left_over_score
+    frames = tracker.with_left_over(
+        detections.frames(rows, cfg.strong, cfg.duplicates),
+        rows,
+        gaps.unused(rows),
+        min_score,
+        cfg.strong.min_detector_score,
     )
+    out = tracker.run(frames, cfg.association, cfg.noise)
     if cfg.relink.enabled:
-        out = relink.relink(
-            out,
-            det_frames,
-            cfg.relink,
-            cfg.association.max_centre_dist_m,
-            member_cost if cfg.appearance.relink else None,
-        )
+        out = relink.relink(out, frames, cfg.relink, cfg.noise)
     if cfg.gaps.enabled:
-        out = gaps.fill(out, rows, cfg.gaps, cfg.association, cfg.duplicates)
-    log.info("chunk %s: %d frames, %d tracks", chunk_id, len(det_frames), len(out))
+        out = gaps.fill(out, rows, cfg.gaps, cfg.duplicates, min_score)
+    log.info("chunk %s: %d frames, %d tracks", chunk_id, len(frames), len(out))
     return out
 
 
@@ -160,87 +131,6 @@ def _frame(
     )
 
 
-def _frame_files(bag_id: str, chunk_id: str) -> dict[int, tuple[str, ...]]:
-    """The world sweeps of each of the chunk's frames with a fused row, by its
-    reference time."""
-    sweeps = ProcessedSweeps.load(bag_id, chunk_id)
-    out = {}
-    for p in proposals.fused(io.load_proposals(bag_id, chunk_id)):
-        if p.reference_timestamp_ns not in out:
-            metas = [sweeps.get(s) for s in p.sweep_ids]
-            out[p.reference_timestamp_ns] = tuple(
-                m.world_path for m in metas if m is not None
-            )
-    return out
-
-
-def _existence(
-    cfg: ComponentConfig,
-    bag_id: str,
-    judged: dict[str, tuple[TrackSummary, dict[str, list[Observation]]]],
-    confirmed: dict[str, bool],
-    windows: dict[str, tuple[float, float]],
-) -> dict[str, float]:
-    """{track: its log-odds of being an object} (existence.py) of the vehicle
-    tracks; empty when there are too few to tell. judged: each track's summary
-    and its observations by chunk; confirmed: confirmation's verdict on it."""
-    vehicles = {
-        t: x for t, x in judged.items() if x[0].cls in cfg.confirmation.vehicle_classes
-    }
-    if len(vehicles) < cfg.existence.min_tracks:
-        log.warning(
-            "existence: %d vehicle tracks are too few to measure from (%d); "
-            "confirmation decides",
-            len(vehicles),
-            cfg.existence.min_tracks,
-        )
-        return {}
-    files = {
-        cid: _frame_files(bag_id, cid)
-        for cid in {c for _, by_chunk in vehicles.values() for c in by_chunk}
-    }
-    seen, owner = [], []
-    for tid, (_, by_chunk) in vehicles.items():
-        at: dict[int, tuple] = {}
-        for cid, obs in by_chunk.items():
-            have = {o.frame.t_ns: o.det for o in obs}
-            for t, paths in files[cid].items():
-                if not obs[0].frame.t_ns <= t <= obs[-1].frame.t_ns:
-                    continue
-                d = have.get(t)
-                # An instant two chunks share: the one with a box, else the
-                # chunk that labels it.
-                rank = (d is not None, windows[cid][0] <= t < windows[cid][1])
-                if t in at and at[t][0] >= rank:
-                    continue
-                at[t] = (
-                    rank,
-                    (
-                        gaps.between(obs, t),
-                        d.detector_score if d else None,
-                        d.lift_verified if d else None,
-                        bool(d and d.has_lidar_mos),
-                        paths,
-                    ),
-                )
-        for t in sorted(at):
-            seen.append(at[t][1])
-            owner.append(tid)
-    with ProcessPoolExecutor(
-        cfg.existence.workers or max(1, (os.cpu_count() or 2) // 2),
-        multiprocessing.get_context("spawn"),
-    ) as pool:
-        found = existence.instants(seen, partial(pool.map, chunksize=8))
-    lines: dict[str, list[existence.Instant]] = {t: [] for t in vehicles}
-    for tid, i in zip(owner, found):
-        lines[tid].append(i)
-    verdicts = existence.judge(
-        list(lines.values()),
-        [confirmed[t] for t in vehicles],
-    )
-    return dict(zip(lines, verdicts.log_odds.tolist()))
-
-
 def link_and_summarize(
     cfg: ComponentConfig,
     bag_id: str,
@@ -269,8 +159,7 @@ def link_and_summarize(
     summaries: list[TrackSummary] = []
     judged: list[dict] = []
     whole: dict[str, tuple] = {}
-    n_weak = n_unconfirmed = n_unowned = n_linked = 0
-    confirming = cfg.confirmation.enabled
+    n_unowned = n_linked = 0
     for chain in joined:
         tid = chain[0].track_id
         rows, obs_at = [], {}
@@ -285,54 +174,51 @@ def link_and_summarize(
         line = [obs_at[(f.chunk_id, f.sweep_id)] for f in tracks.per_instant(rows)]
         s = summary.summarize(tid, line, cfg.motion)
         whole[tid] = (s, chain, line, rows)
-    confirmed = {
-        tid: summary.confirmed(s, line, cfg.confirmation)
+    decisions = {
+        tid: io.SHORT_WEAK
+        if not summary.keep(s, cfg.filter)
+        else io.UNCONFIRMED
+        if cfg.confirmation.enabled
+        and not summary.confirmed(s, line, cfg.motion, cfg.confirmation)
+        else io.KEPT
         for tid, (s, _, line, _) in whole.items()
     }
-    odds = (
-        _existence(
-            cfg,
+    unseen: dict[str, int] = {}
+    if cfg.false_vehicles.enabled:
+        unseen = false_vehicles.unseen(
+            cfg.false_vehicles,
             bag_id,
             {
-                tid: (s, dict(obs_of[m.track_id] for m in chain))
+                tid: dict(obs_of[m.track_id] for m in chain)
                 for tid, (s, chain, _, _) in whole.items()
+                if decisions[tid] == io.KEPT
+                and s.cls in cfg.confirmation.vehicle_classes
             },
-            confirmed,
-            windows,
+            cfg.confirmation.min_confident_vehicle,
         )
-        if cfg.existence.enabled
-        else {}
-    )
+        decisions |= dict.fromkeys(unseen, io.UNSEEN_VEHICLE)
     for tid, (s, chain, line, rows) in whole.items():
-        if tid in odds:
-            real = odds[tid] > 0
-        else:
-            real = not confirming or confirmed[tid]
-        if not summary.keep(s, cfg.filter):
-            decision = io.SHORT_WEAK
-            n_weak += 1
-        elif not real:
-            decision = io.UNCONFIRMED
-            n_unconfirmed += 1
-        else:
-            decision = io.KEPT
-        judged.append(_judgement(s, chain, line, decision, cfg, odds.get(tid)))
+        decision = decisions[tid]
+        judged.append(_judgement(s, chain, line, decision, cfg, unseen.get(tid)))
         if decision != io.KEPT:
             continue
         n_linked += len(chain) > 1
         summaries.append(s)
         frames += [dataclasses.replace(f, cls=s.cls) for f in rows]
+    n = Counter(decisions.values())
     states = {
         st: sum(s.motion_state == st for s in summaries) for st in tracks.MOTION_STATES
     }
     log.info(
         "%d tracks kept (%s), %d of them linked across chunks; dropped: %d short "
-        "weak, %d unconfirmed, %d with no owned frame",
+        "weak, %d unconfirmed, %d vehicles the detector never saw, %d with no "
+        "owned frame",
         len(summaries),
-        ", ".join(f"{n} {st}" for st, n in states.items()),
+        ", ".join(f"{k} {st}" for st, k in states.items()),
         n_linked,
-        n_weak,
-        n_unconfirmed,
+        n[io.SHORT_WEAK],
+        n[io.UNCONFIRMED],
+        n[io.UNSEEN_VEHICLE],
         n_unowned,
     )
     return frames, summaries, judged
@@ -344,7 +230,7 @@ def _judgement(
     line: list[Observation],
     decision: str,
     cfg: ComponentConfig,
-    log_odds: Optional[float],
+    n_unseen: Optional[int],
 ) -> dict:
     """The track's row of track_confirmation.parquet."""
     dets = [o.det for o in line]
@@ -356,6 +242,7 @@ def _judgement(
         n_frames=s.n_frames,
         net_displacement_m=s.net_displacement_m,
         max_side_m=summary.max_side(line),
+        detector_travel_m=summary.detector_travel(line, cfg.motion),
         first_timestamp_ns=s.first_timestamp_ns,
         last_timestamp_ns=s.last_timestamp_ns,
         n_strong=s.n_strong,
@@ -365,13 +252,14 @@ def _judgement(
         n_lift_verified=sum(d.lift_verified is True for d in dets),
         n_lift_unverified=sum(d.lift_verified is False for d in dets),
         n_mask_disagrees=sum(d.mask_agrees is False for d in dets),
-        n_detector_only=sum(d.detector_only and d.can_birth for d in dets),
+        n_detector_only=sum(d.sure_alone for d in dets),
+        n_detector_frames=summary.detector_frames(line, cfg.confirmation),
         n_required=(
-            summary.required_confident(s, cfg.confirmation)
+            summary.required_confident(s, line, cfg.motion, cfg.confirmation)
             if cfg.confirmation.enabled
             else None
         ),
-        existence_log_odds=log_odds,
+        n_unseen_in_range=n_unseen,
         decision=decision,
     )
 
@@ -384,14 +272,9 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
             "proposal_generation", bag_id, chunk_id
         ),
     }
-    if cfg.existence.enabled:
-        inputs["lidar_preprocessing"] = made_from.run_of(
-            "lidar_preprocessing", bag_id, chunk_id
-        )
-    if cfg.appearance.enabled:
-        inputs["masklet embeddings"] = made_from.file_id(
-            masklet_embeddings_path(bag_id, chunk_id)
-        )
+    if cfg.false_vehicles.enabled:
+        for component in _JUDGED_ON:
+            inputs[component] = made_from.run_of(component, bag_id, chunk_id)
     return made_from.Recipe.of(cfg, inputs)
 
 
@@ -400,7 +283,6 @@ def _write_chunk_manifest(
     chunk_id: str,
     config_path: Optional[str],
     cfg: ComponentConfig,
-    calibration: Optional[Calibration],
     made: made_from.Recipe,
 ) -> None:
     """Record the config and inputs behind this chunk's tracks."""
@@ -417,16 +299,12 @@ def _write_chunk_manifest(
             ),
             **(
                 {
-                    "manifest_lidar_preprocessing": (
-                        f"{root}/{common_manifest.component_manifest_name('lidar_preprocessing')}"
+                    f"manifest_{c}": (
+                        f"{root}/{common_manifest.component_manifest_name(c)}"
                     )
+                    for c in _JUDGED_ON
                 }
-                if cfg.existence.enabled
-                else {}
-            ),
-            **(
-                {"masklet_embeddings": masklet_embeddings_path(bag_id, chunk_id)}
-                if cfg.appearance.enabled
+                if cfg.false_vehicles.enabled
                 else {}
             ),
         },
@@ -436,14 +314,7 @@ def _write_chunk_manifest(
             "track_confirmation": track_confirmation_path(bag_id),
         },
         config_path=config_path,
-        extra={
-            **made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
-            **(
-                {"appearance_calibration": dataclasses.asdict(calibration)}
-                if calibration is not None
-                else {}
-            ),
-        },
+        extra=made_from.record(_COMPONENT, bag_id, chunk_id, {made_from.OUTPUTS: made}),
         filename=common_manifest.component_manifest_name("tracking"),
     )
 
@@ -492,10 +363,7 @@ def run(
             "(run proposal_generation)"
         )
     made = {cid: _recipe(cfg, bag_id, cid) for cid in chunk_ids}
-    costs, calibration = bag_appearance(cfg, bag_id, chunk_ids)
-    per_chunk = {
-        cid: track_chunk(cfg, bag_id, cid, costs.get(cid)) for cid in chunk_ids
-    }
+    per_chunk = {cid: track_chunk(cfg, bag_id, cid) for cid in chunk_ids}
     frames, summaries, judged = link_and_summarize(cfg, bag_id, index, per_chunk)
     for cid in chunk_ids:
         made_from.begin(_COMPONENT, bag_id, cid)
@@ -503,7 +371,7 @@ def run(
     io.write_confirmation(bag_id, judged)
     tracks.write(bag_id, frames, summaries)
     for cid in chunk_ids:
-        _write_chunk_manifest(bag_id, cid, config_path, cfg, calibration, made[cid])
+        _write_chunk_manifest(bag_id, cid, config_path, cfg, made[cid])
     log.info(
         "tracking complete for bag %s: %d chunks, %d tracks",
         bag_id,

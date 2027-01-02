@@ -14,6 +14,9 @@ model can do; they are not held-out accuracy. The held-out mini scenes are
 0103 and 0916 (`mini_val`), not yet converted. WATO's only ground truth, the
 annotator's labels for July 7 chunk 0005, is not scored here yet.
 
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
+
 ## The box conventions, against nuScenes ground truth
 
 Scene-0061, 37 labelled instants, boxes of the six pipeline classes matched
@@ -361,6 +364,40 @@ read 0.82 × [0.48, 1.07] nuScenes', too few to tell. Nothing was
 measured past 54 m, where the detector's input ends. An earlier fit stopped at
 36 m and held its last value beyond; it found more cars (92.1 %) with boxes
 0.2 m too long, because the HDL-32E gets brighter again out there.
+
+## Thinned sweeps on the VLS-128 (2027-01-01)
+
+Four Nov 24 clips (1,310 frames), one whole sweep against five sweeps of every
+4th ring (`past_sweeps: 4`, `every_nth_ring: 4`). The detector's boxes:
+
+| | one whole | five thinned |
+|---|---:|---:|
+| walking people: heading within 30° of their path | 41.5 % | 99.5 % |
+| vehicles over 3 m/s: detector's speed / real speed | 0.23 | 0.91 |
+| people found within 50 m (score ≥ 0.3) | 61.8 % | 89.4 % |
+| vehicles found within 50 m (score ≥ 0.3) | 93.6 % | 95.6 % |
+| parked vehicles: step of the centre from frame to frame | 6.6 cm | 5.6 cm |
+| points fed, largest frame | 196,794 | 246,551 |
+
+Refined labels, where later stages already make up for most of it:
+
+| | one whole | five thinned |
+|---|---:|---:|
+| walking people facing within 30° of their path | 96.7 % | 99.3 % |
+| people's boxes with a detector box | 77 % | 83 % |
+| vehicles facing within 30° of their path | 99.6 % | 99.6 % |
+| impossible car size | 8.57 % | 8.42 % |
+| vehicle boxes inside another vehicle | 0.34 % | 0.44 % |
+| vehicle boxes backwards | 0.25 % | 0.19 % |
+| sure detector boxes without a vehicle box | 18 | 44 |
+
+One real parked car is lost and none gained. Most of the 44 are one standing
+car, whose box the refinement places up to 9 m off before its first confident
+frame.
+
+No frame was cut. Five thinned sweeps pass the 300,000-point budget when a
+whole sweep has over 240,000 points in the box on average; the most seen is
+196,794, and a whole cloud holds 240,384 (1,878 firings of 128 beams).
 
 ## GPU input audit (2026-11-11)
 

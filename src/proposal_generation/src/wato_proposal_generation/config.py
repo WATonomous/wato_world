@@ -103,16 +103,15 @@ class VerificationConfig(BaseModel):
     # that each fit inside a car's frustum; pooled, the hedge is one segment
     # reaching past the frustum. 0: the frame alone (the default, and
     # nuScenes'); the WATO profile uses 5. Measured with 5: fewer false tracks
-    # on nuScenes 0061 and in WATO's parking lots, at 2-10 s a WATO frame
+    # on nuScenes 0061 and in WATO's parking lots
     # (docs/research/lidar_verified_lifting.md, "Parking lots").
     aggregate_frames: int = Field(default=0, ge=0)
     # CPD's voxel sampling of the pooled frames before DBSCAN
     # (cpd/unsupervised_core/outline_utils.py voxel_sampling: 0.1 m, the last
     # point per voxel), applied to the neighbours' returns only: the frame's
     # rows are judged one by one. It keeps the pooled bank the same density
-    # on a dense LiDAR as on a sparse one; 11 VLS-128 scans pooled whole need
-    # a 19-32 GiB neighbour-pair list (docs/lidar_preprocessing_measurements.md,
-    # "VLS-128"). 0: every return. Unused without aggregate_frames.
+    # on a dense LiDAR as on a sparse one; 11 VLS-128 scans pooled whole are
+    # ~1.6M returns (docs/lidar_preprocessing_measurements.md, "VLS-128"). 0: every return. Unused without aggregate_frames.
     aggregate_voxel_m: float = Field(default=0.1, ge=0.0, allow_inf_nan=False)
 
 

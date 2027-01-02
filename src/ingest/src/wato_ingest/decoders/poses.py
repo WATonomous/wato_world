@@ -14,13 +14,19 @@ less than any speed limit shows.  `topics.pose` is therefore the stream without
 the corrections, and `topics.pose_corrected`, read beside it, shows where they
 were (wato_ingest.pose_steps).
 
+A stream whose roll and pitch are exactly 0 was flattened by whatever recorded
+it. Its poses take their lean from the full ones on `topics.pose_lean`
+(wato_ingest.pose_lean); without that topic it is refused.
+
 Only an Odometry names the body frame it describes (child_frame_id), so only
 an Odometry is checked against `ego_frame`; for the two Pose types the config
 is taken on trust.
 
-A pose that exists only on /tf is not read: TF relays commonly re-stamp
-transforms with wall-clock time (eidos_transform does), which would desync the
-pose from the sweeps it is interpolated for.
+A pose that exists only on /tf is not read as `topics.pose`: TF relays commonly
+re-stamp transforms with wall-clock time (eidos_transform does), which would
+desync the pose from the sweeps it is interpolated for. `topics.pose_lean` may
+name it, since every one of its poses is checked against `topics.pose` at its
+stamp.
 """
 
 from __future__ import annotations
@@ -35,9 +41,16 @@ from wato_common.artifact_store import ensure_local_dir, local_path, poses_path
 from wato_common.geometry import PoseSample, flatten_se3, make_se3
 from wato_common.io.parquet_io import write_table
 from wato_common.io.rosbag_reader import messages
-from wato_common.pose_lookup import interval_drop_reasons
+from wato_common.pose_lookup import PoseLookup, interval_drop_reasons
 from wato_common.schemas import POSES_SCHEMA, PoseRow
 from wato_ingest.config import IngestConfig, PoseRequirements
+from wato_ingest.pose_lean import (
+    Agreement,
+    LeanError,
+    add_lean,
+    check_agreement,
+    is_level,
+)
 from wato_ingest.pose_steps import PoseStep, pose_steps, shared_timestamps
 
 log = logging.getLogger(__name__)
@@ -72,6 +85,8 @@ class PoseExtractionResult:
     # The corrections topics.pose_corrected has and topics.pose doesn't; None
     # when the two couldn't be compared, so steps in topics.pose go unseen.
     corrections: Optional[list[PoseStep]] = None
+    # How well topics.pose_lean agreed with topics.pose; None without it.
+    lean: Optional[Agreement] = None
 
 
 def _header_ts_ns(header) -> int:
@@ -95,7 +110,8 @@ def extract(
     plus `_PUBLISH_LATENCY_ALLOWANCE_NS`, so a sweep or camera frame at the
     chunk edge still has a sample on both sides of it (poses are never
     extrapolated).  Raises PoseRequirementError — before writing anything — if
-    the stream is sparse or its child frame isn't `ego_frame`.
+    the stream is sparse, its child frame isn't `ego_frame`, or it is level and
+    `cfg.topics.pose_lean` doesn't give it its lean.
     """
     req = cfg.pose_requirements
     pose_topic = cfg.topics.pose
@@ -160,6 +176,7 @@ def extract(
         max_bracket_ns=int(req.max_bracket_ms * 1e6),
         max_speed_mps=req.max_speed_mps,
     )
+    lean = _lean(bag_path, rows, PoseLookup(kept, reasons), cfg, chunk_id)
     for row, reason in zip(rows, reasons):
         row["interval_drop_reason"] = reason
 
@@ -172,7 +189,88 @@ def extract(
         n_held_dropped=n_held,
         dense_fraction=dense,
         corrections=corrections,
+        lean=lean,
     )
+
+
+def _lean(
+    bag_path: str, rows: list[dict], poses: PoseLookup, cfg: IngestConfig, chunk_id: str
+) -> Optional[Agreement]:
+    """Give the rows the lean `topics.pose_lean` has, in place; None when the
+    topic isn't configured and the poses have their own."""
+    topic, lean_topic = cfg.topics.pose, cfg.topics.pose_lean
+    level = is_level(poses.samples)
+    if lean_topic is None:
+        if level:
+            raise PoseRequirementError(
+                f"chunk {chunk_id}: every pose on {topic} has roll and pitch of "
+                "exactly 0, so it was flattened when it was recorded. A car leans, "
+                "and without its lean everything away from it is at the wrong "
+                "height. Name a tf2_msgs/TFMessage topic with the full poses of "
+                f"{cfg.ego_frame!r} in topics.pose_lean (ingest README, 'Poses'), or "
+                "a pose topic that has them."
+            )
+        return None
+    if len(rows) < 2:
+        return None  # as check_density: no stretch to pose anything in
+    if not level:
+        raise PoseRequirementError(
+            f"chunk {chunk_id}: topics.pose_lean is {lean_topic}, but {topic} has "
+            "roll and pitch of its own, which it would replace. Unset it."
+        )
+    full = _full_poses(bag_path, lean_topic, cfg)
+    try:
+        agreement = check_agreement(poses, full)
+        leaning = add_lean(
+            poses.samples,
+            full,
+            max_bracket_ns=int(cfg.pose_requirements.max_lean_bracket_ms * 1e6),
+        )
+    except LeanError as exc:
+        raise PoseRequirementError(
+            f"chunk {chunk_id}: {topic} can't take its lean from {lean_topic}: {exc}."
+        ) from exc
+    for row, s in zip(rows, leaning):
+        row["qx"], row["qy"], row["qz"], row["qw"] = map(float, s.quat_xyzw)
+        row["world_T_ego_flat"] = flatten_se3(make_se3(s.translation, s.quat_xyzw))
+    log.info(
+        "poses %s: lean from %s; at its %d poses in reach the two agree to "
+        "%.3f m and %.2f deg",
+        chunk_id,
+        lean_topic,
+        agreement.compared,
+        agreement.max_place_m,
+        agreement.max_yaw_deg,
+    )
+    return agreement
+
+
+def _full_poses(bag_path: str, topic: str, cfg: IngestConfig) -> list[PoseSample]:
+    """Every pose of ego_frame on a TF topic, over the whole bag: they are few,
+    and a chunk's edge needs the one beyond it."""
+    found: dict[int, PoseSample] = {}
+    parents: set[str] = set()
+    with messages(bag_path, storage_id=cfg.storage_id, topics=[topic]) as iterator:
+        for _topic, msg, _record_ts_ns in iterator:
+            for tf in msg.transforms:
+                if tf.child_frame_id != cfg.ego_frame:
+                    continue
+                parents.add(tf.header.frame_id)
+                t, q = tf.transform.translation, tf.transform.rotation
+                ts = _header_ts_ns(tf.header)
+                found.setdefault(
+                    ts,
+                    PoseSample(
+                        timestamp_ns=ts,
+                        translation=np.array([t.x, t.y, t.z], dtype=np.float64),
+                        quat_xyzw=np.array([q.x, q.y, q.z, q.w], dtype=np.float64),
+                    ),
+                )
+    if len(parents) > 1:
+        raise PoseRequirementError(
+            f"{topic} has {cfg.ego_frame!r} under several frames: {sorted(parents)}"
+        )
+    return [found[t] for t in sorted(found)]
 
 
 def _corrections(

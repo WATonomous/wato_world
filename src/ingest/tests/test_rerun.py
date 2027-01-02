@@ -43,7 +43,7 @@ def _index(*chunk_ids):
     )
 
 
-def _manifest(chunk_id, extra_lidar=None, pose=None):
+def _manifest(chunk_id, extra_lidar=None, pose=None, lean=True):
     path = local_path(manifest_path(BAG, chunk_id))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cfg = load_config(CONFIG)
@@ -60,6 +60,7 @@ def _manifest(chunk_id, extra_lidar=None, pose=None):
             "found_camera_images": [c.image for c in cfg.topics.cameras.values()],
             "found_lidars": lidars,
             "found_pose": [pose or cfg.topics.pose],
+            **({"found_pose_lean": [cfg.topics.pose_lean]} if lean else {}),
         },
     }
     with open(path, "w", encoding="utf-8") as fh:
@@ -126,6 +127,17 @@ def test_a_labelled_bag_refuses_another_pose_topic_even_forced():
             bag_id=BAG,
             force=True,
         )
+
+
+def test_level_poses_are_not_reused_nor_tilted_under_labels():
+    # A manifest from before topics.pose_lean says nothing of it.
+    _index("0000")
+    _manifest("0000", lean=False)
+    with pytest.raises(ValueError, match="differs"):
+        _rerun(load_config(CONFIG))
+    gt_boxes.write(BAG, [], [gt_boxes.GtInstant("annotator", 5)])
+    with pytest.raises(ValueError, match="tilt the world"):
+        _rerun(load_config(CONFIG), force=True)
 
 
 def _rerun(cfg, bag_path="/nonexistent/some_bag.mcap", **kw):

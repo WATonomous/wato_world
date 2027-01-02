@@ -94,6 +94,7 @@ Ingest has no per-dataset code: a new recording needs only a new YAML (copy
    | `cameras.<cam>.info` | `sensor_msgs/CameraInfo` |
    | `lidars.<lidar>` | `sensor_msgs/PointCloud2` with `x`, `y`, `z`; `intensity`, `ring` and a per-point time field (`t`, `time`, `timestamp`, `time_stamp`, `t_offset_us`) are kept when present. One topic per physical LiDAR, never a merged cloud. |
    | `pose` | `nav_msgs/Odometry`, `geometry_msgs/PoseStamped` or `geometry_msgs/PoseWithCovarianceStamped` |
+   | `pose_lean` | `tf2_msgs/TFMessage`; only for a `pose` recorded with roll and pitch 0 (see [Poses](#poses)) |
    | `tf_static` | `tf2_msgs/TFMessage` (`/tf_static`; nuScenes uses `/tf`) |
 
    `info` and `tf_static` only feed calibration; omit them with
@@ -263,6 +264,25 @@ Two structural checks in `decoders/poses.py`:
 Poses are never extrapolated, so time before the first sample (SLAM not yet
 converged) has no pose.
 
+**Lean.** A recording may publish poses flattened to the ground plane. nuScenes'
+`/odom` has the car's x, y and yaw at 50 Hz but roll and pitch of exactly 0, and
+z 0. The car leans up to 3.7° there, which puts a return 30 m away up to 2 m too
+high or low, and as the lean changes a parked car climbs and sinks in the world.
+
+- `topics.pose_lean` names a TF topic with the full poses of `ego_frame`
+  (nuScenes: `/tf`, `map` → `base_link`, at the annotated samples, 2 Hz). Each
+  pose keeps its x, y, z and yaw and takes its lean, the full rotation without
+  its yaw, SLERPed between the two full poses around it.
+- Ingest **aborts** when the two streams differ in x, y or yaw at a full pose
+  (> 3 cm or 0.05°: they aren't the same poses), and when a pose has no full
+  pose on either side within `max_lean_bracket_ms`.
+- A stream with roll and pitch exactly 0 in every message and no `pose_lean` is
+  **refused**; one with a lean of its own refuses `pose_lean`.
+- z stays the stream's. The climb is lost; on nuScenes, whose maps are flat,
+  adding it back from the pitch hardly helps.
+- Chunks ingested before `pose_lean` lie in a level world: ingest nuScenes scenes
+  again, from ingest on.
+
 **Steps.** A SLAM back end that corrects its map (GNSS, loop closure) moves the
 pose without the car moving, and everything on either side of the step is then
 in two different worlds: the static map, the ground grid, tracks and labels.
@@ -307,7 +327,8 @@ see a mis-stamped or attitude-biased stream. Measurements:
   late, which no constant shift corrects.
 - `/novatel/oem7/odom` is not validated for labeling (~2° attitude bias vs the
   LiDAR; mount vs INS error undetermined). No profile ships for it.
-- `/tf` is never read: eidos_transform stamps it with wall-clock time.
+- `/tf` is never read as `topics.pose`: eidos_transform stamps it with wall-clock
+  time. As `pose_lean` it is checked against the pose stream first.
 - A bag without eidos topics: run `wato_monorepo/tools/eidos_offline_to_bag.sh`
   and ingest the `<bag>_with_eidos.mcap` it writes.
 
