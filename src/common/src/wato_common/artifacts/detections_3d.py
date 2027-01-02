@@ -65,6 +65,11 @@ CLASSES = (
     "traffic_cone",
 )
 
+# The box around the car the model sees, in its own frame [m]: detection_3d feeds
+# it only the points inside, so it knows nothing of what lies outside.
+RANGE_MIN = (-54.0, -54.0, -5.0)
+RANGE_MAX = (54.0, 54.0, 3.0)
+
 OK = "ok"
 NO_POSE = "no_pose"
 MISSING_CAMERA = "missing_camera"
@@ -89,6 +94,15 @@ class DetectorFrame:
     @property
     def ok(self) -> bool:
         return self.status == OK
+
+    def within_range(self, x: float, y: float, z: float) -> Optional[bool]:
+        """Whether a world point lies in the box the model saw in this frame.
+        None when it didn't run."""
+        if self.world_T_model is None:
+            return None
+        m = self.world_T_model
+        p = m[:3, :3].T @ (np.array([x, y, z]) - m[:3, 3])
+        return bool(np.all((p >= RANGE_MIN) & (p <= RANGE_MAX)))
 
 
 @dataclass(frozen=True)
