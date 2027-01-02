@@ -136,7 +136,8 @@ GPU_LANES=1
 # Worker processes for the bag-level LiDAR steps (Step F's per-chunk
 # clustering), as the May 30 run used.
 LIDAR_BAG_WORKERS=2
-# And for laser-path, which runs alone: one chunk each, about half a GB.
+# And for laser-path, one chunk each. A VLS-128 chunk takes up to 950 MB, so four
+# take 3.8 GB, and no other stage runs beside them.
 LASER_PATH_WORKERS=4
 
 while [[ $# -gt 0 ]]; do

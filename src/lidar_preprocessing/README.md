@@ -311,7 +311,7 @@ sweep laid on one 3 s (about 50 m) before it came out 0.6 to 1.8 m off and claim
 **Known limit.** The choice can still take the bent motion: one sweep of Nov 24's 0002
 stands 4 cm aside for it.
 
-**Known limit.** On July 7 single sweeps still step aside by a few centimetres and back:
+**Known limit.** On July 7 single sweeps still step aside by 5 to 12 cm and back:
 13 times over three clips the speed would have to change by more than 1 g, at worst by
 23 m/s², and the accelerometer feels none of it. Why isn't known.
 

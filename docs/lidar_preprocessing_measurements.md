@@ -398,14 +398,58 @@ tyres hold on a dry road. Mark: none over 1 g.
 - **Nov 24's worst step is what is left of the fault.** At 7.0 s of 0002 one sweep stands
   4 cm aside of its neighbours. The choice took the recorded motion there, and the recorded
   heading bends by 0.33° within that sweep.
-- **July 7 misses it.** 0003 at 0.76 to 1.01 s, 14.4 and 15.4 to 15.5 s; 0005 at 6.5 to
-  6.6, 12.8 to 12.9 and 25.2 to 25.3 s. A sweep lies a few centimetres aside and the
-  next ones are back. The accelerometer never goes over 5 m/s². At 0.9 s the walls on both
-  sides move together, which would fit a scanner shaking on its mount; that is unproven.
-  An earlier run of 0003 with the choice had 5 over 1 g and 64 over 5, one without 7
-  and 59.
+- **July 7 misses it**, at six places: 0003 at 0.76 to 1.01, 14.4 and 15.4 to 15.5 s, 0005
+  at 6.5 to 6.6, 12.8 to 12.9 and 25.2 to 25.3 s. One sweep stands 5 to 12 cm aside and
+  the next ones are back. Ordinary error (0.6 cm along, 0.3 sideways, 0.5 up per sweep)
+  would give no step over 1 g in three clips. The accelerometer never goes over 5 m/s².
+  The cause is unproven. A wrong time would put a sweep aside along the way, in
+  proportion to the speed: only 0005 at 6.5 s is along alone, by 22 ms at 2.8 m/s, and
+  the stamps are even to 0.7 ms. Sideways or up is the larger part in 8 of 13, which a
+  shaking mount would give, but the gyro shows no unusual turning there. An earlier run
+  of 0003 with the choice had 5 over 1 g and 64 over 5, one without 7 and 59.
 - **The second path** is more than 5 cm off the new one over 2 s in 34 ways of 0002 and 3
   of 0005. The new one has the lower cost in all 37 (again the cost it was made by).
+
+**Two judges the path wasn't made with**, on the four Nov 24 clips. Spots: 0.5 m cells of
+ground within 60 m whose height stays within 5 cm (10 to 90 %) over at least ten of every
+third sweep. About 90 % is the ceiling. INS: way driven over 2 / 5 / 10 s against the
+unit's speed added up, 90 % within. Mark: at most 1 point and 1 cm worse than the second
+path; both met.
+
+| clip | spots: recorded | second path | new path | INS: recorded | second path | new path |
+|---|---:|---:|---:|---:|---:|---:|
+| 0001 | 19.1 % | 89.0 % | 90.3 % | 9.8 / 15.9 / 13.7 cm | 3.6 / 6.9 / 12.3 cm | 3.6 / 6.9 / 12.0 cm |
+| 0002 | 8.3 % | 90.1 % | 91.1 % | 34.0 / 68.1 / 56.5 cm | 9.8 / 25.9 / 47.6 cm | 9.3 / 22.5 / 46.1 cm |
+| 0005 | 15.2 % | 88.5 % | 88.7 % | 7.2 / 9.4 / 9.8 cm | 7.2 / 9.1 / 8.2 cm | 6.4 / 9.1 / 9.1 cm |
+| 0006 | 45.6 % | 90.4 % | 90.4 % | 6.8 / 9.8 / 7.7 cm | 2.7 / 4.4 / 4.1 cm | 2.8 / 4.8 / 4.3 cm |
+
+**One clip through every later stage**: 0002 of Nov 24 on the recorded path, the second path
+and the new one, from Step A to the refined labels; masks and the 3D detector's boxes are
+the same ones in all three, the boxes carried over in our car's frame. Against the second
+path, marks set beforehand:
+
+| | recorded | second path | new path |
+|---|---:|---:|---:|
+| 21 parked vehicles, near end: box to outermost return | - | 3.0 cm | 3.3 cm |
+| 23 parked vehicles, near side | - | 4.0 cm | 4.3 cm |
+| the same for the 20 and 22 also on the recorded path | 9.0 / 10.0 cm | 3.2 / 4.2 cm | 3.5 / 4.3 cm |
+| vehicle boxes over 1 m off their evidence | 20 of 4,036 | 22 of 4,030 | 16 of 4,038 |
+| detector boxes of 0.5 or more without a vehicle | 1 | 1 | 1 |
+| parked vehicles' returns to the nearest side, 25 sweeps | 26.6 cm | 17.9 cm | 17.3 cm |
+
+- The outermost return is that of every standing return of the sweep within 0.6 m of the
+  finished box, with other parked vehicles' left out. Mark: at most 1 cm worse than the
+  second path. The differences to it are within chance (+0.3 cm [-1.2, +1.3] at the end,
+  +0.3 [-0.8, +0.8] at the side); those to the recorded path aren't.
+- The boxes off their evidence include vehicles beyond 54 m, where the 3D detector
+  doesn't reach: 814, 819 and 828 of the boxes.
+- The 25 sweeps are the five the earlier step had wrong and two on either side of each.
+  Mark: nearer than with the second path, met over all of them together. The new path is
+  nearer in 18 of them, and in four of the five themselves. Around the fifth (96 to
+  100) the second path is, by 0.9 cm over the five sweeps: 30 % of the returns there are
+  one car's, 15 m away. By vehicle the new one is nearer in 9 of 15.
+- Tracks in one run only, none with a detector box: one car 98 m away on the second path;
+  one car 122 m and two people 75 and 82 m away on the new one.
 
 **How sure a pair says it is, was wrong.** Share of pairs 3 s apart, held back from the
 graph, within three times what they claim, along / sideways / up; the mark was 90 %:

@@ -15,8 +15,9 @@ moved from one to the next, and every pose is tied loosely to the recorded one:
    then straightened with even motion between the new poses. Where the recorded path
    has poses within the sweep it is also straightened with that motion, led through
    the new poses, and the one that fits the sweep before it better stays. That is
-   repeated until the path stays too, and only then are all pairs measured. A pose stands at the middle of its sweep: at the end, its own error
-   would turn the whole sweep and come back in the next round.
+   repeated until the path stays too, and only then are all pairs measured. A pose
+   stands at the middle of its sweep: at the end, its own error would turn the whole
+   sweep and come back in the next round.
 3. Graph. All pairs of the recording and the ties are solved together. A pair
    counts by how well its own sweep says it is known. Cauchy's weights take the
    force out of a pair the others contradict.
