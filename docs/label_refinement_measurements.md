@@ -1063,6 +1063,13 @@ that have a box, hidden for the test in stretches as long as the real gaps.
   label. 471 are of 23 vehicles that never have one, 396 are of labelled cars before
   their first or after their last label. None is off a car while it is labelled.
   Among boxes within the 3D detector's range alone it falls from 80.5 to 73.9 %.
+- **Most of the 23 are real.** One person judged them from camera pictures, two
+  moments each: 22 are real vehicles (420 filled boxes), one can't be told (51). The
+  filled frame was drawn at random and can show the vehicle hidden. This says that a
+  vehicle stands there, not that the box fits it: one box is clearly too tall, and
+  where cars stand side by side it could belong to the neighbour. With the 22 left
+  out of both versions, their own boxes as well, precision falls from 90.8 to 85.4 %,
+  still over the mark. Nobody has judged the 396.
 - **The rule left out nothing here.** Of 3,806 hidden boxes 0.08 % are off by over half
   a width.
 
