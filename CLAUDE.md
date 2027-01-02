@@ -212,6 +212,9 @@ doesn't load; the trim-bag end-to-end test skips).
   chunk, split at the midpoint (`wato_common.chunk_spans`): tracking marks its
   rows by it (`owned`), and every `eval_*.py` scores an instant once, in its
   owner. tracking links tracks across the span: `src/tracking/README.md`.
+- **The Velodyne driver records some returns in the wrong direction.** Step A
+  turns them back when the cloud itself shows it, never by a setting
+  (`src/lidar_preprocessing/README.md`, "A — Deskew"). Raw sweeps keep the error.
 - **lidar_preprocessing has two dynamic artifacts.** `*_dynamic_mask.npy` /
   `dynamic_map.npz` is Step B's *precision* verdict after its point filter
   (`~mask` is trusted static: perception_2d's depth anchors), read through

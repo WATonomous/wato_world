@@ -20,6 +20,7 @@ from wato_common.artifact_store import (
 )
 from wato_common.io.parquet_io import read_rows, write_table
 from wato_common.schemas import LIDAR_SWEEPS_SCHEMA, POSES_SCHEMA
+from wato_common.sensor_model import get_sensor_model
 from wato_lidar_preprocessing.config import ComponentConfig, FrameSyncParams
 from wato_lidar_preprocessing.deskew import _assign_frame_ids, process_chunk
 
@@ -1377,6 +1378,57 @@ def _moving_sweep(
 
 def _world_x(bag_id: str, chunk_id: str) -> np.ndarray:
     return np.load(local_path(lidar_world_path(bag_id, chunk_id, 0)))["x"]
+
+
+def _one_sweep_standing(bag_id: str, **arrays) -> None:
+    """One sweep of a car that stands at the world's origin."""
+    n = len(arrays["x"])
+    _moving_sweep(bag_id, "c", t_offset_us=[-0.05, 0.0], has_point_time=True)
+    rows = read_rows(poses_path(bag_id, "c"))
+    for row in rows:
+        row.update(x=0.0, world_T_ego_flat=_flat(np.eye(4)))
+    _write_poses(bag_id, "c", rows)
+    sweeps = read_rows(lidar_sweeps_path(bag_id, "c"))
+    sweeps[0].update(num_points=n, has_ring="ring" in arrays)
+    _write_sweep_index(bag_id, "c", sweeps)
+    _write_raw_sweep(bag_id, "c", 0, t_offset_us=np.linspace(-0.05, 0, n), **arrays)
+
+
+def test_returns_lie_in_the_direction_they_were_fired_in(tmp_env, caplog):
+    """A VLP-32C firing recorded in its first direction comes out turned, and a
+    cloud that can't be checked comes out as it is, with one line saying so."""
+    sensor = get_sensor_model("vlp32c")
+    az = np.radians(
+        10.0
+        - sensor.azimuth_res_deg * np.arange(300)[:, None]
+        + np.array(sensor.beam_azimuth_deg)
+    ).reshape(-1)
+    arrays = {
+        "x": (20 * np.cos(az)).astype(np.float32),
+        "y": (20 * np.sin(az)).astype(np.float32),
+        "z": np.zeros(len(az), np.float32),
+    }
+    cfg = ComponentConfig(sensor_model={"profile": "vlp32c"})
+    _one_sweep_standing("b_rings", ring=np.tile(np.arange(32), 300), **arrays)
+    _one_sweep_standing("b_plain", **arrays)
+    with caplog.at_level("INFO"):
+        process_chunk(cfg, "b_rings", "c")
+        process_chunk(cfg, "b_plain", "c")
+
+    def turned(bag_id: str) -> np.ndarray:
+        with np.load(local_path(lidar_world_path(bag_id, "c", 0))) as d:
+            return np.degrees(np.arctan2(d["y"], d["x"]) - az)
+
+    fired = np.array(sensor.beam_fired_us) / sensor.firing_cycle_us
+    np.testing.assert_allclose(
+        (turned("b_rings").reshape(-1, 32) + 180) % 360 - 180,
+        np.tile(-sensor.azimuth_res_deg * (fired - fired.mean()), (300, 1)),
+        atol=1e-4,
+    )
+    np.testing.assert_allclose((turned("b_plain") + 180) % 360 - 180, 0, atol=1e-4)
+    said = [r.getMessage() for r in caplog.records if "LIDAR_TOP" in r.getMessage()]
+    assert len(said) == 2
+    assert "corrected" in said[0] and "can't be checked" in said[1]
 
 
 def test_sweep_start_stamp_puts_first_point_at_the_stamp(tmp_env):
