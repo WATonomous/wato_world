@@ -67,10 +67,12 @@ flowchart TD
 
 `frame_index.parquet` (written by **ingest**) aligns every LiDAR sweep with the
 nearest image per camera; consumers read it as one entry per image through
-`wato_common.artifacts.frame_index`. Every pose is looked up from
-`poses.parquet` through `wato_common.pose_lookup` at the timestamp of the data
-being placed — a point, a sweep, a camera frame — and honours ingest's verdict
-on which stretches of the pose stream are trustworthy.
+`wato_common.artifacts.frame_index`. Every pose is looked up through
+`wato_common.pose_lookup` at the timestamp of the data being placed — a point, a
+sweep, a camera frame — and honours ingest's verdict on which stretches of the
+pose stream are trustworthy. The path is the recorded one (`poses.parquet`) on
+nuScenes, and on our car's recordings the one its LiDAR agrees on
+(`poses_laser.parquet`, from lidar_preprocessing's `laser-path`).
 
 Every component is implemented; its README (`src/<component>/README.md`) is its
 reference. Not built: finding rare classes, training a student detector, a

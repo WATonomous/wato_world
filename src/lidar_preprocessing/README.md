@@ -14,6 +14,8 @@ ground maps, and recall-oriented motion proposals.
 ./watod run lidar_preprocessing --bag <bag> --two-pass      # add the global-map prior (Step D)
 ./watod run lidar_preprocessing --bag <wato_bag> \
     --config /ws/src/lidar_preprocessing/config/lidar_preprocessing.wato.yaml
+./watod run lidar_preprocessing laser-path --bag <wato_bag> \
+    --config <the same>                                     # the car's path as the laser agrees on it; before `run` where the config asks for it
 ./watod test lidar_preprocessing
 ```
 
@@ -244,10 +246,108 @@ filter counts. Clusters are per `frame_sync` frame, tracked with
 re-runs when `motion_clusters.parquet` is older than any input, or with
 `--force`.
 
+## The path the laser agrees on
+
+`laser-path` makes one path for the whole recording and runs before Step A, needing
+ingest only. Every recording of our car gets it (`laser_path: true` in the WATO
+profiles); `watod pipeline` runs it between ingest and the sweeps. Every later stage
+then reads `poses_laser.parquet` in place of ingest's `poses.parquet`, which stays as
+it was recorded. One function says which of the two it is:
+`wato_common.pose_lookup.car_path`.
+
+A recorded path is right over long stretches but can be off by decimetres within
+a few seconds; sweeps laid on each other are exact over seconds and drift over
+minutes. So every sweep is laid on the one before it and on those 0.1, 0.4 and
+2 s before it, and one graph over the whole recording takes the ways between
+sweeps from these pairs and the place from the recorded path. The tie to that is
+loose: it may be off by 1 m and 1°, with a new error every 2 s whatever the
+scanner's rate. A tighter one pulls its slow tilts back in.
+
+- **A pair.** GICP (Segal et al.): one point per 25 cm, each standing for the small
+  surface its 12 nearest make, 4,000 of one sweep laid on all of the other. Bushes
+  and trunks hold the car as walls do.
+- **Nothing knows yet what moves.** Cauchy's weights take the force out of points
+  that don't fit the rest of a pair, and out of a pair the others contradict.
+- **One world.** Chunks share sweeps and the graph, so their paths agree. A
+  stretch ingest doesn't trust isn't bridged.
+- Points are placed by Step A's own code, so its times and directions count here.
+- **The recorded motion within a sweep isn't trusted.** On Nov 24 the recorded heading
+  falls up to 1° behind once a second, for 60 to 100 ms, and then catches up. That
+  bends the sweep, and everything laid on it lands wrong. So neighbouring sweeps give
+  a first path, each sweep is straightened by it, and that is repeated, four times at
+  most, before all pairs are measured. A pose stands at the middle of its sweep.
+- **Two ways to straighten a sweep**: even motion between the new poses, or the
+  recorded motion led through them. Even motion is wrong on a bump, the recorded one
+  where the heading lags, so the one that fits the sweep before it better is taken.
+  Where the recorded path has less than two poses within a sweep (July 7: one) it says
+  nothing about the motion there, and even motion is used.
+- **Not the raw gyro.** Measured on Nov 24: as good as the choice where the heading
+  lags, worse than both on a bump.
+- One scanner gives the path: `frame_sync.canonical_lidar`, or the only one.
+
+**What each pose had to go by** is in `poses_laser.parquet`, in counts:
+
+| Column | Meaning |
+|---|---|
+| `pairs_holding` | pairs of sweeps that hold this pose |
+| `pairs_without_fit` | pairs left out: too little of one sweep meets the other |
+| `pairs_turned_down` | pairs that count less than half, as the others contradict them |
+| `only_recorded` | no pair holds it: here the recorded path decides alone |
+
+A pose between two sweeps has the counts of the nearer one; one before the first,
+after the last or in a gap has none. The run's last line says how many poses hang only
+on the recorded path, and `laser_path.json` has the totals.
+
+**No error in centimetres is given.** A pair's own claim of how well it is known was
+tested and missed its mark: on July 7 only 82 to 94 % of the pairs held back from
+the graph were within three times what they claimed, where 90 % had to be in each
+direction, and on nuScenes 1077 88 %. So the claim only weighs the pairs against
+each other and is never written out.
+
+**Known limit.** In the first 8 s of July 7's chunk 0003, and in two other places, a
+sweep laid on one 3 s (about 50 m) before it came out 0.6 to 1.8 m off and claimed
+1.5 cm. The graph has no pair longer than 2 s for this reason.
+
+**Known limit.** The choice can still take the bent motion: one sweep of Nov 24's 0002
+stands 4 cm aside for it.
+
+**Known limit.** On July 7 single sweeps still step aside by 5 to 12 cm and back:
+13 times over three clips the speed would have to change by more than 1 g, at worst by
+23 m/s², and the accelerometer feels none of it. Why isn't known.
+
+How near the path comes: over 2 s on July 7, within 1.3 cm in half the pairs and
+3.9 cm in 90 % on chunk 0003, 1.2 and 2.7 cm on 0004. More in
+[docs/lidar_preprocessing_measurements.md](../../docs/lidar_preprocessing_measurements.md),
+"The path the laser agrees on".
+
+**nuScenes keeps its recorded path** (`laser_path: false`). Its labels are written in
+it, and on scene 1077 there is nothing to say which of the two paths is right.
+
+**Nothing falls back quietly.** Lidar preprocessing stops when its config asks for the
+laser's path and it isn't there, is half written or was made from other inputs, and
+when it is there and the config keeps the recorded one. A new path is a new world:
+
+- A recording already processed on the recorded path isn't moved: `laser-path` refuses
+  without `--force` (`watod pipeline --force lidar_preprocessing` passes it and remakes
+  all that follows). Its later stages still run as they are, with `--from`.
+- One with labels is refused always. Ingest it into a new `--bag-id`, run
+  `laser-path` there and carry the labels over in a copy
+  (`src/ingest/README.md`, "Converting labels to another ingest's poses").
+
+**Cost** of one clip (about 34 s with its overlaps) on one core, processor time:
+
+| | time | memory |
+|---|---:|---:|
+| VLS-128, 10 Hz | 233 s | up to 950 MB |
+| VLP-32C, 20 Hz | 245 s | 580 MB |
+| HDL-32E, 20 Hz (nuScenes, 20 s) | 118 s | 350 MB |
+
+`--workers` measures chunks side by side, each with that memory; the pipeline takes 4.
+
 ## Inputs
 
 From ingest: `chunks/index.parquet`, and per chunk `lidar_sweeps.parquet` + raw
-sweeps, `poses.parquet`, plus `calibration.json` (not `frame_index.parquet`:
+sweeps, the car's path (`poses.parquet`, or `laser-path`'s), plus `calibration.json` (not `frame_index.parquet`:
 it pairs sweeps with cameras, which no step here needs). `sweep_id` must be chunk-unique across LiDARs; chunks
 ingested before that restart it per LiDAR and must be re-ingested.
 
@@ -267,10 +367,13 @@ Per chunk, under `raw/<bag_id>/chunks/<chunk_id>/`:
 | `ground.npz` | `height_grid`, `normal_grid`, `grid_origin`, `cell_size`, `ground_xyz` |
 | `motion_clusters.parquet` | One `MotionClusterRow` per cluster (written last) |
 | `voxel_occupancy.npz`, `voxel_diag.npz`, `voxel_occupancy_frame_NNNN.npz` | Optional exports (`save_*` flags); no downstream consumer yet |
+| `poses_laser.parquet` | `laser-path`: the path the laser agrees on, a pose at the middle of each sweep and `poses.parquet`'s samples between them, and how many pairs hold each |
+| `manifest_laser_path.json` | `laser-path`: provenance, settings and inputs, those of every chunk, as the path is one |
 | `manifest_lidar_preprocessing.json` | Provenance, hashed inputs, outputs |
 
 Per bag, under `raw/<bag_id>/`: `global_static_map.npz`, `global_ground.npz`,
-`global_iwu.npz` (P, update counts, `evicted`).
+`global_iwu.npz` (P, update counts, `evicted`); `laser_path.json` (`laser-path`:
+pairs and poses counted over the recording, and how far the path was moved).
 
 Schemas: `wato_common.schemas` for the tables, `wato_common.artifacts` for the
 cross-component files, `wato_lidar_preprocessing.io` for the rest.

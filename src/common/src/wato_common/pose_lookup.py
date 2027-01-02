@@ -1,6 +1,9 @@
-"""Ego pose at any timestamp, looked up from ingest's poses.parquet.
+"""Ego pose at any timestamp, looked up on the car's path.
 
-This is the one place world_T_ego is interpolated.  Ingest writes the pose
+This is the one place world_T_ego is interpolated, and the one that says which
+path that is (``car_path``): the recorded one, ingest's poses.parquet, or, for a
+recording lidar_preprocessing's `laser-path` ran on, the one the laser agrees on.
+Only ingest and `laser-path` ask for the recorded one by name.  Ingest writes the pose
 topic's samples to poses.parquet and, for each sample, records whether the
 stretch to the next sample can be interpolated across
 (`interval_drop_reason`, computed by `interval_drop_reasons` from ingest's
@@ -20,12 +23,13 @@ section explains the rules.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
 import numpy as np
 
-from wato_common.artifact_store import poses_path
+from wato_common.artifact_store import laser_poses_path, local_path, poses_path
 from wato_common.geometry import PoseSample, interpolate_pose
 from wato_common.io.parquet_io import read_rows
 
@@ -37,6 +41,16 @@ log = logging.getLogger(__name__)
 # hundreds of m/s.  Over 50 ms, only a displacement larger than
 # max_speed_mps × 50 ms (1.5 m at 30 m/s) can register as a jump.
 _MIN_SPEED_BASE_NS = 50_000_000
+
+
+def car_path(bag_id: str, chunk_id: str) -> str:
+    """The file a chunk's poses are read from, for whoever needs its identity.
+    That it is the one the recording's settings ask for is checked once, before
+    the first sweep is placed by it (lidar_preprocessing's ``check_path``)."""
+    laser = laser_poses_path(bag_id, chunk_id)
+    if os.path.exists(local_path(laser)):
+        return laser
+    return poses_path(bag_id, chunk_id)
 
 
 @dataclass
@@ -111,10 +125,19 @@ class PoseLookup:
 
     @classmethod
     def load(cls, bag_id: str, chunk_id: str) -> "PoseLookup":
-        """Read one chunk's poses.parquet (rows with valid=False are skipped)."""
-        rows = [
-            r for r in read_rows(poses_path(bag_id, chunk_id)) if r.get("valid", True)
-        ]
+        """One chunk of the car's path."""
+        return cls._read(car_path(bag_id, chunk_id), chunk_id)
+
+    @classmethod
+    def recorded(cls, bag_id: str, chunk_id: str) -> "PoseLookup":
+        """One chunk of the recorded path, for what the laser's is made from and
+        for ingest, which comes before it."""
+        return cls._read(poses_path(bag_id, chunk_id), chunk_id)
+
+    @classmethod
+    def _read(cls, uri: str, chunk_id: str) -> "PoseLookup":
+        """Rows with valid=False are skipped."""
+        rows = [r for r in read_rows(uri) if r.get("valid", True)]
         samples = [
             PoseSample(
                 timestamp_ns=int(r["timestamp_ns"]),

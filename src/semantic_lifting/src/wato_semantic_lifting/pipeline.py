@@ -55,7 +55,6 @@ from wato_common.artifact_store import (
     lifted_stats_path,
     local_path,
     masks_2d_dir,
-    poses_path,
     semantic_lifting_dir,
     tracklets_2d_path,
 )
@@ -69,6 +68,7 @@ from wato_common.artifacts.calibration import Calibration
 from wato_common.artifacts.frame_index import CameraFrame, FrameIndex
 from wato_common.artifacts.lidar_sweeps import ProcessedSweeps, WorldSweep
 from wato_common.artifacts.masklets import MaskletIndex, MaskletRecord
+from wato_common.pose_lookup import car_path
 from wato_common.schemas import ProcessedSweepMeta
 from wato_semantic_lifting.config import ComponentConfig
 from wato_semantic_lifting.duplicates import find_duplicates
@@ -434,7 +434,7 @@ def _recipe(cfg: ComponentConfig, bag_id: str, chunk_id: str) -> made_from.Recip
         {
             "calibration": made_from.calibration_id(bag_id, ["cameras"]),
             "frame_index": made_from.file_id(frame_index_path(bag_id, chunk_id)),
-            "poses": made_from.file_id(poses_path(bag_id, chunk_id)),
+            "poses": made_from.file_id(car_path(bag_id, chunk_id)),
             "lidar_preprocessing": made_from.run_of(
                 "lidar_preprocessing", bag_id, chunk_id
             ),
@@ -468,7 +468,7 @@ def _write_chunk_manifest(
         inputs={
             "calibration": calibration_path(bag_id),
             "frame_index": frame_index_path(bag_id, chunk_id),
-            "poses": poses_path(bag_id, chunk_id),
+            "poses": car_path(bag_id, chunk_id),
             "lidar_proc_index": lidar_proc_index_path(bag_id, chunk_id),
             "tracklets_2d": tracklets_2d_path(bag_id, chunk_id),
             **upstream,

@@ -180,6 +180,19 @@ POSES_SCHEMA = pa.schema(
     ]
 )
 
+# poses_laser.parquet: poses.parquet's columns and how many pairs of sweeps there
+# were to go by at each pose. Counts, not an error: README of lidar_preprocessing,
+# "The path the laser agrees on".
+LASER_POSES_SCHEMA = pa.schema(
+    [
+        *POSES_SCHEMA,
+        pa.field("pairs_holding", pa.int32()),
+        pa.field("pairs_without_fit", pa.int32()),  # too little in common: left out
+        pa.field("pairs_turned_down", pa.int32()),  # the others contradict them
+        pa.field("only_recorded", pa.bool_()),  # no pair holds it
+    ]
+)
+
 
 class FrameIndexRow(BaseModel):
     """One row per (sweep_id, cam_id); format: wato_common.artifacts.frame_index."""

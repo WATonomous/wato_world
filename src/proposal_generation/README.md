@@ -301,7 +301,7 @@ owns its format:
 | `semantic_lifting/lifted_labels/`, `lifted_instances.parquet` | semantic_lifting | `lifted_labels` |
 | `semantic_lifting/lifted_candidates/` (all independent point-instance claims) | semantic_lifting | `lifted_candidates` |
 | `detections_3d.parquet` (`fusion_detector.enabled` only) | detection_3d | `detections_3d` |
-| `calibration.json`, `frame_index.parquet`, `poses.parquet` (camera viewer only) | ingest | `calibration`, `frame_index.FrameIndex` |
+| `calibration.json`, `frame_index.parquet`, the car's path (camera viewer only) | ingest, lidar_preprocessing (`laser-path`) | `calibration`, `frame_index.FrameIndex` |
 
 No artifact records lidar_preprocessing's canonical LiDAR, so the config states
 it (`frames.canonical_lidar`). A run fails with `CanonicalLidarError` when it

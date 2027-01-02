@@ -55,7 +55,7 @@ def build(
         chunk_id=chunk_id,
         sweeps=sweeps,
         camera_frames=camera_frames,
-        poses=PoseLookup.load(bag_id, chunk_id),
+        poses=PoseLookup.recorded(bag_id, chunk_id),
         calib_uri=calib_uri,
         max_cam_offset_ms=max_cam_offset_ms,
     )

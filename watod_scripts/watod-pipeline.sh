@@ -6,7 +6,11 @@
 #                  [--force <stage>[,<stage>...]|all] [--from <stage>]
 #                  [--to <stage>] [--sequential] [--accept-existing] [--dry-run]
 #
-# Stages overlap chunk by chunk. After ingest, three lanes run at once:
+# lidar_preprocessing starts with the whole recording's path (`laser-path`), which
+# every later stage reads; it does nothing where the profile's config keeps the
+# recorded one.
+#
+# Stages overlap chunk by chunk. After ingest and the path, three lanes run at once:
 #   lidar:  lidar_preprocessing Steps A-C chunk by chunk, then the bag-level
 #           Steps D-F (reduce, IWU, motion proposals);
 #   gpu:    per chunk, once its LiDAR is done: perception_2d, then detection_3d
@@ -132,6 +136,9 @@ GPU_LANES=1
 # Worker processes for the bag-level LiDAR steps (Step F's per-chunk
 # clustering), as the May 30 run used.
 LIDAR_BAG_WORKERS=2
+# And for laser-path, one chunk each. A VLS-128 chunk takes up to 950 MB, so four
+# take 3.8 GB, and no other stage runs beside them.
+LASER_PATH_WORKERS=4
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -268,12 +275,29 @@ forced() {
     ((i >= FORCE_I))
 }
 
+# laser_path: the recording's own path, before anything is placed by it.
+laser_path() {
+    stage_args lidar_preprocessing
+    ARGS+=(--workers "${LASER_PATH_WORKERS}")
+    if forced lidar_preprocessing; then
+        ARGS+=(--force)
+    fi
+    echo "==> laser path ($(code_of lidar_preprocessing)): watod run lidar_preprocessing laser-path ${ARGS[*]}"
+    if ((DRY_RUN)); then
+        return 0
+    fi
+    bash "${SCRIPTS_DIR}/watod-run.sh" lidar_preprocessing laser-path "${ARGS[@]}" </dev/null
+}
+
 t0=${SECONDS}
 
 if ((SEQUENTIAL)); then
     n=$((TO_I - FROM_I + 1))
     for ((i = FROM_I; i <= TO_I; i++)); do
         stage="${STAGES[$i]}"
+        if [[ "${stage}" == lidar_preprocessing ]] && ((!ACCEPT_EXISTING)); then
+            laser_path || exit 1
+        fi
         stage_args "${stage}"
         ((i >= FORCE_I)) && ARGS+=(--force)
         ((ACCEPT_EXISTING)) && ARGS+=(--accept-existing)
@@ -386,6 +410,10 @@ for stage in "${STAGES[@]}"; do
         for c in "${CHUNKS[@]}"; do mark "${stage}.${c}"; done
     fi
 done
+
+if in_range lidar_preprocessing; then
+    laser_path || exit 1
+fi
 
 lane_lidar() {
     local c

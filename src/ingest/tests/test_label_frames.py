@@ -13,7 +13,11 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from wato_common.artifact_store import chunks_index_path, poses_path
+from wato_common.artifact_store import (
+    chunks_index_path,
+    laser_poses_path,
+    poses_path,
+)
 from wato_common.artifacts import gt_boxes
 from wato_common.artifacts.gt_boxes import GtBox
 from wato_common.geometry import PoseSample
@@ -55,7 +59,7 @@ def _sample(t, T):
     return PoseSample(t, T[:3, 3], Rotation.from_matrix(T[:3, :3]).as_quat())
 
 
-def _write_poses(bag, pose):
+def _write_poses(bag, pose, path=poses_path):
     rows = []
     for t in STAMPS:
         s = _sample(t, pose(t))
@@ -72,7 +76,7 @@ def _write_poses(bag, pose):
                 interval_drop_reason=None,
             )
         )
-    write_table(rows, POSES_SCHEMA, poses_path(bag, "0000"))
+    write_table(rows, POSES_SCHEMA, path(bag, "0000"))
     write_table(
         [
             dict(
@@ -264,3 +268,41 @@ def test_a_label_inside_a_stretch_the_old_poses_mark_untrusted_still_converts():
     new = PoseLookup([_sample(t, _new(t)) for t in STAMPS])
     T = label_frames.FrameChange([(old, new)]).at(960 * MS)
     np.testing.assert_allclose(T, np.linalg.inv(_old_T_new(0)), atol=1e-9)
+
+
+def _laser(t_ns):
+    """The recorded path, corrected a little differently at every instant."""
+    s = t_ns / 1e9
+    lean = Rotation.from_euler("xyz", [0.01 * math.sin(s), 0.02, 0.01 * s])
+    D = _T(0.3 * math.sin(3 * s), 0.2, 0.5 * math.cos(s), 0.0)
+    D[:3, :3] = lean.as_matrix()
+    return _new(t_ns) @ D
+
+
+def test_labels_go_to_the_laser_path_and_back_to_a_millimetre():
+    """One recording, ingested again and given its laser's path: every box moves with
+    the car, none is taken for spoilt by a step, and the way back ends where it began."""
+    _write_poses("laser", _new)
+    _write_poses("laser", _laser, laser_poses_path)
+    boxes = [_gt(t, instance=f"0000-{t}") for t in range(0, 2_001, 130)]
+    _write_poses(OLD, _new)  # drawn on a recorded path without a step
+    gt_boxes.write(OLD, boxes)
+    label_frames.convert_bag(OLD, "laser")
+    there = gt_boxes.read(OLD), gt_boxes.read("laser")
+    assert there[0] == boxes  # the drawn ones are left alone
+    assert not any(b.unsure for b in there[1])
+    for drawn, moved in zip(*there):
+        t = drawn.timestamp_ns
+        poses = (PoseLookup.load(OLD, "0000"), PoseLookup.load("laser", "0000"))
+        in_car = [
+            np.linalg.inv(p.at(t).world_T_ego) @ [b.cx, b.cy, b.cz, 1.0]
+            for p, b in zip(poses, (drawn, moved))
+        ]
+        assert np.abs(in_car[0] - in_car[1]).max() < 1e-6
+    assert max(abs(a.cz - b.cz) for a, b in zip(*there)) > 0.1
+
+    _write_poses("back", _new)
+    label_frames.convert_bag("laser", "back")
+    for a, b in zip(boxes, gt_boxes.read("back")):
+        assert np.hypot(np.hypot(a.cx - b.cx, a.cy - b.cy), a.cz - b.cz) < 1e-3
+        assert abs(a.heading - b.heading) < 1e-3

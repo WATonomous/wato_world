@@ -305,6 +305,181 @@ which is nearer to the truth on this recording.
 
 The correction takes 22 ms a VLP-32C sweep and 180 ms a VLS-128 one, on one core.
 
+## The path the laser agrees on (2027-01-01)
+
+How far the way driven over 2 s is off, on July 7 (VLP-32C), against a check that
+lays one sweep on the other by trying every place around. Half the pairs are within
+the first number, 90 % within the second; in brackets the range over resampled
+stretches of 5 s. The mark was 2 and 6 cm on 0003 and 0004, and both meet it. Beside
+it the path another program makes of the same drive. The path is the finished step's;
+the check's points have their directions corrected (the section above), as the
+pipeline's have.
+
+| chunk | recorded path | laser's path | other program |
+|---|---:|---:|---:|
+| 0003, 64 pairs | 14.4 / 25.9 cm | 1.21 [0.76, 2.02] / 3.83 [2.97, 4.56] cm | 1.46 [1.31, 1.75] / 5.07 [3.56, 6.23] cm |
+| 0004, 59 pairs | 8.7 / 25.4 cm | 1.14 [0.60, 1.67] / 2.70 [2.25, 3.67] cm | 1.14 [0.92, 1.82] / 3.52 [2.69, 4.60] cm |
+| 0005, all 64 pairs | 11.9 / 140.9 cm | 1.84 [0.75, 18.95] / 140.6 [2.48, 141.0] cm | 2.03 [0.82, 13.47] / 141.0 [4.20, 141.2] cm |
+| 0005, the 52 with a match | 7.0 / 24.3 cm | 1.31 [0.62, 2.34] / 6.89 [2.32, 18.95] cm | 1.26 [0.66, 4.15] / 6.91 [2.46, 13.47] cm |
+
+The step as it was before "What bends a sweep" (below) came to 1.26 / 4.48 cm on 0003
+and 1.21 / 3.17 on 0004. That step's path checked on points without the correction:
+
+| chunk | recorded path | laser's path | other program |
+|---|---:|---:|---:|
+| 0003, 64 pairs | 13.7 / 25.4 cm | 1.97 [1.44, 2.81] / 5.31 [4.37, 8.18] cm | 1.83 [1.30, 2.80] / 5.67 [4.15, 6.78] cm |
+| 0004, 59 pairs | 7.5 / 25.7 cm | 1.34 [1.02, 1.73] / 2.91 [2.51, 3.73] cm | 1.03 [0.73, 1.55] / 3.54 [2.23, 3.84] cm |
+| 0005, all 64 pairs | 12.2 / 140.9 cm | 1.69 [1.30, 97.55] / 140.6 [2.27, 141.1] cm | 1.58 [0.82, 13.40] / 140.9 [3.94, 141.1] cm |
+| 0005, the 49 with a match | 6.9 / 23.6 cm | 1.33 [1.03, 2.22] / 6.78 [2.04, 15.52] cm | 1.13 [0.66, 3.84] / 6.56 [2.00, 13.23] cm |
+
+- **0003 on the two kinds of points differed by more than chance** in the half: 0.71 cm
+  [0.36, 1.50] less on the corrected ones, pair by pair, for the earlier step. Its path
+  is made from corrected points itself. Everything else was within the ranges.
+- **0005** has 12 pairs (15 without the correction) where the check finds no match on
+  any path and returns the edge of its range: the car passes a smooth wall there. The
+  rule for "has a match" was written after seeing them. Against the other program
+  these 12 are 2.2 / 8.9 cm off along the road, and the recorded path 27.9 / 44.4 cm.
+- **Nov 24 (VLS-128), four chunks**: against 66 pairs 3 s apart measured independently,
+  90 % are within 2.1 cm along, 1.9 sideways and 1.1 up. The earlier step had 1.3, 1.0
+  and 0.8, which was the mark, so this is missed. Those pairs were measured on sweeps
+  straightened with the recorded motion. By GICP's cost, each way on its own clouds, the
+  new path fits better than the earlier one in 57 of the 66 and better than the pair
+  itself in 39; in the 27 over the mark in 25 and 21. The path was made by that cost, so
+  this isn't independent of it. The earlier step's path had standing places seen again
+  under 5 cm apart in 89.4 / 90.2 / 88.5 / 90.4 %; not measured again.
+
+**What bends a sweep.** In the earlier step five sweeps of Nov 24's 0002, about a second
+apart, stood 5 to 20 cm off a second path made from planes, and the car would have had to
+jump from 5.7 to 8.0 m/s. The recorded heading is the cause: once a second it falls up to
+1° behind for 60 to 100 ms and then catches up. Step A straightens a sweep by that
+motion, so the sweep is bent, and every sweep laid on it lands wrong. GICP's cost was
+lower at the wrong place than at the second path's in all 21 pairs of those sweeps, so it
+wasn't a bad start, and no weight on the pairs can mend it. The raw gyro shows no such
+jump and agrees with the turning of the new path to 0.1 to 0.2 °/s. The second path
+has the fault too, at other sweeps (8 to 10 m/s²).
+
+Straightening by the path itself and repeating mends it, if a pose stands at the middle
+of its sweep; at the end the error comes back larger every round. What moves the car
+between the poses was compared on two stretches of 0002, three rounds each: misfit of
+neighbouring sweeps (a scale, not true centimetres) and the largest change of speed over
+0.1 s.
+
+| | bump, 28.4 s | heading lags, 9 s |
+|---|---:|---:|
+| even motion | 24.4 cm, 11.0 m/s² | 20.1 cm, 6.1 m/s² |
+| raw gyro, shift from the path | 27.1 cm, 19.4 m/s² | 20.2 cm, 5.9 m/s² |
+| recorded or even motion, whichever fits better | 21.2 cm, 4.2 m/s² | 20.0 cm, 7.6 m/s² |
+
+The gyro is out, though its axes, sign and time are right: turned by the recorded mounting
+and into the car's axes, it follows the recorded path's turning over all of 0002 with a
+correlation of 0.99 / 0.99 / 1.00 in roll, pitch and heading, slopes of 1.00 to 1.01 and
+nothing across axes. Why it is worse on the bump isn't known.
+
+The choice is made only where the recorded path has at least two poses within a sweep.
+One pose per sweep says nothing about the motion inside. This was thought of after seeing
+July 7, which has one: there the choice went to and fro 364 times in 674 sweeps, and by
+chance it would 328 times. On Nov 24 42 and 46 % of the sweeps take even motion. 0001 and
+0002 go to and fro 250 times (by chance 291, 271 to 310), 0005 and 0006 278 times (297,
+277 to 316), so there the choice is hardly more than chance.
+
+The largest change of speed over 0.1 s, in steps over 5 m/s² and over 1 g, about what
+tyres hold on a dry road. Mark: none over 1 g.
+
+| clip | worst | over 5 m/s² | over 1 g |
+|---|---:|---:|---:|
+| Nov 24 0001 | 4.1 m/s² | 0 | 0 |
+| Nov 24 0002 | 8.7 | 13 | 0 |
+| Nov 24 0005 | 3.9 | 0 | 0 |
+| Nov 24 0006 | 3.1 | 0 | 0 |
+| July 7 0003 | 23.0 (recorded path 33.2) | 60 (200) | 7 (49) |
+| July 7 0004 | 8.6 (33.2) | 11 (89) | 0 (30) |
+| July 7 0005 | 14.3 (49.4) | 60 (136) | 6 (42) |
+
+- **Nov 24's worst step is what is left of the fault.** At 7.0 s of 0002 one sweep stands
+  4 cm aside of its neighbours. The choice took the recorded motion there, and the recorded
+  heading bends by 0.33° within that sweep.
+- **July 7 misses it**, at six places: 0003 at 0.76 to 1.01, 14.4 and 15.4 to 15.5 s, 0005
+  at 6.5 to 6.6, 12.8 to 12.9 and 25.2 to 25.3 s. One sweep stands 5 to 12 cm aside and
+  the next ones are back. Ordinary error (0.6 cm along, 0.3 sideways, 0.5 up per sweep)
+  would give no step over 1 g in three clips. The accelerometer never goes over 5 m/s².
+  The cause is unproven. A wrong time would put a sweep aside along the way, in
+  proportion to the speed: only 0005 at 6.5 s is along alone, by 22 ms at 2.8 m/s, and
+  the stamps are even to 0.7 ms. Sideways or up is the larger part in 8 of 13, which a
+  shaking mount would give, but the gyro shows no unusual turning there. An earlier run
+  of 0003 with the choice had 5 over 1 g and 64 over 5, one without 7 and 59.
+- **The second path** is more than 5 cm off the new one over 2 s in 34 ways of 0002 and 3
+  of 0005. The new one has the lower cost in all 37 (again the cost it was made by).
+
+**Two judges the path wasn't made with**, on the four Nov 24 clips. Spots: 0.5 m cells of
+ground within 60 m whose height stays within 5 cm (10 to 90 %) over at least ten of every
+third sweep. About 90 % is the ceiling. INS: way driven over 2 / 5 / 10 s against the
+unit's speed added up, 90 % within. Mark: at most 1 point and 1 cm worse than the second
+path; both met.
+
+| clip | spots: recorded | second path | new path | INS: recorded | second path | new path |
+|---|---:|---:|---:|---:|---:|---:|
+| 0001 | 19.1 % | 89.0 % | 90.3 % | 9.8 / 15.9 / 13.7 cm | 3.6 / 6.9 / 12.3 cm | 3.6 / 6.9 / 12.0 cm |
+| 0002 | 8.3 % | 90.1 % | 91.1 % | 34.0 / 68.1 / 56.5 cm | 9.8 / 25.9 / 47.6 cm | 9.3 / 22.5 / 46.1 cm |
+| 0005 | 15.2 % | 88.5 % | 88.7 % | 7.2 / 9.4 / 9.8 cm | 7.2 / 9.1 / 8.2 cm | 6.4 / 9.1 / 9.1 cm |
+| 0006 | 45.6 % | 90.4 % | 90.4 % | 6.8 / 9.8 / 7.7 cm | 2.7 / 4.4 / 4.1 cm | 2.8 / 4.8 / 4.3 cm |
+
+**One clip through every later stage**: 0002 of Nov 24 on the recorded path, the second path
+and the new one, from Step A to the refined labels; masks and the 3D detector's boxes are
+the same ones in all three, the boxes carried over in our car's frame. Against the second
+path, marks set beforehand:
+
+| | recorded | second path | new path |
+|---|---:|---:|---:|
+| 21 parked vehicles, near end: box to outermost return | - | 3.0 cm | 3.3 cm |
+| 23 parked vehicles, near side | - | 4.0 cm | 4.3 cm |
+| the same for the 20 and 22 also on the recorded path | 9.0 / 10.0 cm | 3.2 / 4.2 cm | 3.5 / 4.3 cm |
+| vehicle boxes over 1 m off their evidence | 20 of 4,036 | 22 of 4,030 | 16 of 4,038 |
+| detector boxes of 0.5 or more without a vehicle | 1 | 1 | 1 |
+| parked vehicles' returns to the nearest side, 25 sweeps | 26.6 cm | 17.9 cm | 17.3 cm |
+
+- The outermost return is that of every standing return of the sweep within 0.6 m of the
+  finished box, with other parked vehicles' left out. Mark: at most 1 cm worse than the
+  second path. The differences to it are within chance (+0.3 cm [-1.2, +1.3] at the end,
+  +0.3 [-0.8, +0.8] at the side); those to the recorded path aren't.
+- The boxes off their evidence include vehicles beyond 54 m, where the 3D detector
+  doesn't reach: 814, 819 and 828 of the boxes.
+- The 25 sweeps are the five the earlier step had wrong and two on either side of each.
+  Mark: nearer than with the second path, met over all of them together. The new path is
+  nearer in 18 of them, and in four of the five themselves. Around the fifth (96 to
+  100) the second path is, by 0.9 cm over the five sweeps: 30 % of the returns there are
+  one car's, 15 m away. By vehicle the new one is nearer in 9 of 15.
+- Tracks in one run only, none with a detector box: one car 98 m away on the second path;
+  one car 122 m and two people 75 and 82 m away on the new one.
+
+**How sure a pair says it is, was wrong.** Share of pairs 3 s apart, held back from the
+graph, within three times what they claim, along / sideways / up; the mark was 90 %:
+
+| | |
+|---|---:|
+| Nov 24 | 100 / 100 / 100 % |
+| nuScenes 0061 | 94 / 100 / 100 % |
+| nuScenes 1077 (17 pairs) | 88 / 88 / 88 % |
+| July 7 (87 pairs) | 82 / 94 / 84 % |
+
+Seven of July's are 0.6 to 1.8 m off, about 50 m apart, five of them starting in
+the first 8 s of 0003. The path over the same 3 s is within 5.0 cm of the other
+program's in 90 %, and never 50 cm off. Widening the claims by how far pairs disagree
+with the path solved without them didn't help (0003: 2.18 / 6.10 cm) and was
+dropped, and so was the output of an error per pose.
+
+**Laying points on planes instead of GICP** was tried first and is out: 0003 came to
+3.83 / 25.93 cm, and the result hung on how many points had to face a direction for it
+to count as held.
+
+**The graph's derivatives.** The first July 7 table is from the finished step. The figures
+on how sure a pair is, on widening and on planes, and Nov 24's against pairs 3 s apart,
+were measured with derivatives that left out how a pair's error turns what it is
+applied to, and July's of them also before the directions were corrected. That put a
+force on the path as a whole, and the loose tie to the recorded one gave way: the path
+lay 1.2 m (nuScenes 0061), 1.4 m (July 7) and 0.5 m (1077) below the recorded one on
+average, and 1 cm on Nov 24. With the right ones it is within 0.2 cm in height on
+average. The way over 2 s changes by 0.05 cm at most in 90 % of the sweeps.
+
 ## VLS-128 centre LiDAR (`pano_lidar_cc_20261124_124947_2`, 2026-11-24)
 
 The car's `lidar_cc` changed from a VLP-32C to a Velodyne VLS-128 on

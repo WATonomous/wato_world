@@ -41,6 +41,11 @@ def calibration_path(bag_id: str) -> str:
     return _join(bag_root(bag_id), "calibration.json")
 
 
+def laser_path_report_path(bag_id: str) -> str:
+    """What `laser-path` had to go by, over the whole recording."""
+    return _join(bag_root(bag_id), "laser_path.json")
+
+
 def chunks_index_path(bag_id: str) -> str:
     return _join(bag_root(bag_id), "chunks", "index.parquet")
 
@@ -71,7 +76,15 @@ def lidar_sweep_path(bag_id: str, chunk_id: str, lidar_id: str, sweep_id: int) -
 
 
 def poses_path(bag_id: str, chunk_id: str) -> str:
+    """The recorded path. What follows ingest reads the car's path through
+    wato_common.pose_lookup (``car_path``), which may be the laser's."""
     return _join(chunk_root(bag_id, chunk_id), "poses.parquet")
+
+
+def laser_poses_path(bag_id: str, chunk_id: str) -> str:
+    """The path the laser agrees on, a pose per sweep and poses.parquet's samples
+    between them (LASER_POSES_SCHEMA), from lidar_preprocessing's `laser-path`."""
+    return _join(chunk_root(bag_id, chunk_id), "poses_laser.parquet")
 
 
 def camera_frames_path(bag_id: str, chunk_id: str) -> str:
