@@ -1030,8 +1030,10 @@ Two limits of what these numbers say:
   The labels end 23 cm too early. Against boxes of published size placed by the laser's
   returns it is 16.0, 12.4 and 12.7 cm: 3.3 cm better than before [1.1, 5.4].
 - **Of 111 vehicles with one fixed box, 18 have detector boxes that move by over
-  1 m.** 14 drive and 4 jump between two cars. Tracking calls a vehicle parked that
-  moves by less than its own length, so that is tracking's to cure.
+  1 m:** 14 drive and 4 jump between two cars. These tables are from tracks made when
+  tracking called every vehicle parked that moves by less than its own length. It now
+  calls one moving whose detector boxes travelled over 1 m as well
+  (`whole_box_travel`); the tables were not made again on those tracks.
 
 ## WATO
 
