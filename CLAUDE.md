@@ -52,8 +52,9 @@ lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
 single place and heading with a bottom per frame, from the detector's boxes,
-the returns, the beams over its roof, the masks' outlines and the ground, with
-noise measured once from how they disagree (`measure-noise`; `estimate.noise`
+the returns, the beams over its roof, the masks' outlines and the ground (an
+end something nearer hides only says how far it reaches at least), with noise
+measured once from how they disagree (`measure-noise`; `estimate.noise`
 names the file); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
@@ -336,9 +337,8 @@ doesn't load; the trim-bag end-to-end test skips).
   nuScenes): the bank pools the 5 frames each side's static returns
   (`~dynamic_mask`), voxel-sampled to one per 0.1 m cube as CPD's code does
   (`aggregate_voxel_m`; the frame's rows stay whole), and is judged on the
-  frame's own rows. Without the sampling 11 VLS-128 scans need a 19–32 GiB
-  neighbour-pair list; with it 0.1–0.2 s a May 30 frame (same verdicts) and
-  3–5 s a VLS-128 frame (`--workers` splits the cores among chunks,
+  frame's own rows. The bank takes 0.3 s of one core on a VLP-32C frame and
+  1–3 s on a VLS-128 one (`--workers` splits the cores among chunks,
   `watod pipeline` runs one chunk at a time beside the GPU lane). When changing verification or
   confirmation, read `docs/research/lidar_verified_lifting.md`
   ("Parking lots"; FGR's segment and MS3D++'s detector evidence were tried
@@ -383,10 +383,13 @@ doesn't load; the trim-bag end-to-end test skips).
   box on one thing: change it there, not per step, and read
   `src/tracking/README.md` and `docs/tracking_measurements.md` ("Half a thing")
   first.
-  `existence` (off by default) judges vehicle tracks on all of their
-  evidence instead of the count; when changing it or the confirmation, read
-  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
-  existence"). Each `tracks.parquet` row carries
+  A confirmed vehicle that was within the detector's range at 7 instants or
+  more (`confirmation.min_confident_vehicle`) goes when the detector had no box
+  there at any instant (`false_vehicles`, on by default; fewer, or the detector
+  didn't run: not judged); when changing it
+  or the confirmation, read `src/tracking/README.md` and
+  `docs/tracking_measurements.md` ("False vehicles"). Each `tracks.parquet` row
+  carries
   that verdict (`confident`), and label_refinement takes a track's geometry
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front

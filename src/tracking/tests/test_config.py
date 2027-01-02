@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from wato_tracking.config import (
     ComponentConfig,
     ConfirmationConfig,
-    ExistenceConfig,
+    FalseVehiclesConfig,
     GapsConfig,
     load_config,
 )
@@ -36,10 +36,10 @@ def test_negative_counts_are_rejected(field):
         ConfirmationConfig(**{field: -1})
 
 
-def test_gaps_are_filled_and_existence_is_opt_in():
+def test_gaps_are_filled_and_unseen_vehicles_go():
     cfg = load_config(str(CONFIG))
-    assert (cfg.gaps, cfg.existence) == (GapsConfig(), ExistenceConfig())
-    assert cfg.gaps.enabled and not cfg.existence.enabled
+    assert (cfg.gaps, cfg.false_vehicles) == (GapsConfig(), FalseVehiclesConfig())
+    assert cfg.gaps.enabled and cfg.false_vehicles.enabled
 
 
 def test_the_shipped_values_are_the_models_own():

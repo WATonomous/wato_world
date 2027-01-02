@@ -117,7 +117,7 @@ corner sweeps):
   (`aggregate_voxel_m`: CPD's code samples its pooled cloud this way before
   DBSCAN; the frame's rows stay whole). The sampling keeps the bank the same density
   on a 128-beam LiDAR as on a 32-beam one: 11 VLS-128 scans pooled whole are
-  ~1.6M returns and a 19–32 GiB neighbour-pair list. Clusters are then judged on the frame's own rows
+  ~1.6M returns. Clusters are then judged on the frame's own rows
   (`scan_refinement.build_pooled_bank`): the other scans only decide which
   of the frame's returns belong together, since a seed and a frustum name
   only the frame's returns. The hedge's clumps join up across scans and
@@ -201,11 +201,13 @@ does not specify are Euclidean XYZ radii in metres, `min_samples: 5` (counting
 self), and deterministic scale/input-order ties. DBSCAN expands only through
 core points; a border point does not propagate connectivity. Clusters are the
 connected components of the core graph, the same labels as ordered expansion
-(a test checks every radius against a textbook DBSCAN). All six radii come
-from one neighbour pass (`_dbscan_kernel`, Numba, threaded): a pair is within
-a radius by cKDTree's own test, `dx²+dy²+dz² ≤ r²`, so the labels are those
-of a per-radius cKDTree implementation. No voxelization, downsampling or
-approximate distances. Refinement uses this pipeline's already merged instance
+(a test checks every radius against a textbook DBSCAN). `_dbscan_kernel`
+(Numba, one thread per radius) sorts the points into cubes with a side of
+r/√3, whose points all lie within r of each other, and looks only at the pairs
+that decide something: a cube with `min_samples` points is all core, and two
+cubes join at the first pair of cores within r. A pair is within a radius by
+cKDTree's own test, `dx²+dy²+dz² ≤ r²`, so the labels are those of a per-radius
+cKDTree implementation. No downsampling or approximate distances. Refinement uses this pipeline's already merged instance
 seeds and existing synchronized multi-LiDAR frames; SAL Algorithm 1 instead
 refines per-camera masks before cross-camera fusion on a scan. These are
 adaptations, not a claim of exact SAL reproduction. Ownership follows

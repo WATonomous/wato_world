@@ -154,6 +154,7 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
     xyh, size: any reasonable box per frame, to tell seen faces from unseen, and
     how fast the object goes."""
     seen = estimate.facing(trk, xyh, size)
+    hidden = estimate.hidden_ends(trk, xyh[:, 2], seen)
     velocity = _velocity(trk, xyh)
     side: dict[tuple[str, int], list[tuple[float, float, float]]] = {}
     for i, hull in enumerate(trk.hulls):
@@ -169,6 +170,8 @@ def disagreements(trk: Track, xyh: np.ndarray, size: np.ndarray) -> dict:
         for f, (sign, along) in enumerate(estimate.FACES):
             reach = float(np.max(flip * sign * (u if along else v)))
             d = trk.det[i, 4 if along else 5] / 2 - reach
+            if hidden[i, f]:  # where the returns stop is not where it ends
+                continue
             g = "seen" if seen[i, f] else "end" if along else "side"
             side.setdefault((g, f), []).append((trk.t[i], d, trk.n_returns[i]))
     out: dict[str, list] = {g: [] for g in (*BY_DIFFERENCE, *UNSEEN)}
@@ -204,6 +207,8 @@ class Widths:
 
 def widths(trk: Track, xyh: np.ndarray, size: np.ndarray) -> Widths:
     o = trk.outlines
+    near = estimate.facing(trk, xyh, size)
+    hidden = estimate.hidden_ends(trk, xyh[:, 2], near).any(1)
     keep = np.array(
         [
             trk.hulls[k] is not None and bool(np.isfinite(trk.det[k, 0]))
@@ -211,6 +216,7 @@ def widths(trk: Track, xyh: np.ndarray, size: np.ndarray) -> Widths:
         ],
         bool,
     )
+    keep &= ~hidden[o.frame] & ~o.covered.any(1)
     o = estimate.Outlines(*(getattr(o, f.name)[keep] for f in fields(o)))
     k = o.frame
     det = trk.det[k]

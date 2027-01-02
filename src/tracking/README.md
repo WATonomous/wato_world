@@ -135,21 +135,24 @@ tracks are linked and judged:
   merge with it at every scan-cluster scale (`docs/tracking_measurements.md`,
   "Confirmation on WATO").
 
-- **Existence** (`existence.py`, `existence.enabled`, off by default): judges a
-  vehicle track on all of its evidence, for and against, in place of the count
-  above. Every instant between its first and last frame gives what four
-  witnesses said, silence included: the detector's score, the lift and its
-  LiDAR verdict, Step F's motion, and how many of the LiDAR beams that reached
-  the box ended in it rather than passed through. How reliable each witness is
-  comes from the recording itself, by Dawid & Skene's expectation-maximization
-  over all its vehicle tracks, separately by how many beams reached the box; a
-  track is kept when it is more likely an object than not. Neighbouring
-  instants repeat each other, so a track's evidence is scaled to its number of
-  independent looks. With under `min_tracks` (200) vehicle tracks the rates
-  can't be told and confirmation decides. `track_confirmation.parquet` lists
-  each track's `existence_log_odds`. It is off because it drops real cars half
-  hidden behind others along with the hedges and signs
-  (`docs/tracking_measurements.md`, "Whole-track existence").
+- **False vehicles** (`false_vehicles.py`, `false_vehicles.enabled`, on by
+  default): a confirmed vehicle track goes when it was within the 3D detector's
+  range at 7 instants or more (`confirmation.min_confident_vehicle`: as many as
+  it takes to believe in one not known to be parked) and the detector had no box there at any of its
+  instants. A camera mask on a
+  bus shelter, a hedge or a sign with a few returns behind it passes the count
+  above; the detector looks at images and returns together and has nothing
+  there.
+  - One detector box is enough to stay, at any score proposal_generation reads:
+    a box in one of the track's rows, or one of a vehicle class that holds the
+    same returns (a trailer or construction vehicle joins no track). So a
+    shelter the detector took for a car once stays.
+  - Outside the detector's range (`detections_3d.RANGE_MIN` / `RANGE_MAX`) its
+    silence says nothing, and neither does a frame it didn't run on. A track
+    with fewer than those 7 instants isn't judged.
+  - `track_confirmation.parquet` names these tracks `unseen_vehicle`, with the
+    instants each was within range (`n_unseen_in_range`).
+  - Measured in `docs/tracking_measurements.md`, "False vehicles".
 
 lidar_preprocessing's `motion_clusters.parquet` `track_hint_id` is chunk-local
 and geometry-only; tracking doesn't use it. Step F's evidence reaches a track

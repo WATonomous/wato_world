@@ -578,3 +578,48 @@ def test_beams_that_move_the_bottom_leave_the_path_smooth():
     sighted = _height(trk, truth)
     step = [np.abs(np.diff(s.state[:, 3])).mean() for s in (blind, sighted)]
     assert step[1] < 1.2 * step[0]
+
+
+def _seen_short(cut, ahead):
+    """A car 15 m in front, its returns stopping `cut` m inside the end that
+    faces the sensor and reaching the other along its side; ahead: the sensor
+    behind it, else in front."""
+    trk, truth = _car(speed=9.0, det_sigma=0.03)
+    way = 1.0 if ahead else -1.0
+    across, along = np.linspace(-0.95, 0.95, 20), np.linspace(cut - 2.25, 2.25, 20)
+    near = np.column_stack([np.full(20, way * (cut - 2.25)), across])
+    side = np.column_stack([way * along, np.full(20, -0.95)])
+    hulls = [_at_once(np.vstack([near, side]) + [x, 6]) for x in truth[:, 0]]
+    trk = replace(
+        trk,
+        ego=truth[:, :2] - [way * 15.0, 3.0],
+        hulls=hulls,
+        n_returns=np.full(40, 100.0),
+    )
+    return trk, truth, np.tile([-way, 0.0], (40, 1))
+
+
+@pytest.mark.parametrize("ahead", [True, False])
+def test_a_car_behind_a_nearer_one_is_as_long_as_the_detector_has_it(ahead):
+    trk, truth, near = _seen_short(0.7, ahead)
+    open_ = _solve(trk, truth)
+    assert open_.size[0] < 4.25  # in the open the returns say where it ends
+    hidden = _solve(replace(trk, hidden=near), truth)
+    assert hidden.size[0] == pytest.approx(4.5, abs=0.1)
+    # The state's heading may be turned round: the end is the same one.
+    turned = _solve(replace(trk, hidden=near), truth + [0, 0, np.pi, 0])
+    assert turned.size[0] == pytest.approx(4.5, abs=0.1)
+
+
+def test_a_hidden_end_reaches_at_least_as_far_as_its_returns():
+    trk, truth, near = _seen_short(-0.6, True)  # past the detector's box
+    held = _solve(replace(trk, hidden=near), truth)
+    assert held.size[0] > 4.6
+
+
+def test_a_hidden_end_is_in_no_noise():
+    trk, truth, near = _seen_short(1.5, True)
+    whole = noise.disagreements(trk, truth[:, :3], SIZE)
+    cut = noise.disagreements(replace(trk, hidden=near), truth[:, :3], SIZE)
+    assert [len(t) for t, _, _ in whole["seen"]] == [40, 40]  # its end and a side
+    assert [len(t) for t, _, _ in cut["seen"]] == [40]
