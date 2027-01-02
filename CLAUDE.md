@@ -51,8 +51,10 @@ Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
-single pose, from the detector's boxes, the returns, the masks' outlines and
-the ground, with noise measured from how they disagree; then SLF's box shape and heading fit per
+single place and heading with a bottom per frame, from the detector's boxes,
+the returns, the beams over its roof, the masks' outlines and the ground, with
+noise measured once from how they disagree (`measure-noise`; `estimate.noise`
+names the file); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
@@ -141,7 +143,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles, measure-noise
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -191,6 +193,9 @@ doesn't load; the trim-bag end-to-end test skips).
   When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
   every component. nuScenes' points are already at their sweep's stamp
   (`points_at_stamp`), so that profile places them all by the stamp's pose.
+  A track's row carries its sweep's stamp, but its box, refined or not, is where
+  the laser saw the object, up to a sweep earlier; label_refinement's estimate
+  times its frames by that.
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be
@@ -398,7 +403,10 @@ doesn't load; the trim-bag end-to-end test skips).
   help). The car's node passes every scanner through, so the two differ only
   on VLP-32C recordings, not on the VLS-128 the car carries now.
   A new scanner, or another unit of the same model, needs its curve measured
-  first (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry
+  first (`docs/detection_3d_measurements.md`, "LiDAR brightness") and
+  label_refinement's noise checked on it (`./watod run label_refinement
+  measure-noise`; `noise.wato.yaml` is the VLP-32C's, checked on the VLS-128).
+  Rig geometry
   does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,

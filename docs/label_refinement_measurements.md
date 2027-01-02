@@ -630,87 +630,17 @@ trained on both scenes.
   cars 29.4 → 23.1 at 0.5 and 18.1 → 0.0 at 0.7. A track without a detector
   box therefore keeps today's steps.
 
-### Noise
+### Noise and a third source
 
-A hand-set noise did better, and isn't shipped. The prototype gave both
-sources about 0.3 m on every face and scored +5 to +7 at IoU 0.5 and +6 at 0.7
-on the same chunk. Its gain came from two errors cancelling: on WATO the
-detector's boxes are about 0.3 m too long and the returns stop short by about
-as much, so weighing them equally lands near the middle. Nothing in the data
-says that weighting is right.
-
-What was tried to measure the noise instead, all without labels:
-
-| noise from | IoU ≥ 0.5 | IoU ≥ 0.7 |
-|---|---|---|
-| today's steps, on the same tracks | 70.8 | 40.2 |
-| expectation-maximization on every scale | 71.6 | 31 |
-| disagreement, weights divided by the errors' correlation time | 37.6 | |
-| disagreement split evenly, errors correlated in time | 70.5 | 33.5 |
-| the same, returns only a bound on unseen faces | 71.2 | 21.3 |
-| **the same, returns' error on unseen faces by their number (shipped)** | 73.8 | 34.5 |
-
-Expectation-maximization puts all its trust in whichever source agrees best
-with itself. The shipped one was chosen for its reasoning before it was
-scored, but it is the last of five, so its own gain is a little flattered.
-
-**Sensitivity.** Halving or doubling any one scale, or every correlation time,
-moves IoU 0.5 within 70.5-75.5 and 0.7 within 30.9-37.0 (74.3 and 35.2 as
-measured). Neither end reaches today's 40.2 at 0.7: no value of the noise is
-the missing piece.
-
-**What was missing** is a third source. The detector and the returns disagree
-about the far side of a car, and their difference can't say which is biased.
-On nuScenes 1100 the back of one car, seen for 389 frames with 638 returns a
-frame, spans 1.7 m of length where the detector says 4.7. An even split blames
-the detector for half of that.
-
-### Outlines: the returns are wrong, not the detector
-
-`outlines.py` adds where each mask starts and ends across the image. Chunk
-0005, step-free poses, images whose mask shows both edges and which have a
-detector box and returns: 1,522 of 37 cars. Beyond the outline, per face, by a
-robust fit with 95% intervals over cars:
-
-| | length, each end | width, each side |
-|---|---|---|
-| detector | +0.01 m [−0.05, +0.09] | −0.01 m [−0.05, +0.02] |
-| returns | −0.23 m [−0.32, −0.16] | −0.07 m [−0.11, −0.02] |
-| returns, under 30 of them | −0.45 m [−0.60, −0.35] | −0.13 m [−0.17, −0.07] |
-
-- **The detector's boxes are not too long.** They stick out of the outline by
-  0.24 m head-on and 0.25 m side-on but by 0.64 m from a corner: the car's
-  corners are round and the box's aren't. A corner radius explains it, 0.84 m
-  here and 0.75 m on nuScenes 1100, measured separately.
-- **Of what the two disagree by, the detector's part is 5-10 %**, not half, by
-  the three-cornered hat (`noise.shares`). On the shipped even split it was
-  given 50 %.
-
-Scored on chunk 0005 as above, cars, step-free poses, SLF off:
-
-| | today's steps | estimate, even split | estimate, outlines |
-|---|---|---|---|
-| IoU ≥ 0.5 | 73.6 % | 76.8 % | 77.1 %, +3.5 [−0.2, +8.0] |
-| IoU ≥ 0.7 | 40.6 % | 34.3 % | 33.9 %, −6.7 [−14.4, +1.8] |
-| median width error, all classes | 0.168 m | 0.201 m | 0.141 m |
-| 2D IoU against SAM 3's boxes | 0.704 | 0.715 | 0.713 |
-| nuScenes 0061, 0.5 / 0.7 | 43.4 / 11.5 | 44.4 / 6.5 | 44.4 / 6.5 (171 outlines, too few to use) |
-| nuScenes 1100, 0.5 / 0.7 | 19.2 / 3.0 | 18.8 / 4.7 | 17.9 / 4.7 |
-
-Better sizes, and still no better at 0.7, so the estimate stayed off then. It was
-0.22 m longer than the labels at the median and its centre 0.16 m further from
-the car, which is what a label drawn on returns that stop short looks like:
-
-- The largest losses are on labels of a size few cars have: one 3.65 m long
-  (detector 4.40 m), one 1.52 m wide (1.8 m).
-- Against the outlines, the labels' own widths are off by 0.16 m at the median,
-  today's steps' by 0.14 m and the estimate's by 0.06 m; but the estimate was
-  fit to them, so that is a hint and not a score.
-- Most of what either misses at 0.7 is height, not length: with the labels' heights,
-  today's steps score 65 % and the estimate 69 %. The masks put the estimate's
-  heights (0.06 m past the mask) nearer than the labels' (0.12 m).
-
-These labels can't decide 0.7. Labels drawn from nothing can.
+The detector and the returns disagree about the far side of a car, and their
+difference can't say which is wrong. Expectation-maximization on every scale trusts
+whichever agrees best with itself. Weighing both equally on every face scored
+better on chunk 0005 only because the detector's boxes are too long by about as
+much as the returns stop short. So `outlines.py` adds where each mask starts and
+ends across the image, and the three-cornered hat (`noise.shares`) says whose a
+disagreement is: 5-10 % the detector's, by 1,522 images of 37 cars. A box's corners
+stick out of an outline that a car's round ones don't reach, which the comparison
+allows for.
 
 ### Slow and parked cars (2026-12-23)
 
@@ -781,8 +711,8 @@ steps −0.09 m) and the extra length goes to the far end (+0.18 m, was
 +0.02 m). Without any label, returns stick out more than 0.15 m past the
 visible end in 37 % of frames, against 47 % before.
 
-**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab, is 5.39 m
-long and its label is right (5.37 m). Its box got worse, 5.00 → 4.79 m, and it
+**One loss is real: a pickup.** 0005-5, a Toyota Tacoma double cab with the long
+bed, is 5.73 m long and its label 5.37 m. Its box got worse, 5.00 → 4.79 m, and it
 fell from 47 % to 3 % at IoU 0.7: 141 of the net 528 boxes lost there. The
 detector finds it both as a car (4.99 m, median score 0.36) and as a truck
 (5.37 m, score up to 0.65). The estimate reads the car box because the track is
@@ -813,6 +743,257 @@ three cars labelled in 38 frames each.
 Tried and kept: counting a frame's own bottom only where ground was measured
 under it. Without that rule 0005-53 stood on a cell from elsewhere, 0.5 m low,
 and fell to 12 %; no other group moved.
+
+### Wheels don't go sideways, at the rear axle (2026-12-24)
+
+The rule held at the box's middle, which swings out ahead of the heading in a
+turn, so boxes were turned into it. It now holds at the rear axle, 0.284 of the
+length behind the middle: the median of 1,258 vehicles of model years 2020-2022
+in Transport Canada's Canadian Vehicle Specifications (5 to 95 %: 0.263 to
+0.320). Those are cars, vans and pickups; trucks and buses get the same.
+
+The path's direction less the heading, against length x turn rate / speed, has
+slope 0 where the rule holds at the middle and 0.28 at the rear axle. July 7
+drive, equal noise values, only the rule changed (95 % intervals over cars):
+
+| | middle | rear axle |
+|---|---|---|
+| our boxes, chunk 0005 | 0.02 [0.01, 0.04] | 0.27 [0.21, 0.30] |
+| the detector's heading less ours, chunk 0005 | -0.24 [-0.29, -0.19] | 0.03 [-0.02, 0.07] |
+| our boxes, 227 cars of eight other chunks | 0.02 [0.01, 0.03] | 0.30 [0.29, 0.31] |
+
+Against 0005's hand labels as drawn, boxes over 0.7 overlap:
+
+| boxes | middle | rear axle | change |
+|---|---|---|---|
+| tight turns (middle's course 3° or more off), 470 | 15.7 % | 25.5 % | +9.8 [1.0, 21.8] |
+| turns (1° or more), 1,772 | 34.9 % | 38.0 % | +3.1 [0.0, 7.3] |
+| no turn, 4,032 | 26.0 % | 25.7 % | -0.3 [-1.2, 0.5] |
+| all, 5,804 | 28.7 % | 29.5 % | +0.8 [-0.6, 2.5] |
+
+Clear in tight turns, within the noise over all cars, no clear loss anywhere.
+
+Tracks can't say how much the axle itself slips: less always fits them better.
+0.05 m/s is given. Against 0.02 and 0.1 m/s the 141 turning cars of the eight
+chunks move by 2 mm or less in the median; 0.2 m/s moves them 3 to 5 mm.
+
+### Every measurement at its own time (2026-12-24)
+
+A frame's boxes were taken for the car's at the sweep's stamp. The laser passes
+it up to a sweep (50 ms) earlier, by a share that changes along the track as the
+sweeps start 3.2° further round each time. Where the start passes the car the
+lag jumps by a whole sweep: a car at 15 m/s jumped by 0.76 m. A frame's time is
+now when the laser passed the car, and each return and outline keeps its own.
+
+July 7 drive, the same noise values for every row. How far the box's end lies
+from the end of the returns, cars over 10 m/s, median / 90 % (m), 71 tracks:
+
+| | within 3 frames of a jump | 3 to 12 frames |
+|---|---|---|
+| everything at the stamp | 0.306 / 0.841 | 0.097 / 0.295 |
+| seam returns dated right, still at the stamp | 0.275 / 0.497 | |
+| own times, seam returns as they were | 0.100 / 0.776 | |
+| both | 0.051 / 0.147 | 0.050 / 0.142 |
+
+The likelihood of the measurements agrees: -2 log L falls by 4,487, and is
+lowest at the times themselves (scaled by 0.8 / 0.9 / 1 / 1.1 / 1.2: -4,359 /
+-4,473 / -4,487 / -4,398 / -4,099). A constant 25 ms gains 906. One time per
+frame, without each return its own, leaves the 90 % at a jump at 0.494 m. The
+mean time of a car's own returns places it better than the azimuth of the box's
+middle where the two differ (0.156 against 0.267 m from the detector's box).
+
+The cameras, which don't share the laser's clock, see the same. How far the
+returns lie from the outlines along the motion, as a share of speed x lag, 214
+tracks of eight chunks (95 % intervals over tracks):
+
+| | at the stamp | own times |
+|---|---|---|
+| returns | 0.86 [0.80, 0.91] | -0.08 [-0.14, -0.04] |
+| detector's boxes | 0.81 [0.75, 0.89] | -0.17 [-0.23, -0.09] |
+
+The images' own time after the stamp, corrected all along, has the same small
+share left (-0.10 +- 0.07 and -0.11 +- 0.09): it isn't the laser's time that is
+off. What it is, is not known; at 10 m/s across the view it is 4 to 9 cm between
+the two ends of a sweep.
+
+A parked car is one pose, so no measurement of it is moved to another time: a speed
+nothing held at zero moved its outlines between the stamp and the image and could
+take up a camera's angle error.
+
+### The roof from the beams (2026-12-26)
+
+The highest return lies below a roof by however far apart the beams are, and the
+detector's box is 6 cm too tall near by and 1 cm more every 13 m. Vehicles came
+out 10 cm too high in the middle. The beams that pass just over a vehicle and
+those that come back from it bracket its roof instead (`roof.py`), and the
+detector's top and bottom count less how far they sit from the roofs and the
+ground, a straight line in range each.
+
+Against published heights see "Shape and noise come from outside".
+
+**On road nobody measured vehicles still stand too high.** A top held in place
+moves the bottom instead where no ground says where that is. Four cars showed it
+with the roof alone, 18 cm too high at the bottom in the middle. The detector's
+bottom is itself 13 to 25 cm too high on them; the line, which is what it is
+off by on the bag's cars over measured ground, takes 8 cm of that away and
+leaves 11 cm. We had asked for 9 cm or less, and it fails that. Looked at only
+after that run: the nearest road the laser measured is 8 to 18 m from those four
+cars, so nothing the pipeline has says where theirs is. Nothing changes for them
+by a rule of its own.
+
+The bottom moves 2.5 mm more from frame to frame beyond 35 m.
+
+The chance that a beam comes back from below the roof is set, 0.9, as is that
+from above it, 0.002. The first between 0.7 and 0.97 moves the median height
+from -1.0 to -2.5 cm; the second between 0.0005 and 0.01 by under a millimetre.
+
+### A parked vehicle's bottom follows the world (2026-12-31)
+
+A parked track had one bottom for all its frames. Where the poses sink, the
+world a parked car stands in moves: on a VLS-128 recording with camera poses it
+sank 0.9 to 1.45 m in 10 s beside two parked cars. Beams that pass over a car
+late then lie below the roof it showed early, and the estimate made the car
+flat. Each frame now has its own bottom, tied to the next by a random walk
+(`sink`); place, heading and size stay one.
+
+Things that stand still drift 0.2 to 4.1 cm per root second nearer than 20 m on
+the July clips and 0.8 to 4.2 cm on the November ones, up to 7.4 cm beyond 30 m.
+The walk gets 4 cm (`estimate.SINK`). With the 10 cm of a moving vehicle's climb
+term, which is for hills, parked cars moved up and down where the world didn't.
+
+Parked cars, one bottom, a bottom per frame at 10 cm, and at 4 cm:
+
+| | July, 64 cars | November, 50 cars |
+|---|---|---|
+| roof against the edge between hits and passes, mean size | 8.2, 5.9, **6.3 cm** | 7.8, 1.9, **1.9 cm** |
+| 4 cm against one bottom, per track | -1.3 [-1.8, -0.8] | -4.8 [-7.5, -2.6] |
+| 4 cm against 10 cm, per track | +0.4 [-0.1, +1.2] | +0.1 [-0.0, +0.1] |
+| bottom from frame to frame, mean | 0, 0.92, **0.27 cm** | 0, 0.82, **0.48 cm** |
+| bottom over the time a car is seen, median | 0, 14, **5 cm** | 0, 17, **11 cm** |
+| the same, 90 % | 0, 28, **17 cm** | 0, 69, **63 cm** |
+| cars under 1.20 m | 2, 2, **2** | 2, 1, **1** |
+
+The two cars beside which the world sank go from 0.82 to 1.52 m and from 1.27 to
+1.51 m. The one still under 1.20 m comes out at 1.10 m; its own sweeps show 1.15
+to 1.3 m from the lowest returns around it to the edge of its roof. Moving
+vehicles' errors against road and roof don't change. On July 5 of 279 vehicles change
+height by over 5 cm.
+
+### A beam counts by the top of its light (2026-12-31)
+
+The farther a car, the lower its roof came out. On ten July clips the height at
+which half the beams pass over 80 cars seen from the end, against the same roofs
+from under 25 m, is 3.0 cm too low at 25-35 m, 3.5 at 35-45 m and 4.5 beyond. A
+roof is grazed and sends back little: a beam that is partly over it already
+comes back from behind. Its height is now the top of its light, a quarter of the
+beam's width (the value `blur` already uses) above its middle. Nothing is fitted.
+
+| | before | after |
+|---|---|---|
+| July, whole recording: mean height error of the 28 cars of known height | -2.5 cm | -0.3 cm |
+| the same without sign | 4.2 cm | 3.6 cm |
+| July: refined cars under 1.35 m | 14 | 10 |
+| November, 145 cars: middle height | 1.60 m | 1.62 m |
+| November: cars under 1.30 m | 3 | 2 |
+
+The July rows are without the parked vehicles' own bottoms, the November ones
+with them. Lengths and widths don't change. Each November car gets 1.7 cm taller
+in the middle, 1.2 nearer than 20 m and 2.1 beyond 50. Seen from the side, roofs
+beyond 35 m sink more, 12 to 20 cm, on too few cars to act on.
+
+### Shape and noise come from outside (2026-12-31)
+
+The estimate used to measure its noise, and the radius of a car's corners, on the
+tracks of the run it was in. A car's box then depended on which others were
+processed with it: each clip alone against the whole recording moved the middle
+vehicle by 7 cm. Now
+
+- a vehicle's shape is set: corners round by 0.655 m [0.599, 0.729] and 5.4 cm
+  [2.5, 10.4] of bowed bumper, from one fit of 1,331 outlines of 26 cars of
+  published size placed by the laser;
+- what the detector's boxes are too long and too wide by is taken off first, as
+  a constant: 17.4 cm and 15.7 cm, by how far they stick out of the July
+  outlines, less that shape;
+- the noise is read from a file, measured once (`measure-noise`).
+
+116 cars of the July recording (118 tracks, 105 cars for the height) whose model,
+and so size, a person could name, clearly visible ones by choice. Error is the
+mean of |median box size - published size|, cm, with 98.3 % intervals over cars:
+
+| | before | noise of the run | noise from the file | file less run |
+|---|---|---|---|---|
+| length | 10.2 [8.1, 12.8] | 10.8 [9.1, 12.5] | **6.0 [4.7, 7.7]** | -4.8 [-6.2, -3.3] |
+| width | 5.7 [4.7, 6.8] | 5.8 [4.9, 6.8] | **3.3 [2.8, 3.7]** | -2.5 [-3.4, -1.7] |
+| height | 6.4 [5.2, 7.7] | 4.2 [3.5, 5.1] | **4.3 [3.5, 5.1]** | |
+| mean length, less published | -6.4 | -8.8 | **-1.7** | |
+| mean width | +5.3 | +5.4 | **+1.2** | |
+| mean height | +3.1 | -0.2 | **-0.2** | |
+| over 20 cm off in length, of 118 | 12 | 16 | **4** | |
+
+"Before" is the code before the rear axle, each measurement's own time and the roof
+from the beams; the two after it have those and a parked vehicle's own bottoms.
+Against it the height is better by 2.1 cm [0.8, 3.4].
+
+- **The detector's excess is one constant for both scanners.** Asked of
+  November's outlines it came out as 44 cm in length, but the detector's cars are
+  as long there as in July (4.80 and 4.83 m in the mean). Against cars of
+  published size placed by the estimate, 116 cars and 11,752 images, the outlines
+  are right within a centimetre up to 60 m. Over all cars they fall short of the
+  boxes by more the further away: 0 to 11 cm in July and 5 to 34 cm in November,
+  from under 12 to 90 m. Those are outlines of partly hidden cars, cut by what
+  stands in front.
+- **A clip alone gives the recording's boxes.** Of 190 vehicles that live in one
+  clip the length, width, height or middle of none changes by more than 0.1 cm.
+- **The values hang on the clips they come from.** Measured on every other clip
+  of the ten and on the rest, and each used on the whole recording (307
+  vehicles), the two runs differ by, in cm:
+
+  | | median | 90 % | largest |
+  |---|---|---|---|
+  | length | 1.2 | 9.1 | 74 |
+  | width | 0.6 | 2.3 | 15 |
+  | height | 0.9 | 2.2 | 20 |
+  | middle | 2.2 | 7.2 | 57 |
+
+  13 of them differ by over 20 cm in length. Neighbouring clips share a few
+  seconds, so the halves are not wholly independent.
+- **One file for both scanners.** Four VLS-128 clips can't give their own values.
+  Whose error a disagreement between detector and returns is, the outlines say;
+  there the detector's share of it on the far side is anywhere from 0 to 100 % when
+  the tracks are drawn again, on a seen face from 29 to 79 %. In July no share
+  spreads over more than 16 points. `measure-noise` stops where one spreads over
+  more than 50. So November runs on July's file. Against November's own values
+  with the far side's error split evenly, 161 vehicles, no labels:
+
+  | | before | noise of the run | own values | July's file |
+  |---|---|---|---|---|
+  | over 0.8 m shorter than the detector | 20 | 25 | 22 | **14** |
+  | of those with a detector box over 4.4 m, under 3.0 m | 3 | 5 | 4 | **1** |
+  | car length, mean, m (detector 4.82) | 4.40 | 4.36 | 4.41 | 4.47 |
+  | the same, median | 4.43 | 4.43 | 4.49 | 4.51 |
+  | near end past the outermost return, spread of cars, 30-100 returns, cm | 13.1 | 2.9 | 3.2 | **4.9** |
+  | the same, 100-300 returns | 10.3 | 2.2 | 2.8 | **5.4** |
+  | the same, over 300 | 6.4 | 1.7 | 2.9 | **6.7** |
+  | bottom against measured road, 67 moving, mean size, cm | 4.6 | 6.6 | 6.7 | 6.3 |
+  | the same, 5 parked | 3.3 | 6.9 | 6.9 | 7.1 |
+  | roofs over 10 cm under the highest hit | 5 | 1 | 1 | 1 |
+
+  Seven cars something hides now and then, length in m, before, July's file and the
+  detector: 3.69, 4.46, 4.87; 3.57, 4.55, 4.94; 4.35, 4.76, 5.18; 2.45, 4.10,
+  5.08; 2.80, 4.08, 4.85; 4.50, 3.29, 4.81; 4.37, 3.83, 4.75. The last two get
+  shorter. Bottoms are worse than before.
+
+  The spread misses the mark set beforehand, at most 0.5 cm more than with the own
+  values. The VLS-128's returns are off by 5 to 6 cm on a seen face and the
+  VLP-32C's by 9 to 11, so with July's values the box holds less tightly to them.
+  A vehicle half a metre to two metres short is the larger error.
+  A file of its own needs more VLS-128 recordings than these four clips. It would
+  gain the near ends of close cars (over 300 returns), which spread by 2.9 cm with
+  the own values and by 6.7 cm with July's.
+- **Partly hidden cars can come out short.** An outline or the returns that stop
+  at what stands in front are taken for the car's end. 12 of 244 vehicles are over
+  0.8 m shorter than the detector has them (13 before), and the cars of known
+  size, all clearly visible, don't show it.
 
 ## WATO
 
