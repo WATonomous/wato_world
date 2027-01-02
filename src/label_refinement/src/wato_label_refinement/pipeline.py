@@ -1121,7 +1121,7 @@ def run(
 
     out: list[RefinedBox] = []
     n_aggregate = n_linked = n_slf = 0
-    last: dict[str, RefinedBox] = {}
+    estimated_rows: dict[str, list[RefinedBox]] = {}
     for tid, fs in line.items():
         p, outcome = p3[tid], None
         if tid in fits:
@@ -1132,7 +1132,7 @@ def run(
         refined = rows(fs, summary_of[tid], p, outcome)
         at = {x.reference_timestamp_ns: x for x in refined}
         if p.source == ESTIMATE:  # where SLF set the size, a filled frame's isn't it
-            last[tid] = refined[-1]
+            estimated_rows[tid] = refined
         # A shared instant's second row (the other chunk's) gets the same box.
         for f in b.rows_of[tid]:
             x = at[f.reference_timestamp_ns]
@@ -1141,7 +1141,7 @@ def run(
                 if (x.chunk_id, x.sweep_id) == (f.chunk_id, f.sweep_id)
                 else replace(x, chunk_id=f.chunk_id, sweep_id=f.sweep_id, owned=f.owned)
             )
-    added = gaps.boxes(missed, last, out)
+    added = gaps.boxes(missed, estimated_rows, out)
     out += added
     for cid in made:
         made_from.begin(_COMPONENT, bag_id, cid)

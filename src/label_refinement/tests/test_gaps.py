@@ -33,14 +33,23 @@ def test_a_place_is_known_to_half_the_width(sd, ok):
 
 
 def test_a_hidden_vehicles_box_says_no_return_is_in_it():
-    (b,) = gaps.boxes([FILLED], {"a": _row()}, [_row()])
+    (b,) = gaps.boxes([FILLED], {"a": [_row()]}, [_row()])
     assert (b.chunk_id, b.sweep_id, b.reference_timestamp_ns) == ("0001", 7, 50)
     assert b.filled_points == 0 and b.owned and b.heading == 3.0
     assert (b.cls, b.size_source, b.confidence) == ("car", "estimate", 0.7)
 
 
+@pytest.mark.parametrize("front", [0.0, np.pi])
+def test_a_filled_box_faces_the_way_its_nearest_row_does(front):
+    """The finished rows may have been turned after the estimate placed the box."""
+    near = _row(stamp=40, heading=3.0 - front)
+    far = _row(stamp=90, heading=3.0 + np.pi - front)
+    (b,) = gaps.boxes([FILLED], {"a": [near, far]}, [])
+    assert b.heading_directed and b.heading == pytest.approx(3.0 - front)
+
+
 def test_a_heading_without_a_front_stays_without_one():
-    (b,) = gaps.boxes([FILLED], {"a": _row(heading_directed=False)}, [])
+    (b,) = gaps.boxes([FILLED], {"a": [_row(heading_directed=False)]}, [])
     assert b.heading == pytest.approx(3.0 - np.pi)
 
 
@@ -56,7 +65,7 @@ def test_a_heading_without_a_front_stays_without_one():
     ],
 )
 def test_no_box_goes_onto_another_vehicle(other, written):
-    assert bool(gaps.boxes([FILLED], {"a": _row()}, [_row(), other])) == written
+    assert bool(gaps.boxes([FILLED], {"a": [_row()]}, [_row(), other])) == written
 
 
 def test_a_track_slf_gave_its_size_gets_none():

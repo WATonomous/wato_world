@@ -219,11 +219,13 @@ def known(cov: np.ndarray, width: float) -> np.ndarray:
 
 def boxes(
     filled: Sequence[Filled],
-    last: Mapping[str, RefinedBox],
+    rows_of: Mapping[str, Sequence[RefinedBox]],
     finished: Sequence[RefinedBox],
 ) -> list[RefinedBox]:
     """The filled boxes as rows, less those on another vehicle's finished box.
-    last: any finished row of each track whose size is still its estimate's."""
+    rows_of: the finished rows, in time order, of each track whose size is still its
+    estimate's. They are turned after the estimate where a track's front is found
+    out otherwise, so a filled box takes the end its nearest row points to."""
     others = defaultdict(list)
     for r in finished:
         if r.owned and CLASS_GROUP.get(r.cls) == "vehicle":
@@ -231,13 +233,20 @@ def boxes(
             others[r.reference_timestamp_ns].append((r.track_id, box))
     out = []
     for f in filled:
-        if f.track_id not in last or any(
+        if f.track_id not in rows_of or any(
             _same_place(f.box, box)
             for tid, box in others[f.stamp_ns]
             if tid != f.track_id
         ):
             continue
-        row, b = last[f.track_id], f.box
+        b = f.box
+        row = min(
+            rows_of[f.track_id],
+            key=lambda r: abs(r.reference_timestamp_ns - f.stamp_ns),
+        )
+        heading = b.heading
+        if row.heading_directed and math.cos(heading - row.heading) < 0:
+            heading += -math.pi if heading > 0 else math.pi
         out.append(
             replace(
                 row,
@@ -248,9 +257,7 @@ def boxes(
                 cy=b.cy,
                 cz=b.cz,
                 heading=(
-                    b.heading
-                    if row.heading_directed
-                    else wrap_heading_half_pi(b.heading)
+                    heading if row.heading_directed else wrap_heading_half_pi(heading)
                 ),
                 owned=True,
                 filled_points=f.n_points,
