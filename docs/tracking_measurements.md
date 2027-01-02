@@ -6,124 +6,83 @@ nuScenes ground truth (`gt_boxes.parquet`, imported from the converted bags):
 scene-0061 (ego driving; 42 objects with a motion state) and scene-1100 (ego
 stationary; 25), each one chunk, proposals from `proposal_generation.yaml`.
 Matching is within 2 m at the annotated instants (37 and 38 of them, 2 Hz).
-WATO is scored by the instance-split proxy. Its only ground truth, the
+WATO is scored by the instance-split proxy. Sections dated before 2027 were
+measured with SimpleTrack's GIoU gate or Chen's in place of half a thing; the
+parts they are about haven't changed. WATO's only ground truth, the
 annotator's labels for July 7 chunk 0005 (555 instants, 6,021 boxes in
-`gt_boxes`, 2026-12-03), scores the class gate, gap filling and whole-track
-existence below ("Class gate", "Whole-track existence").
+`gt_boxes`, 2026-12-03), scores the tracker's rule, gap filling and
+whole-track existence below.
+
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
 
 Paths under `data/artifacts/eval_runs/` name local, gitignored run
 directories that no longer exist; the text records what their scripts and
 tables showed.
 
-## Association, duplicates and re-linking
+## Half a thing (2027-01-01)
 
-The methods and their sources: `docs/research/tracking_improvements.md`.
-Scored with TrackEval's association metrics (`eval_tracks.py` "association",
-matched within 2 m): AssRe falls when one object is split over several
-tracks, AssPr when one track covers several objects; IDSW counts an object
-changing track. On WATO: tracks kept, and the lifted instances' mean tracks
-each (SAM2's identity as weak ground truth; it misses splits where the new box
-carries a new instance, and by construction favours the instance bonus).
-Every change alone on the previous defaults (Chen's gates, 2 s coast), then
-stacked:
+The tracker's rule (README, "How a track is made") against a tracker that took
+the cheapest pair under SimpleTrack's GIoU gate, never ended a track and filled
+gaps afterwards from every detector box. Same proposals. Four nuScenes scenes
+(0061, 0553, 1077, 1100; the detector was trained on all but 0553), labels
+matched within 2 m; HOTA is the mean over the scenes with labels of the kind.
+"Goes to another object" counts tracks' steps from one labelled object to
+another (one to one, within 2 m, people 0.5 m). The labelled clip is July 7
+chunk 0005, cars. Written boxes are owned rows, whole recordings.
 
-| | 0061 AssRe / AssPr | IDF1 | IDSW | tracks per object | 1100 AssRe / AssPr | IDF1 | IDSW | WATO tracks | per instance |
-|---|---|---|---|---|---|---|---|---|---|
-| previous defaults | 0.42 / 0.96 | 0.36 | 33 | 1.79 | 0.69 / 0.98 | 0.61 | 15 | 2,757 | 2.39 |
-| circle NMS, every CenterPoint head | 0.42 / 0.96 | 0.36 | 28 | 1.69 | 0.68 / 0.97 | 0.62 | 13 | 2,584 | 2.36 |
-| GIoU cost | 0.48 / 0.93 | 0.40 | 22 | 1.50 | 0.74 / 0.98 | 0.64 | 10 | 2,039 | 2.24 |
-| never terminate | 0.42 / 0.96 | 0.36 | 33 | 1.79 | 0.70 / 0.98 | 0.62 | 14 | 2,732 | 2.42 |
-| STWO re-linking | 0.46 / 0.93 | 0.39 | 26 | 1.57 | 0.74 / 0.98 | 0.64 | 11 | 2,372 | 2.31 |
-| GIoU + never terminate | 0.48 / 0.93 | 0.40 | 22 | 1.50 | 0.78 / 0.98 | 0.66 | 9 | 1,982 | 2.26 |
-| + circle NMS, vehicle heads | 0.48 / 0.92 | 0.40 | 18 | 1.48 | 0.77 / 0.97 | 0.66 | 9 | 1,815 | 2.21 |
-| **+ STWO (shipped)** | 0.49 / 0.93 | 0.41 | 17 | 1.43 | 0.77 / 0.97 | 0.66 | 9 | 1,746 | 2.21 |
+| | | before | after | what gets worse |
+|---|---|---:|---:|---|
+| nuScenes, vehicles | labels found | 48.6 % | 71.4 % | |
+| | HOTA | 0.518 | 0.728 | |
+| | false boxes | 129 | 121 | |
+| | goes to another object | 11 | 1 | |
+| | ID switches per 100 found | 1.8 | 0.2 | |
+| nuScenes, people | labels found | 48.8 % | 78.8 % | |
+| | HOTA | 0.639 | 0.797 | |
+| | false boxes | 47 | 40 | 4 in scene 1077, which had none |
+| | goes to another object | 18 | 4 | |
+| | ID switches per 100 found | 4.3 | 2.4 | |
+| labelled clip | labels found | 90.7 % | 92.2 % | |
+| | ID switches | 5 | 0 | |
+| | boxes on no label | 1,238 | 1,715 | more: most of the new ones are on real vehicles nobody labelled (below) |
+| | HOTA | 0.798 | 0.784 | lower: real vehicles count as false |
+| July 7 | vehicle boxes | 56,143 | 59,497 | one car of 7 frames lost |
+| | people boxes | 5,132 | 5,524 | |
+| November 24 | vehicle boxes | 23,575 | 24,350 | three, perhaps four, cars of 11 to 21 frames lost |
+| | people boxes | 4,822 | 4,308 | about 200 boxes of 13 real people lost, mostly beyond 40 m |
 
-Shipped against previous: HOTA 0.34 → 0.37 and 0.60 → 0.63; false tracks
-46 → 35 and 19 → 11; frame recall unchanged (0.32, 0.60), precision
-0.72 → 0.74 and 0.81 → 0.82; parked / moving accuracy 0.78 → 0.80 and 0.88
-both. On WATO the median owned span is 1.5 s (0.7 s before), p90 8.2 s
-(3.6 s), and 16 tracks last over 30 s (9). Tracking the 11 WATO chunks takes
-80 s instead of 30 s, on CPU.
+What it costs:
 
-- **GIoU** (SimpleTrack's −0.5 for every class) is the largest single gain: a
-  one-sided sliver beside its track's whole box has IoU 0 but a GIoU that
-  still ranks it. It costs 0.03 AssPr on scene-0061 (tracks that now cover a
-  neighbour at times).
-- **Never terminating** does nothing alone: a coasting track's drifted
-  prediction still fails Chen's IoU and volume gates. With GIoU it raises
-  scene-1100's AssRe 0.74 → 0.78 (ego stationary: objects occluded and seen
-  again near where they were).
-- **Circle NMS.** CenterPoint's pedestrian head (0.42 m) costs scene-1100
-  frame recall 0.60 → 0.58: it removes real pedestrians walking side by side.
-  Its truck and bus heads cut scene-0061's switches (22 → 18). Shipped with
-  the car, truck and bus heads only, it suppresses 205 of 5,500 fused boxes on
-  scene-0061, 71 of 4,867 on scene-1100, and 5,504 of 90,800 (6%) on WATO,
-  without changing frame recall. The motorcycle / bicycle head is left out
-  untested (too few boxes).
-- **STWO** on the previous tracker recovers about half of GIoU's gain. On top
-  of GIoU and never terminating, few sequential splits are left for it: it
-  fuses 15 of 173 tracks on scene-0061, 5 of 79 on scene-1100, and 2-55 per
-  WATO chunk. Its metric (BEV IoU, 3D IoU or GIoU), class gate and
-  shared-instance admission change nothing measurable on the two scenes.
-- **The instance bonus** on the GIoU cost: 0 or 1 score the same on the
-  ground truth (AssRe 0.49 / 0.48, 0.74 / 0.75); kept at 1.0.
+- **Distant people without a detector box.** Of the 24 tracks of people that
+  only the earlier tracker has on November 24, 13 are real people, about 200
+  boxes, 10 of them beyond 40 m. The detector has no box on any of them.
+  Twelve have boxes at other moments; the thirteenth, a worker in a lift's
+  bucket, is gone. The other 11 are false: an advertising bench (297 boxes), a
+  lift truck (86), a bus shelter and posts.
+- **New false boxes.** Looked at in the images, one box per track that only the
+  rule gives: July 7, 58 of 60 are real (false: a bus shelter as a truck, a
+  person at an advertising bench as a motorcycle); November 24, 20 of 24
+  vehicles and 8 of 9 people (false: a skip, two bus shelters, a house, a person
+  as a car).
+- **Cars of strips alone.** None of the lost cars has a detector box of 0.3 or
+  more, and their strips jump further than half a car, so the pieces are too
+  short for `confirmation`.
+- **Right gaps.** 3 of 9 long gaps known to be one car's are no longer bridged;
+  so are 11 of 13 known to join two cars.
+- **The two-wheelers' noise** while moving comes from one cyclist, in scene 1100.
 
-### What is left
-
-For each ground-truth object in several tracks, its tracks in time order:
-pairs alive at once (concurrent) or one after the other (sequential, by the
-gap between them).
-
-| | 0061 split objects | concurrent | sequential (≤ 1 s / 1-2 s / > 2 s) | 1100 split objects | concurrent | sequential |
-|---|---|---|---|---|---|---|
-| previous defaults | 23 / 42 | 12 | 21 (10 / 5 / 6) | 11 / 25 | 8 | 8 (5 / 0 / 3) |
-| GIoU + never terminate + NMS | 13 / 42 | 14 | 6 (2 / 0 / 4) | 11 / 25 | 14 | 1 |
-| shipped | 13 / 42 | 13 | 5 (1 / 0 / 4) | 11 / 25 | 15 | 0 |
-
-Sequential splits are gone but for gaps over 2 s, beyond STWO's two 1 s
-horizons. The concurrent pairs are long-lived (the shorter track 52 frames at
-the median on scene-0061, 71 on scene-1100), 2.2-2.6 m apart at the median
-with IoU 0, mostly pedestrians and motorcycles: largely neighbours in a
-group, which the eval's 2 m match (all fused scores tie) assigns to one
-object at some instants and the other at others. Only the closest tenth
-(≤ 0.5 m apart) look like one object's duplicate tracks.
-
-## Chen's gates (cost `chen`)
-
-Measured with a 2 s coast, before GIoU became the default. Step F still uses
-these gates.
-
-A track is *true* when most of its matched instants hit one object, *false*
-when most hit nothing. Purity is the share of a track's matches on its main
-object; "switched" counts tracks under 0.9.
-
-| scene-0061 | frame R / P | true / false tracks | tracks per object (in one) | switched |
-|---|---|---|---|---|
-| Chen's gates (IoU ≥ 0.05, volume ratio ≥ 0.3) | 0.30 / 0.74 | 91 / 58 | 2.59 (0.33) | 0.02 |
-| no volume gate | 0.31 / 0.72 | 70 / 54 | 2.32 (0.37) | 0.15 |
-| no shape gates | 0.32 / 0.71 | 47 / 45 | 1.50 (0.69) | 0.09 |
-| **shared lifted instance opens the shape gates** | 0.32 / 0.72 | 61 / 46 | 1.79 (0.45) | 0.06 |
-| same, instance bonus 3 | 0.32 / 0.72 | 64 / 46 | 1.83 (0.45) | 0.04 |
-
-| scene-1100 | frame R / P | true / false | tracks per object (in one) | switched |
-|---|---|---|---|---|
-| Chen's gates | 0.58 / 0.74 | 56 / 28 | 2.64 (0.32) | 0.03 |
-| no shape gates | 0.60 / 0.73 | 32 / 21 | 1.58 (0.62) | 0.11 |
-| **shared instance opens the shape gates** | 0.60 / 0.73 | 38 / 21 | 1.68 (0.52) | 0.00 |
-| same, instance bonus 3 | 0.60 / 0.73 | 41 / 21 | 1.80 (0.44) | 0.00 |
-
-Chen's IoU and volume gates split tracks of one-sided and thin boxes (a 0.3 m
-shift between two pedestrian slivers is IoU 0); dropping them halves the
-fragmentation but lets tracks jump between neighbours. Letting SAM2's identity
-(a shared lifted instance) open them keeps most of the gain without the jumps.
-"True / false" counts shrink as fragments merge; compare false counts.
+The labelled clip's labels hold only vehicles that drive, so its HOTA counts
+real parked vehicles as false. 571 of the boxes on no label are new (one to one,
+2 m), 405 of them on parked vehicles. 16 tracks hold 536 of them. Looked at in
+the images, 14 of the 16 stand on a real vehicle nobody labelled (parked cars
+behind a hedge, a car hidden behind a pickup, a bus), two can't be told, and
+none is clearly false.
 
 ## Motion state
 
 Per object, its dominant track's state against the ground truth's (3DAL's
-rule over the object's life: parked iff < 1 m net and never > 1 m/s), with the
-shared-instance association above (Chen's gates; with the shipped
-association, 33 / 41 and 22 / 25). Objects whose track has < 7 frames are
+rule over the object's life: parked iff < 1 m net and never > 1 m/s). Objects whose track has < 7 frames are
 "unknown" under every rule and left out (1 of 67).
 
 | Rule (moving iff …) | scene-0061 | scene-1100 | both |
@@ -153,7 +112,7 @@ and their velocity headings set label_refinement's heading wrong
 (`docs/label_refinement_measurements.md`). The drift stays on the object, so
 Chen et al.'s test (§III-D, Step F's: net displacement > the largest box side
 the track showed) is what the boxes support. Same proposals, tracking at HEAD
-against the change, shipped association and confirmation:
+against the change:
 
 | | scene-0061 | scene-1100 | both | vehicles |
 |---|---|---|---|---|
@@ -188,21 +147,74 @@ against the change, shipped association and confirmation:
   forth); July 7's mostly 2 s tracks drifting ~2 m, as a parked car passed at
   speed shows.
 
-## Defaults on all three bags
+### Shorter than its own size, by the detector's boxes (2026-12-31)
 
-| | scene-0061 | scene-1100 | WATO (11 chunks, linked) |
-|---|---|---|---|
-| tracks kept / short weak dropped | 98 / 60 | 52 / 22 | 1,746 / 1,187 |
-| moving / parked / unknown | 48 / 39 / 11 | 29 / 17 / 6 | 1,097 / 351 / 298 |
-| frame recall / precision | 0.32 / 0.74 | 0.60 / 0.82 | — |
-| fused proposals' recall / precision | 0.32 / 0.71 | 0.60 / 0.81 | — |
+A car that drives less than its own length in view is parked by the test above
+and gets one fixed box, metres off. Since the tracks carry the detector's boxes
+(`det_*`), which are the whole object, 3DAL's and MS3D's 1 m can be asked of
+those. It adds to the test above and needs 7 such boxes. Two conditions came
+from looking at where 1 m on the centres alone goes wrong, on these same
+recordings: front and rear must both go (scene-0061's `0000-26` stands while
+the guess of its length grows from 0.7 to 9 m and its centre moves 2.9 m), and
+the metre must remain without the largest step (scene-0553's `0000-8` stands
+and jumps 3.3 m to its neighbour). So only the November clips below are a test
+of them.
 
-63% of WATO's kept tracks read as moving (53% under the previous
-association, whose shorter tracks were more often "unknown"). Whether that is
-the traffic or one-sided far boxes drifting more than 1 m needs the WATO track
-tags. WATO also drops 174 tracks only the non-owning chunk saw. Its tracks are
-short: the owned span is 1.5 s at the median and 8.2 s at p90, linked or not,
-so on WATO fragmentation inside a chunk matters more than the seams.
+nuScenes, detector on, objects whose state is wrong (each object's dominant
+track, `eval_tracks.py`, all classes):
+
+| | 0061 | 0553 | 1077 | 1100 | all |
+|---|---:|---:|---:|---:|---:|
+| own size only | 8 of 51 | 0 of 19 | 3 of 51 | 5 of 28 | 16 |
+| or its detector boxes went 1 m | 7 of 51 | 0 of 19 | 2 of 51 | 4 of 28 | 13 |
+
+Right now: a car in 0061 and one in 1100, the bus in 1077. BEVFusion was
+trained on all of these scenes but 0553.
+
+July 7 (11 chunks, no ground truth; the finished box against the detector's in
+each frame): 14 vehicles with one fixed box drove, by their detector boxes and
+on the camera images. All 14 are called moving, none of the 55 that stand, and
+no track is lost or gained (412).
+
+| finished box against the detector's, median frame | own size only | or its detector boxes went 1 m |
+|---|---:|---:|
+| `0001-43` | 0.25 m | 0.10 m |
+| `0004-93` | 1.66 | 0.14 |
+| `0004-101` | 1.06 | 0.04 |
+| `0004-109` | 2.87 | 0.10 |
+| `0005-18` | 1.20 | 0.05 |
+| `0005-41` | 2.25 | 0.66 |
+| `0005-44` | 0.98 | 0.28 |
+| `0008-229` | 2.03 | 0.07 |
+| `0009-71` | 2.24 | 5.19 |
+| `0009-152` | 1.48 | 0.32 |
+| `0009-160` | 0.46 | 0.21 |
+| `0009-219` | 1.02 | 0.12 |
+| `0009-226` | 0.87 | 0.04 |
+| `0009-247` | 0.79 | 0.21 |
+
+`0004-101`, `0005-44` and `0009-152` were refined in a run of those three
+tracks alone. A pedestrian is also called moving; its boxes don't change. The
+other 397 tracks' boxes are the same to 1 cm.
+
+November (4 VLS-128 clips, 240 tracks, 196 of them vehicles, no ground truth):
+no state changes, and no track is lost or gained. So they show no harm, and
+nothing about cars it should find. Nine standing vehicles have detector
+centres that moved over 1 m (1.1-3.7 m); on the images all nine are parked or
+wait in a queue, and the two conditions keep them parked. Seven jump between
+two cars. The other two are close to the metre: `0005-9` at 0.98 m, over 62 s,
+and `0002-122` at 0.99 m.
+
+What it makes worse: `0009-71` holds two cars that pass one after the other.
+Its path follows the second, and over the frames of both it is 5.2 m (median)
+off, where the fixed box was 2.2 m off. `0005-41` stays 0.66 m from its
+detector boxes, which are 7 to 9 m long there with scores near 0.1; on the
+images the finished box fits the car better than they do.
+
+How many confirming instants a vehicle needs stays with the own-size test. Had
+it followed the new state (7 for a moving vehicle), six tracks would have gone,
+three on nuScenes and three on July 7, all cars that really drive and have 4 to
+6 confirming instants.
 
 ## Linking across chunks
 
@@ -231,8 +243,6 @@ no instant with any.
 
 ### Linking
 
-Measured with Chen's gates and a 2 s coast.
-
 A seam break here is a track whose owned frames end within 0.5 s before a seam
 and one whose owned frames start within 0.5 s after it, ≤ 1.5 m apart: one
 object, two ids (no ground truth needed).
@@ -252,12 +262,9 @@ chunk just before the seam, and one is a 2-frame fragment, under the
 30 s (none could before), and 401 parked vehicles are boxed from one cloud
 instead of 482 from half clouds (`docs/label_refinement_measurements.md`).
 
-On nuScenes (one chunk each) nothing changes: every number above the WATO
-column is the same before and after.
+On nuScenes (one chunk each) nothing changes.
 
 ### A seam against ground truth
-
-Measured with Chen's gates and a 2 s coast.
 
 scene-0061 ingested again as two chunks (`ingest.yaml` with `chunk_seconds:
 12`, `--bag-id NuScenes_v1_0_mini_scene_0061_2chunk`; shared span 8-14 s, seam
@@ -295,140 +302,6 @@ drops those fragments (`docs/proposal_generation_measurements.md`,
 "Fragments"): 8 duplicates left on scene-1100, 5 on scene-0061, mostly
 pedestrian boxes 0.5-1.3 m apart, which may also be two people walking
 together.
-
-## Appearance
-
-2026-11-12. Both nuScenes GT scenes and scene-0061 as two chunks, on the
-2026-11-07 `*_new` arms' masks and proposals (isolated roots, scripts and
-results: `data/artifacts/eval_runs/2026-11-12_appearance/`). Two small
-scenes, one of them at night (scene-1100): not WATO accuracy.
-
-### Which descriptor
-
-How well a descriptor tells one object's masklets (another camera, or a new
-masklet after SAM2 lost it) from those of same-class objects that come
-within 3 m of it. AUC over masklet pairs labelled through nuScenes GT (106
-same / 258 different pairs on scene-0061, 59 / 51 on scene-1100), 16 images
-per masklet, DINOv2 ViT-L/14 throughout
-(`descriptor_variants/`):
-
-| Descriptor | Compared by | scene-0061 | scene-1100 |
-|---|---|---|---|
-| CLS of the bbox crop, Resize(224) + CenterCrop(224) (before) | mean per masklet (before) | 0.65 | 0.66 |
-| same | closest pair | 0.73 | 0.78 |
-| CLS of the crop resized to a 224 square | mean per masklet | 0.72 | 0.71 |
-| same | closest pair | 0.83 | 0.89 |
-| patch tokens under the mask, 224 square (FFA; now) | mean per masklet | 0.80 | 0.70 |
-| same | closest pair (now) | 0.90 | 0.87 |
-| FFA at 336 (the papers' size) | closest pair | 0.90 | 0.89 |
-| CLS of the crop with the background zeroed, 336 | closest pair | 0.81 | 0.80 |
-
-- Keeping every image's descriptor and comparing by the closest pair is
-  worth more than any change of descriptor (+0.08 to +0.18).
-- The centre crop cost about 0.1: it cuts the ends off a wide or tall object.
-- FFA and the square crop's CLS are level over the two scenes (FFA's paper
-  finds the same split on its own data). FFA is kept because the mask picks
-  its tokens: two overlapping masks in one bounding box get different
-  descriptors, and the CLS of the crop cannot tell them apart.
-- 224 and 336 are level; 224 costs 2.25× fewer tokens.
-- Across cameras the descriptors are much weaker at night: against every
-  same-class object of the scene, cross-camera pairs score 0.96 on
-  scene-0061 and 0.70 on scene-1100, same-camera pairs 1.00 and 0.89.
-
-### The threshold
-
-θ_emb calibrated from the bag's own pairs (`appearance.calibrate`), against
-the same equal-error rule on GT-labelled pairs (16 images per masklet, class
-groups): 0.135 against 0.151 on scene-0061, 0.153 against 0.150 on
-scene-1100. The pipeline's own labels put the threshold where ground truth
-does. As tracking runs it (every image, up to 100 per masklet, same class
-only):
-
-| | scene-0061 | scene-1100 | scene-0061, two chunks |
-|---|---|---|---|
-| θ_emb | 0.116 | 0.126 | 0.114 |
-| same-object / different-object pairs | 80 / 1,003 | 29 / 251 | — |
-| pairs on the wrong side, each kind | 19% / 18% | 31% / 31% | — |
-
-At that threshold a fifth (scene-0061) to a third (scene-1100, night) of
-different objects sharing an image look alike, which is why appearance only
-counts inside the distance gate.
-
-### What it changes
-
-Current tracker (GIoU cost, never-terminating tracks, circle NMS, STWO),
-appearance off against on in each place:
-
-| scene-0061 | off | re-link (default when on) | association | both |
-|---|---|---|---|---|
-| IDSW | 25 | 25 | 26 | 25 |
-| IDF1 | 0.411 | 0.412 | 0.404 | 0.407 |
-| AssRe / AssPr | 0.481 / 0.925 | 0.483 / 0.920 | 0.469 / 0.917 | 0.470 / 0.915 |
-| tracks per object (in one) | 1.51 (0.65) | 1.51 (0.65) | 1.47 (0.65) | 1.44 (0.67) |
-| tracks switching objects | 0.086 | 0.105 | 0.089 | 0.091 |
-
-| scene-1100 | off | re-link | association | both |
-|---|---|---|---|---|
-| IDSW | 7 | 6 | 15 | 15 |
-| IDF1 | 0.667 | 0.675 | 0.667 | 0.667 |
-| AssRe / AssPr | 0.780 / 0.974 | 0.791 / 0.974 | 0.781 / 0.953 | 0.781 / 0.953 |
-| tracks per object (in one) | 1.42 (0.62) | 1.38 (0.65) | 1.58 (0.58) | 1.58 (0.58) |
-| tracks switching objects | 0.061 | 0.062 | 0.121 | 0.121 |
-
-| scene-0061, two chunks | off | re-link | association | both |
-|---|---|---|---|---|
-| IDSW | 25 | 24 | 24 | 23 |
-| IDF1 | 0.415 | 0.416 | 0.413 | 0.418 |
-| AssRe / AssPr | 0.485 / 0.924 | 0.485 / 0.924 | 0.491 / 0.919 | 0.492 / 0.915 |
-| seam crossings kept in one track | 11 / 13 | 11 / 13 | 11 / 13 | 11 / 13 |
-
-Frame recall and precision don't move (appearance changes identities, not
-boxes). In the re-link it is within noise of off; in the per-frame
-association it doubles scene-1100's switches, by handing a track a
-look-alike neighbour inside the 2 m gate. Hence off by default, and
-association off when on.
-
-### Why it changes so little
-
-Each ID switch of the appearance-off run, by whether the old and the new
-track ever exist at once, and what their masklets say (`switch_diag.py`):
-
-| | scene-0061 | scene-1100 |
-|---|---|---|
-| ID switches | 25 | 7 |
-| between two tracks alive at once | 19 | 7 |
-| … that share a masklet / look alike / look different | 6 / 6 / 7 | 2 / 5 / 0 |
-| one track after the other | 6 | 0 |
-| … that share a masklet / look alike / look different | 2 / 2 / 2 | — |
-
-Re-identification joins a track that ended to one that starts later. Three
-quarters of scene-0061's switches and all of scene-1100's are instead
-between two tracks running side by side on one object, which neither the
-association nor the re-link may fuse (their lives overlap). In 19 of those
-26 the two tracks share a masklet or look alike: the evidence that they are
-one object is there, but the step that would use it (fusing concurrent
-duplicate tracks) does not exist. The four sequential switches appearance
-or a shared masklet could join have gaps of 1.3-2.9 s and 1.6-3.4 m, outside
-the re-link's 1 s horizon or its 2 m gate.
-
-### With confirmation (2026-11-22)
-
-The re-link mode re-scored on the tracker with MS3D++ confirmation and
-lifted-instance verification on (the defaults since 2026-11-17), same
-proposals, isolated roots (`data/artifacts/eval_runs/2026-11-22_speedups/`):
-
-| | scene-0061 off | re-link | scene-1100 off | re-link |
-|---|---|---|---|---|
-| re-link fusions | 5 | 12 | 2 | 3 |
-| IDSW | 19 | 18 | 8 | 8 |
-| IDF1 | 0.432 | 0.433 | 0.667 | 0.666 |
-| AssRe / AssPr | 0.503 / 0.922 | 0.503 / 0.920 | 0.786 / 0.977 | 0.786 / 0.977 |
-| HOTA (DetA) | 0.382 (0.301) | 0.382 (0.301) | 0.651 (0.546) | 0.651 (0.545) |
-
-Still within noise of off: of the seven extra fusions on scene-0061 one
-removes a switch. `eval_tracks.py` calls 14 of its 18 remaining switches
-(7 of scene-1100's 8) early terminations; the section above is why
-appearance doesn't join them. Off by default stands.
 
 ## Confirmation (nuScenes, 2026-11-17)
 
@@ -508,87 +381,6 @@ Overlays (`eval_runs/2026-11-17_gate_a/overlays/`, judged by eye, no GT):
   % of it falls inside the mask, so mask-to-LiDAR alignment is not the
   cause. On nuScenes, confirmation keeps 51 of 53 true non-vehicle tracks
   and drops 7 of 12 false ones.
-
-## Symptom profile baseline (2026-11-25)
-
-Tracks as of 2026-11-23, scored by the symptom profile
-(`wato_common.eval.symptoms`, `GLOSSARY.md`; per-bag output in
-`data/artifacts/eval_runs/2026-11-25_symptom_profile/`), 2 m matching. Its
-IDSW events and their cause are the ones `eval_tracks.py`'s switch causes
-describe.
-
-| | 0061 | 1100 | May 30 | July 7 |
-|---|---|---|---|---|
-| IDSW (early termination / wrong association) | 20 (16 / 4) | 8 (7 / 1) | – | – |
-| false positives: Bkg / Loc / Dupe | 68 / 32 / 2 | 26 / 45 / 3 | – | – |
-| frames with overlapping boxes (GT 27.0%, 0%) | 11.1% | 5.1% | 10.4% | 2.3% |
-| centre second difference p90 (m / frame) | 1.16 | 1.10 | 1.13 | 1.23 |
-| heading change p90 (° / frame, modulo 180°) | 42.1 | 63.5 | 54.9 | 41.6 |
-
-Tracks store each frame's box as proposed (the visible-face fit), not the
-filtered state, so their jitter is the proposals'; refined labels remove it
-(`docs/label_refinement_measurements.md`, "Symptom profile baseline").
-
-## Class gate (2026-11-27)
-
-Association used to ignore class: a box could continue any track its
-geometry fitted. On the 2026-11-24 VLS-128 drive, 87 of 492 tracks mixed
-boxes of two known classes (35 car + pedestrian, 34 car + truck). In one of
-them, a pedestrian's track beside a parked truck took the truck's lifted
-box for 61 frames. Its class voted pedestrian, and it was refined at
-7.0 × 3.4 × 4.2 m.
-
-`association.class_consistent` (on when this was measured, off since
-2026-12-22: last part of this section) never matches a box to a track of
-another known class, the per-class association of AB3DMOT and SimpleTrack
-(one tracker per class) and of CenterPoint (a pair of different classes is
-infeasible). A class-less box (lidar_mos only) may continue any track, and
-a class-less track takes the first class it is given. The re-link already
-kept known classes apart.
-
-Same proposals (`2026-11-25_size_gate/ext` on nuScenes, the real tree's on
-Nov 24), the shipped label_refinement
-(`data/artifacts/eval_runs/2026-11-26_class_gate/`, `base` vs `cls`):
-
-| | 0061 off | 0061 on | 1100 off | 1100 on |
-|---|---:|---:|---:|---:|
-| HOTA / DetA / AssA | 0.366 / 0.281 / 0.475 | 0.359 / 0.274 / 0.471 | 0.643 / 0.542 / 0.763 | 0.650 / 0.543 / 0.777 |
-| IDF1 | 0.410 | 0.402 | 0.684 | 0.690 |
-| IDSW / Frag | 18 / 54 | 16 / 51 | 6 / 42 | 6 / 42 |
-| objects in one track | 0.675 | 0.725 | 0.760 | 0.800 |
-| tracks true / false | 43 / 20 | 43 / 20 | 28 / 5 | 28 / 5 |
-| refined recall / precision | 0.345 / 0.830 | 0.338 / 0.823 | 0.598 / 0.883 | 0.598 / 0.885 |
-| tracks mixing known classes | 11 | 0 | 5 | 0 |
-
-- **0061's loss is one pedestrian.** It had two tracks at once, from two
-  lifted boxes on it from 9.45 s. Without the gate, a car box pulled the
-  second track off the person after 9 frames. With it, the second track
-  stays on the person and takes the one LiDAR-verified frame, at the end.
-  The first track's 99 frames before then are unconfirmed and dropped
-  (12 → 4 hits on that object). Every other object's hits are within one.
-- **The objects stay in one track more often** on both scenes, and 0061
-  has two fewer identity switches.
-
-On Nov 24 (no ground truth), 492 → 501 tracks and 1 track mixing classes
-(rows of another class 1,060 → 38). That track is a vehicle called car in
-chunk 0000 and truck in the next two, joined by the cross-chunk link, which
-doesn't compare classes. The truck and the pedestrian beside it are now two
-tracks. The pedestrian (188 frames) has no LiDAR-verified frame of its own,
-so confirmation drops it: the old track's 32 confident frames were all
-the truck's.
-
-**Off by default since 2026-12-22.** On the one labelled WATO chunk
-(2026-07-07 bag, chunk 0005: 28 s, 45 objects, 43 of them cars, 5,804 scored
-boxes; refined labels, SLF off, 2 m matching) the gate takes ID switches from
-23 to 93 and AssA from 0.773 to 0.750. Recall is unchanged at 86.7% and
-IoU ≥ 0.5 moves −0.2 points [−0.6, 0.0]. Most of the added switches are two
-objects whose class alternates between car and truck from frame to frame: each
-change ends the track. nuScenes didn't show it, having few such objects.
-
-The case the gate was written for, a pedestrian's track taking a parked
-truck's box, is therefore possible again. The labelled chunk has no
-pedestrians, so it doesn't measure that side. Turn the gate back on once each
-track's class is stable before association.
 
 ## Whole-track existence (2026-12-22)
 

@@ -75,6 +75,31 @@ nuScenes profile uses 1.0 m (~8k of ~34.7k LIDAR_TOP returns per sweep); the
 WATO profile keeps them for now (~90–100 roof-rack returns per `lidar_cc`
 sweep). Changing it changes every world sweep: rerun from this stage.
 
+Before that, every return is put in the direction it was fired in
+(`deskew/_beam_directions.py`). The public Velodyne driver records some in
+another ([issue 569](https://github.com/ros-drivers/velodyne/issues/569),
+[issue 230](https://github.com/ros-drivers/velodyne/issues/230),
+[pull request 588](https://github.com/ros-drivers/velodyne/pull/588)): on the
+VLS-128 every third firing gets the direction of the one before it, 0.2° off; on
+the VLP-32C a whole firing gets the direction it started in, up to 0.25° off.
+There is no setting. Each cloud is checked for both, so one from a repaired driver
+stays as it is, and so do nuScenes' clouds, byte for byte:
+
+- a third firing counts as misdirected when it repeats the one before it and the
+  next lies two steps on, in most packets of the cloud;
+- the rings of a firing are compared with where their lasers point
+  (`beam_azimuth_deg`) and when they fire (`beam_fired_us`, both in
+  `wato_common/sensor_model.py`): either only the first explains their
+  directions, and the turn is missing, or both do.
+
+The cloud keeps its mean direction, because the LiDAR's mounting and the camera
+angles were measured on clouds with the error in them. ingest's raw files stay as
+recorded. A cloud that isn't firings × rings can't be checked and stays as it is,
+with one warning per chunk and LiDAR. Finished outputs aren't remade by themselves
+(`wato_common.made_from` doesn't compare code): rerun from this stage with
+`--force`. Measured: `docs/lidar_preprocessing_measurements.md`, "The direction
+each return was fired in".
+
 Each point is placed in the world at its own time: the ego pose is interpolated
 (`wato_common.pose_lookup`) at every per-point timestamp, composed with
 `ego_T_lidar`. Coordinates are float64. Patchwork++ runs per sweep in sensor

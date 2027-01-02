@@ -12,6 +12,9 @@ opt-in SAL scan-cluster matching, its assumptions and its validation are in
 [sal_scan_cluster_refinement.md](research/sal_scan_cluster_refinement.md);
 the radius ablation doesn't validate its DBSCAN settings.
 
+nuScenes numbers from before 2026-12-24 were measured without the car's lean
+([ingest_measurements.md](ingest_measurements.md#what-nuscenes-odom-lacks)).
+
 Paths under `data/artifacts/eval_runs/` name local, gitignored run
 directories that no longer exist; the text records what their scripts and
 tables showed.

@@ -102,43 +102,30 @@ The steps above decide a size, then place each frame's box, then smooth. With
 estimate instead (`estimate.py`): the size and path that best explain, all at
 once, everything that measured it.
 
-- **Measurements.** The detector's box beside each frame's row
-  (`TrackFrame.detector`), the returns on the frame's box, its own bottom,
-  the ground where some was measured under it, and the outlines of its masks.
-  Each says where some of the box's faces are. Only confident frames' boxes and
-  returns measure; the path carries the box through the others, and across
-  gaps of any length.
-- **Outlines** (`outlines.py`, `estimate.outlines`). Where the object's mask
-  starts and ends across an image, at the image's own time: two planes the box
-  must touch. A mask cut by the image, against another mask or in two pieces
-  isn't one. A car's corners are round, so the box is compared with its corners
-  rounded by a radius the outlines themselves show (0.75-0.84 m measured); a
-  class with under 300 usable images has no radius, and its outlines aren't
-  used.
-- **Parked.** A track tracking calls parked is the same estimate with one pose
-  for every frame and no motion. As the ego passes, the returns show one side
-  and then another; that drift is each face's own error, not a path. It starts
-  from the middle of the detector's boxes: a box fit to the pooled returns can
-  be a quarter turn off.
+- **Measurements** (`estimate.py`): the detector's box beside each frame's row
+  (`TrackFrame.detector`), less the 17 and 16 cm it is too long and too wide by;
+  the returns on the frame's box; the ground measured under it; the laser beams
+  over its roof (`roof.py`); the outlines of its masks (`outlines.py`,
+  `estimate.outlines`). Only confident frames' boxes and returns measure; the path
+  carries the box through the others, and across gaps of any length.
+- **Path.** Constant velocity with a white-noise acceleration, the rear axle along
+  the heading, one size with a weak pull to the class's mean. It starts from the
+  steps above, which also give the front.
+- **Parked.** One place, heading and size for every frame and no motion. It starts
+  from the middle of the detector's boxes: a box fit to the pooled returns can be
+  a quarter turn off. Its bottom is each frame's own, since poses that sink while it
+  is passed take it down with them.
 - **Whose returns.** A return another track's masks claim in the same frame is
   not the track's, here and in the parked pool above, nor is one Step B found
   moving a parked track's: a cyclist riding past stretched a parked car's box
   by 1.9 m on a synthetic scene.
-- **Bottoms.** A frame's own bottom counts only where ground was measured under
-  its box; elsewhere it is the grid repeating a distant cell.
-- **Path.** Constant velocity with a white-noise acceleration, velocity along
-  the heading, one size with a weak pull to the class's mean. It starts from
-  the steps above, which also give the front.
-- **Errors that stay.** A detector box 0.3 m too long is so again 50 ms later,
-  so 100 frames are not 100 looks: each source's error on each face fades over
-  a measured time, and an outlying box is discounted (Student's t).
-- **Noise** (`noise.py`) is measured on the bag's own tracks, with no labels
-  and nothing to set: a face's from how far the detector and the returns
-  disagree about it, and the motion's by expectation-maximization. The
-  outlines, a third opinion, say whose error the disagreement is (on the July 7
-  drive the returns' for 90-95% of it); without enough of them it is split
-  evenly. A scale too few frames measure keeps that of the July 7 drive's
-  chunks 0004 and 0006 (`noise.START`).
+- **The written box is where the laser saw the car**, in the row of the frame's
+  `reference_timestamp_ns`: at 14 m/s up to 0.7 m from where the car is at that
+  instant, as are the sweep's own points. Every return and outline keeps its own
+  time, by the settings lidar_preprocessing recorded (`wato_common.sweep_times`).
+- **Noise** (`noise.py`): how far off each measurement is, and for how long.
+  It is measured once and read from a file, so a car gets the same box
+  whichever clips it is processed with (see "Noise file").
 - **Who gets it.** A track with at least one detector box; without one there
   is no second source to weigh the returns against, and the steps above stay.
   Frames without returns, or without a detector box, are fine. Pedestrians and
@@ -156,6 +143,39 @@ cars"). It is off in the nuScenes profile, which runs no detector.
 
 Every row of a track has one size. `confidence` is the median score of the
 track's proposals, an uncalibrated ranking until labels calibrate it.
+
+### Noise file
+
+`estimate.noise` names the file. Without it the run stops before anything is
+read, naming the command that makes one:
+
+```bash
+./watod run label_refinement measure-noise --bag <bag> --config <config> \
+    [--leave-out <bag>:<chunk>] --out <file>
+```
+
+It takes tracked bags (`--bag` more than once for several of one scanner) and no
+labels. `--leave-out` keeps every instant of a chunk out, so that its labels can
+judge the values. The file's head says when it was measured, by which commit,
+from which clips and how many tracks.
+
+- **Measured:** a face's error, from how far the detector
+  and the returns disagree about it, with the outlines, a third opinion, saying
+  whose error that is; the detector's top against the beams and its bottom
+  against the ground; the motion's by expectation-maximization.
+- **Set in the code** (`estimate.py`), each with its reason: a vehicle's shape,
+  what the detector's boxes are too long and too wide by,
+  the rear axle's slip, how fast the world sinks under a parked vehicle, and the
+  chance that a beam hits.
+
+No file is written, and the values and recordings are named, when the tracks
+
+- don't show every value, or
+- can't say whose error a disagreement is: drawing the tracks again gives shares
+  over half of all there could be apart (95 % interval). Four VLS-128 clips stop
+  there, so WATO's one file, from the VLP-32C, serves both scanners
+  ([checked](../../docs/label_refinement_measurements.md), "One file for both
+  scanners").
 
 ## SLF: a shape fit per track
 
@@ -260,6 +280,8 @@ that half only.
 Reads `tracks.parquet` + `track_summaries.parquet`
 (`wato_common.artifacts.tracks`), the world sweeps
 (`wato_common.artifacts.lidar_sweeps`), `ground.npz` and `poses.parquet`,
+for the estimate ingest's raw sweeps, whose returns' times the world sweeps don't
+keep (`wato_common.sweep_times`),
 for the parked pool semantic_lifting's `lifted_instances.parquet` and
 `lifted_candidates` (`wato_common.artifacts.lifted_labels` /
 `lifted_candidates`), and

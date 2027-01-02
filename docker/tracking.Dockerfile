@@ -1,7 +1,6 @@
 # Tracking — tracks over proposal_generation's fused boxes, parked / moving per
 # track. CPU-only: Kalman filtering and Hungarian association in NumPy/SciPy
-# (wato_common.tracking), blossom matching in NetworkX. DINOv2 ReID, when it
-# comes, will need torch and a GPU base.
+# (wato_common.tracking), blossom matching in NetworkX.
 #
 # Defines `source` and `dependencies` build stages. The full image
 # (build / deploy / develop) is composed by docker/template.Dockerfile.

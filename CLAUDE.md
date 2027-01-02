@@ -39,20 +39,22 @@ TensorRT) on every frame, with the inputs offline allows (nuScenes' training
 frame, earlier sweeps, images at nuScenes geometry); proposal_generation has
 its sources (Step F clusters, lifted instances, detection_3d's boxes as
 `fusion_detector`, fusion; no LiDAR-only detector); tracking has a v0 (tracks
-per chunk with SimpleTrack's GIoU cost, never-terminating tracks and
-CenterPoint's circle NMS on vehicles, re-linked after the pass by
-Offline-Poly's STWO, then linked across chunks; a parked / moving state per
-track; appearance ReID from perception_2d's masklet descriptors built in and
-off by default; MS3D++'s retroactive confirmation on LiDAR evidence, with
-proposal_generation's per-frame LiDAR verification of lifted boxes, on by
+per chunk over the fused rows and the detector's boxes none of them holds: a box
+continues a track only within half a thing of its place, and the track ends once
+that place is no longer known to half a thing; re-linked after the pass by
+Offline-Poly's STWO under the same rule, then linked across chunks; a parked /
+moving state per track; MS3D++'s retroactive confirmation on LiDAR evidence,
+with proposal_generation's per-frame LiDAR verification of lifted boxes, on by
 default (bags run before them need a rerun from semantic_lifting);
-`wato_common.tracking` keeps Chen's cost as the default
-for Step F); label_refinement has a v0 (one box per parked vehicle from its
+`wato_common.tracking` has Chen's cost for
+Step F); label_refinement has a v0 (one box per parked vehicle from its
 lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
-single pose, from the detector's boxes, the returns, the masks' outlines and
-the ground, with noise measured from how they disagree; then SLF's box shape and heading fit per
+single place and heading with a bottom per frame, from the detector's boxes,
+the returns, the beams over its roof, the masks' outlines and the ground, with
+noise measured once from how they disagree (`measure-noise`; `estimate.noise`
+names the file); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the
 current ones (`docs/label_refinement_measurements.md`, "SLF off by default");
@@ -141,7 +143,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles, laser-path
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles, measure-noise, laser-path
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -191,6 +193,9 @@ doesn't load; the trim-bag end-to-end test skips).
   When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
   every component. nuScenes' points are already at their sweep's stamp
   (`points_at_stamp`), so that profile places them all by the stamp's pose.
+  A track's row carries its sweep's stamp, but its box, refined or not, is where
+  the laser saw the object, up to a sweep earlier; label_refinement's estimate
+  times its frames by that.
 - **`poses_laser.parquet` is read by nothing yet.** `./watod run lidar_preprocessing
   laser-path` writes it beside `poses.parquet`: the recorded path corrected by the
   sweeps laid on each other. Before making a component read it, see
@@ -211,6 +216,9 @@ doesn't load; the trim-bag end-to-end test skips).
   chunk, split at the midpoint (`wato_common.chunk_spans`): tracking marks its
   rows by it (`owned`), and every `eval_*.py` scores an instant once, in its
   owner. tracking links tracks across the span: `src/tracking/README.md`.
+- **The Velodyne driver records some returns in the wrong direction.** Step A
+  turns them back when the cloud itself shows it, never by a setting
+  (`src/lidar_preprocessing/README.md`, "A — Deskew"). Raw sweeps keep the error.
 - **lidar_preprocessing has two dynamic artifacts.** `*_dynamic_mask.npy` /
   `dynamic_map.npz` is Step B's *precision* verdict after its point filter
   (`~mask` is trusted static: perception_2d's depth anchors), read through
@@ -350,16 +358,25 @@ doesn't load; the trim-bag end-to-end test skips).
   Step F's per-cluster `motion_score`, but with Step F's test
   (`wato_common.tracking.motion`, Chen et al.: moved further than its
   largest box side; a fixed distance reads a parked car's visible-face drift
-  as motion; `src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
+  as motion), or by the track's detector boxes having travelled over 1 m
+  (`src/tracking/README.md`); label_refinement refines it whole. With `confirmation` on (the default;
   needs `lifted.verification`), a track is kept only with enough confident
   instants — lidar_mos, a verified lift or a detector-only birth-scored box:
-  vehicles 7, parked vehicles 3, others 1 (MS3D++'s retroactive labelling) —
-  and then keeps its whole life; `track_confirmation.parquet` lists every
-  judged track's evidence and decision. Frames a track missed are filled from
-  the detector boxes no fused row holds, at any score (`gaps`, on by default):
-  those rows name a `fusion_detector` proposal, are never confident, and start
-  no track. `existence` (off by default) judges vehicle tracks on all of their
-  evidence instead of the count; when changing either, read
+  vehicles 7, those that stayed within their own size 3 (also when their
+  detector boxes moved), others 1 (MS3D++'s retroactive labelling) — or, for any
+  class, with a detector box ≥ 0.3 in 10 instants, and then keeps its whole
+  life; `track_confirmation.parquet` lists every judged track's evidence and
+  decision. The detector boxes no fused row holds take part: from 0.3 up
+  (`association.min_left_over_score`) they may continue or start a track and are
+  confident but not confirming; below it they only fill frames a track missed
+  (`gaps`, on by default), never confident. Both name a `fusion_detector`
+  proposal. Who continues a track is one rule (`wato_tracking/places.py`, half a
+  thing along and across), asked again by the re-link, the gaps and the second
+  box on one thing: change it there, not per step, and read
+  `src/tracking/README.md` and `docs/tracking_measurements.md` ("Half a thing")
+  first.
+  `existence` (off by default) judges vehicle tracks on all of their
+  evidence instead of the count; when changing it or the confirmation, read
   `src/tracking/README.md` and `docs/tracking_measurements.md` ("Whole-track
   existence"). Each `tracks.parquet` row carries
   that verdict (`confident`), and label_refinement takes a track's geometry
@@ -370,14 +387,10 @@ doesn't load; the trim-bag end-to-end test skips).
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through
   `wato_common.artifacts.masklets.read_embeddings`; rows of different
-  model or pooling don't compare. tracking's `appearance` (off by default)
-  uses them in the re-link under a threshold calibrated on the bag's own
-  masklet pairs. Nothing else reads the file, so perception_2d doesn't write
-  it by default: run `embed` before turning `appearance` on, or tracking
-  raises. When changing the descriptor, its use or the default, read
-  `src/tracking/README.md` ("Appearance") and the measurement behind it in
-  `docs/tracking_measurements.md`; a descriptor change needs `embed --force`
-  and a tracking rerun.
+  model or pooling don't compare. No stage reads the file, so perception_2d
+  doesn't write it by default; `embed` does. When changing the descriptor, read
+  the measurement behind it in `docs/perception_2d_measurements.md` ("Masklet
+  descriptors"); a change needs `embed --force`.
 - **Outputs are reused only if this run would make the same ones.** Each
   component records in its manifest (`made_from`) the parsed settings and input
   identities behind each part of its outputs, and checks them before skipping;
@@ -394,7 +407,10 @@ doesn't load; the trim-bag end-to-end test skips).
   help). The car's node passes every scanner through, so the two differ only
   on VLP-32C recordings, not on the VLS-128 the car carries now.
   A new scanner, or another unit of the same model, needs its curve measured
-  first (`docs/detection_3d_measurements.md`, "LiDAR brightness"). Rig geometry
+  first (`docs/detection_3d_measurements.md`, "LiDAR brightness") and
+  label_refinement's noise checked on it (`./watod run label_refinement
+  measure-noise`; `noise.wato.yaml` is the VLP-32C's, checked on the VLS-128).
+  Rig geometry
   does live in YAML: lidar_preprocessing's
   `remove_close_m` drops the vehicle's own returns (the nuScenes devkit's
   `remove_close` square; 1.0 m on nuScenes, off on WATO) from every world sweep,
@@ -425,8 +441,9 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `lidar_preprocessing.wato_vls128.yaml` (`vls128` and the Patchwork authors'
   128-beam Patchwork++ values, `uprightness_thr` 0.707 where the car's 0.101
   passed walls as ground; the `.wato` file otherwise, a test fails on any
-  other drift) and `detection_3d.wato_vls128.yaml` (one
-  sweep: it fills BEVFusion's 300k point budget), and `ingest.wato.yaml` and
+  other drift) and `detection_3d.wato_vls128.yaml` (every
+  4th ring of five sweeps: two whole ones pass BEVFusion's 300k point budget,
+  and from one it sees no movement), and `ingest.wato.yaml` and
   every other stage's `.wato` config through the prefix fallback.
   `docs/lidar_preprocessing_measurements.md` ("VLS-128") has what was
   measured; the `.wato` values it inherits are unmeasured on this sensor. The
@@ -456,13 +473,16 @@ Details: `src/ingest/README.md`; measurements: `docs/ingest_measurements.md`.
   `topics.pose_corrected`, only compared with `topics.pose` to record the
   corrections (manifest `pose_check`); a bag with only it is refused, one with
   nothing to compare warns. The odom frame drifts, so a place revisited minutes
-  later doesn't line up. A pose topic change is a new world frame: ingest a
+  later doesn't line up. A stream recorded level (roll and pitch exactly 0:
+  nuScenes' `/odom`) takes its lean from the full poses on `topics.pose_lean`
+  (`/tf` there) or is refused; chunks ingested without it lie in a level world
+  and need a rerun from ingest. A pose topic change is a new world frame: ingest a
   labelled bag under a new `--bag-id` and convert its labels with
   `src/ingest/scripts/convert_labels.py` (`src/ingest/README.md`). Not
   `slam/odometry` (newest-keyframe pose: one per 5 m on eidos main; on
   `ring_road_corrected`, LISO poses stamped 244–450 ms late, uncorrectable by a
   shift). Not `/novatel/oem7/odom` (~2° attitude bias vs the LiDAR, mount vs INS
-  undetermined; no profile ships). Never `/tf` (eidos_transform stamps it with
+  undetermined; no profile ships). Never `/tf` as the pose (eidos_transform stamps it with
   wall-clock time). A bag without eidos topics: run
   `wato_monorepo/tools/eidos_offline_to_bag.sh` and ingest the
   `<bag>_with_eidos.mcap` it writes.
