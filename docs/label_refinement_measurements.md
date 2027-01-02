@@ -1045,7 +1045,9 @@ motion model places it between its finished neighbours (`gaps.py`).
 
 Measured on a trial on the finished tracks of July 7 (VLP-32C) and November 24
 (VLS-128), before hidden ends, the noise file and the newer tracking rules were in
-`main`, and not again since: the counts will differ today.
+`main`, and not again since: the counts will differ today. On the code as it is now only
+two July clips were run, with and without it: none of their 13,896 boxes moves, and
+1,061 frames of 46 tracks are filled, 84 without a return.
 
 **The rule.** Written only if two standard deviations of the centre lie within half
 the vehicle's width, sd ≤ w / 4. Two vehicles can't stand within half a width of each
