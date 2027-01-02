@@ -14,6 +14,11 @@ Only a mask that shows both of the object's own edges is one:
   there, and the edge may be the neighbour's;
 - the mask in one piece, but for specks: a pole or a tree across an object
   splits it, and may as well cover its end.
+
+What stands in front of an end has no mask of its own when it is a bush, a sign
+or a post, but the scanner sees it: returns just beyond the edge, at the
+vehicle's heights and nearer than its own (`covered`). The vehicle then reaches
+at least that far, and the edge says no more.
 """
 
 from __future__ import annotations
@@ -28,12 +33,25 @@ from wato_common.artifacts.calibration import Calibration
 from wato_common.artifacts.masklets import read_mask
 from wato_common.artifacts.tracks import TrackFrame
 from wato_common.geometry import CameraModel
+from wato_common.schemas import Box3D
+from wato_common.sensor_model import SensorModel
 from wato_label_refinement.views import Chunk
 
 # A tracker leaves a few pixels free between two masks that touch.
 _NEAR_PX = 6
 # Of the mask's pixels, in its largest piece.
 _ONE_PIECE = 0.95
+
+
+@dataclass(frozen=True)
+class Beside:
+    """One sweep's returns just beyond an outline's edges, within one azimuth
+    step of its scanner, that aren't on the vehicle's observed box."""
+
+    edge: np.ndarray  # (M,) 0 left, 1 right
+    range_m: np.ndarray  # (M,) horizontal, from the camera
+    slope: np.ndarray  # (M,) rise per metre of it
+    scanner: SensorModel
 
 
 @dataclass(frozen=True)
@@ -44,6 +62,49 @@ class Outline:
     # (2, 3) unit normals of the left and right edges' planes, world, each
     # away from the object: normals @ (p - origin) <= 0 for its every point p.
     normals: np.ndarray
+    beside: tuple[Beside, ...] = ()
+
+
+def beside(o: Outline, xyz: np.ndarray, box: Box3D, scanner: SensorModel) -> Beside:
+    """Of a sweep's returns xyz (N, 3) that aren't on the vehicle in this box."""
+    ray = xyz - o.origin
+    ray = ray[ray[:, :2] @ (np.array([box.cx, box.cy]) - o.origin[:2]) > 0]
+    beyond = ray @ o.normals.T
+    step = np.sin(np.radians(scanner.azimuth_res_deg))
+    m = beyond > 0
+    m &= beyond <= step * np.linalg.norm(ray, axis=1)[:, None]
+    row, edge = np.nonzero(m)
+    range_m = np.hypot(ray[row, 0], ray[row, 1])
+    return Beside(edge, range_m, ray[row, 2] / range_m, scanner)
+
+
+def covered(
+    o: Outline, own: np.ndarray, box: Box3D, velocity: np.ndarray
+) -> np.ndarray:
+    """(2,) bool: whether something nearer than the vehicle stands at the left
+    and at the right edge: at least half of the returns beyond it, at the
+    vehicle's heights. own: (M, 3) its own returns' x, y and time (s, less the
+    frame's stamp)."""
+    out = np.zeros(2, bool)
+    if not len(own) or not o.beside:
+        return out
+    at = own[:, :2] + (o.dt - own[:, 2:]) * velocity - o.origin[:2]
+    range_m = np.hypot(*at.T)
+    ray = np.column_stack([at, np.full(len(at), box.cz - o.origin[2])])
+    ray /= np.linalg.norm(ray, axis=1)[:, None]
+    angle = np.arcsin(np.clip(ray @ o.normals.T, -1, 1))
+    step = np.radians(max(b.scanner.azimuth_res_deg for b in o.beside))
+    for e in (0, 1):
+        # Where the vehicle's own returns are, at that edge.
+        r = range_m[angle[:, e] >= angle[:, e].max() - step].min()
+        low, high = (box.cz + s * box.h / 2 - o.origin[2] for s in (-1, 1))
+        nearer = every = 0
+        for b in o.beside:
+            m = (b.edge == e) & (b.slope * r > low) & (b.slope * r < high)
+            every += int(m.sum())
+            nearer += int((b.range_m[m] < r - b.scanner.range_sigma_m).sum())
+        out[e] = nearer > 0 and 2 * nearer >= every
+    return out
 
 
 def edges(

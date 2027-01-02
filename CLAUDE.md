@@ -52,8 +52,9 @@ lifted instance's returns over every frame, one size and a
 smoothed path per moving track, or with `estimate.enabled` (on in the WATO
 profile) one estimate per vehicle track with a detector box, a parked one's a
 single place and heading with a bottom per frame, from the detector's boxes,
-the returns, the beams over its roof, the masks' outlines and the ground, with
-noise measured once from how they disagree (`measure-noise`; `estimate.noise`
+the returns, the beams over its roof, the masks' outlines and the ground (an
+end something nearer hides only says how far it reaches at least), with noise
+measured once from how they disagree (`measure-noise`; `estimate.noise`
 names the file); then SLF's box shape and heading fit per
 vehicle or two-wheeler track to its masks and points, PyTorch on the GPU,
 off by default until its acceptance test ranks labelled boxes above the

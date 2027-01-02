@@ -108,6 +108,9 @@ once, everything that measured it.
   over its roof (`roof.py`); the outlines of its masks (`outlines.py`,
   `estimate.outlines`). Only confident frames' boxes and returns measure; the path
   carries the box through the others, and across gaps of any length.
+- **What something nearer hides** is a bound, not an end: the vehicle reaches at
+  least that far (`outlines.covered`, `hidden.py`). The noise isn't measured on
+  either.
 - **Path.** Constant velocity with a white-noise acceleration, the rear axle along
   the heading, one size with a weak pull to the class's mean. It starts from the
   steps above, which also give the front.

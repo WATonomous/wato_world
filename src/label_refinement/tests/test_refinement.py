@@ -1161,7 +1161,7 @@ def test_labels_made_with_other_noise_values_are_not_reused(tmp_path):
     run(cfg, bag_id=BAG)
     cfg.estimate.noise = str(mine)
     run(cfg, bag_id=BAG)  # the same values under another name
-    mine.write_text(mine.read_text().replace("returns_seen: 0.1", "returns_seen: 0.2"))
+    mine.write_text(mine.read_text().replace("returns_seen: 0.", "returns_seen: 1."))
     with pytest.raises(OutdatedOutputsError, match="noise values"):
         run(cfg, bag_id=BAG)
 
