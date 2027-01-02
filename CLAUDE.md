@@ -344,6 +344,13 @@ doesn't load; the trim-bag end-to-end test skips).
   ONNX export and camera-count-aware CUDA binding. When changing sensors,
   exports or detector influence, read `docs/sensor_setup.md`; cached inputs
   must match and sensor changes require an ingest-through-refinement rerun.
+- **A rider and their two-wheeler are one track** (`riders`, on by default).
+  tracking joins a kept person track and a kept two-wheeler track that are
+  within half a thing at most of their shared instants and both moved further
+  than their own size there: one box around both, the two-wheeler's class, both
+  masks, for the whole track. Every stage before tracking keeps them two. It
+  can't tell riding from pushing. When changing it, read
+  `docs/tracking_measurements.md` ("Riders"): the basis is seven riders.
 - **Tracks are bag-level.** tracking tracks each chunk's fused rows, links
   each chunk's tracks to the next chunk's that agree in their shared span, and
   writes bag-level `tracks.parquet` + `track_summaries.parquet`. A linked
@@ -383,13 +390,6 @@ doesn't load; the trim-bag end-to-end test skips).
   only from those frames (`frames.confident_only`): an unverified lift is
   boxed on whatever its mask's frustum hit, often the fence or glass in front
   of a car; its row keeps the track's path.
-- **A rider and their two-wheeler are one track** (`riders`, on by default).
-  tracking joins a kept person track and a kept two-wheeler track that are
-  within half a thing at most of their shared instants and both moved further
-  than their own size there: one box around both, the two-wheeler's class, both
-  masks, for the whole track. Every stage before tracking keeps them two. It
-  can't tell riding from pushing. When changing it, read
-  `docs/tracking_measurements.md` ("Riders"): the basis is seven riders.
 - **Appearance is per masklet per image, compared by closest pair.**
   perception_2d writes `masklet_embeddings.npz` (unit-norm rows, with the
   model and pooling that made them), read only through
