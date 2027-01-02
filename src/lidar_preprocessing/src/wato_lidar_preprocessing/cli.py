@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from pathlib import Path
@@ -177,6 +178,23 @@ def run_cmd(
                 workers=workers,
                 config_path=config_path,
             )
+
+
+@main.command("laser-path")
+@click.option("--bag", "bag_id", required=True, help="bag_id or bag path.")
+@click.option(
+    "--config",
+    "config_path",
+    default="/ws/src/lidar_preprocessing/config/lidar_preprocessing.yaml",
+)
+@click.option("--workers", "workers", default=1, type=int, help="worker processes.")
+def laser_path_cmd(bag_id: str, config_path: str, workers: int) -> None:
+    """Write the path the sweeps agree on beside the recorded one, and how far the
+    recorded one is off. Needs ingest only; nothing reads it yet."""
+    from wato_lidar_preprocessing.laser_path import run_laser_path
+
+    report = run_laser_path(load_config(config_path), _resolve_bag_id(bag_id), workers)
+    click.echo(json.dumps(report, indent=2))
 
 
 @main.command("iwu")

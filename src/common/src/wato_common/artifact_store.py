@@ -41,6 +41,11 @@ def calibration_path(bag_id: str) -> str:
     return _join(bag_root(bag_id), "calibration.json")
 
 
+def laser_path_report_path(bag_id: str) -> str:
+    """How far the recorded path and `laser-path`'s are off over 3 s."""
+    return _join(bag_root(bag_id), "laser_path.json")
+
+
 def chunks_index_path(bag_id: str) -> str:
     return _join(bag_root(bag_id), "chunks", "index.parquet")
 
@@ -72,6 +77,12 @@ def lidar_sweep_path(bag_id: str, chunk_id: str, lidar_id: str, sweep_id: int) -
 
 def poses_path(bag_id: str, chunk_id: str) -> str:
     return _join(chunk_root(bag_id, chunk_id), "poses.parquet")
+
+
+def laser_poses_path(bag_id: str, chunk_id: str) -> str:
+    """poses.parquet's samples on the path the laser agrees on (POSES_SCHEMA), from
+    lidar_preprocessing's `laser-path`. Nothing reads it yet."""
+    return _join(chunk_root(bag_id, chunk_id), "poses_laser.parquet")
 
 
 def camera_frames_path(bag_id: str, chunk_id: str) -> str:

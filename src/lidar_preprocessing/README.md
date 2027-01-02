@@ -14,6 +14,7 @@ ground maps, and recall-oriented motion proposals.
 ./watod run lidar_preprocessing --bag <bag> --two-pass      # add the global-map prior (Step D)
 ./watod run lidar_preprocessing --bag <wato_bag> \
     --config /ws/src/lidar_preprocessing/config/lidar_preprocessing.wato.yaml
+./watod run lidar_preprocessing laser-path --bag <bag>      # the car's path as the laser agrees on it; before or after `run`
 ./watod test lidar_preprocessing
 ```
 
@@ -219,6 +220,36 @@ filter counts. Clusters are per `frame_sync` frame, tracked with
 re-runs when `motion_clusters.parquet` is older than any input, or with
 `--force`.
 
+## The path the laser agrees on
+
+`laser-path` checks the recorded path against the laser and writes a better one
+beside it. It needs ingest only. **No component reads its output yet.**
+
+A recorded path is right over long stretches but can be off by decimetres within
+a few seconds; sweeps laid on each other are exact over seconds and drift over
+minutes. So every sweep is laid on the one before it and on those 0.1, 0.4 and
+2 s before it, and one graph over the whole recording takes the ways between
+sweeps from these pairs and the place from the recorded path. The tie to that is
+loose: it may be off by 1 m and 1°, with a new error every 2 s whatever the
+scanner's rate. A tighter one pulls its slow tilts back in.
+
+- **What the laser can't hold, the recorded path decides.** Each pair counts with
+  its own information matrix. A direction is held only where enough points lie on
+  planes that face it (X-ICP's test): along a bare corridor or an open road the
+  planes' normals are off by a little, and thousands of them together would claim
+  that the car stood still.
+- **Nothing knows yet what moves.** Tukey's weights leave it out of a pair, and
+  Cauchy's take the force out of a pair the others contradict.
+- **One world.** Chunks share sweeps and the graph, so their paths agree. A
+  stretch ingest doesn't trust isn't bridged.
+- **The check.** Every second a pair 3 s apart is measured too and kept out of the
+  graph; `laser_path.json` says how far both paths are off those that hold every
+  direction. A recording without any (an open road) can't be checked this way.
+- Points are placed by Step A's own code, so its times and directions count here.
+
+`--workers` measures chunks side by side. One scanner gives the path:
+`frame_sync.canonical_lidar`, or the only one.
+
 ## Inputs
 
 From ingest: `chunks/index.parquet`, and per chunk `lidar_sweeps.parquet` + raw
@@ -242,10 +273,12 @@ Per chunk, under `raw/<bag_id>/chunks/<chunk_id>/`:
 | `ground.npz` | `height_grid`, `normal_grid`, `grid_origin`, `cell_size`, `ground_xyz` |
 | `motion_clusters.parquet` | One `MotionClusterRow` per cluster (written last) |
 | `voxel_occupancy.npz`, `voxel_diag.npz`, `voxel_occupancy_frame_NNNN.npz` | Optional exports (`save_*` flags); no downstream consumer yet |
+| `poses_laser.parquet` | `laser-path`: `poses.parquet`'s samples on the path the laser agrees on |
 | `manifest_lidar_preprocessing.json` | Provenance, hashed inputs, outputs |
 
 Per bag, under `raw/<bag_id>/`: `global_static_map.npz`, `global_ground.npz`,
-`global_iwu.npz` (P, update counts, `evicted`).
+`global_iwu.npz` (P, update counts, `evicted`); `laser_path.json` (`laser-path`: how
+far both paths are off pairs of sweeps 3 s apart that the graph never saw).
 
 Schemas: `wato_common.schemas` for the tables, `wato_common.artifacts` for the
 cross-component files, `wato_lidar_preprocessing.io` for the rest.

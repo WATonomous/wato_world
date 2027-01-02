@@ -141,7 +141,7 @@ diagnostics (`segmentation.mask_quality`) are off by default. Details:
 ./watod build                 # pull bases from ghcr, build ACTIVE_MODULES (watod-config.sh)
 ./watod up                    # docker compose up -d
 ./watod -t ingest_dev         # shell into a running dev container
-./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles
+./watod run <component> --bag <bag> [flags]   # also: validate-bag, trim-bag, debug-bag, annotate, export-labels, reduce, viz, ego-mask, compare, embed, depth, camera-angles, laser-path
 ./watod pipeline --bag <bag> [--profile wato] [--force <stage>,...] [--from|--to <stage>] [--sequential] [--dry-run]
 ./watod test <component>      # src/common/tests, then the component's, in its dev image
 ./watod down all
@@ -191,6 +191,10 @@ doesn't load; the trim-bag end-to-end test skips).
   When a sweep's returns were fired is `wato_common.sweep_times`' to say, for
   every component. nuScenes' points are already at their sweep's stamp
   (`points_at_stamp`), so that profile places them all by the stamp's pose.
+- **`poses_laser.parquet` is read by nothing yet.** `./watod run lidar_preprocessing
+  laser-path` writes it beside `poses.parquet`: the recorded path corrected by the
+  sweeps laid on each other. Before making a component read it, see
+  `src/lidar_preprocessing/README.md` ("The path the laser agrees on").
 - **`sweep_id` is one counter per chunk across all LiDARs**, so per-sweep files
   and joins key on `sweep_id` alone. Chunks ingested before that restart it per
   LiDAR (the three WATO scanners overwrite each other's world files) and must be
